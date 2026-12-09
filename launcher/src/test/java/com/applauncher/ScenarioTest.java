@@ -553,6 +553,59 @@ class ScenarioTest {
         }
     }
 
+    @Test
+    void appCanRequestItsOwnRestartWhenAllowed() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            // 업데이트를 쓰지 않는 앱 — 설정 변경 적용용 재시작만 허용
+            Path home = h.app("svc", "env.STUB_PORT", String.valueOf(port), "health.url", url(port, "/health"),
+                    "health.interval", "100ms", "shutdown.url", url(port, "/shutdown"), "app-api.allow-restart", "true");
+            StubJars.write(home.resolve("svc-1.0.0.jar"), "1.0.0");
+            Path other = h.app("other", "health.ready-delay", "100ms");
+            StubJars.write(other.resolve("other-1.0.0.jar"), "1.0.0");
+            h.start();
+            long pid = ((Number) h.awaitState("svc", "running", T).get("pid")).longValue();
+            h.awaitState("other", "running", T);
+            String token = Files.readString(home.resolve(".launcher/app.token")).strip();
+
+            // 앱은 토큰과 런처 주소를 받는다
+            String env = new String(java.net.http.HttpClient.newHttpClient().send(
+                    java.net.http.HttpRequest.newBuilder(java.net.URI.create(url(port, "/env"))).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofByteArray()).body(), StandardCharsets.UTF_8);
+            assertTrue(env.contains("LAUNCHER_APP_TOKEN=" + token), env);
+            assertTrue(env.contains("LAUNCHER_API_URL=http://127.0.0.1:"), env);
+            assertEquals(true, h.call("GET", "/apps/svc/update", token).body().get("canRestart"));
+
+            assertEquals(403, h.call("POST", "/apps/svc/stop", token).status());
+            assertEquals(401, h.call("POST", "/apps/other/restart", token).status());
+
+            long asked = System.nanoTime();
+            assertEquals(202, h.call("POST", "/apps/svc/restart", token).status());
+            assertEquals(429, h.call("POST", "/apps/svc/restart", token).status(), "second request within the gap");
+            Thread.sleep(2000);
+            assertEquals(pid, ((Number) h.app("svc").get("pid")).longValue(), "the app is not stopped right away");
+            Map<String, Object> m = h.await("svc", a -> "running".equals(a.get("state")) && a.get("pid") instanceof Number p
+                    && p.longValue() != pid, T, "to run again as a new process");
+            assertTrue(Duration.ofNanos(System.nanoTime() - asked).compareTo(Duration.ofSeconds(5)) >= 0, "restarted after the delay: " + m);
+            assertEquals("running", h.state("other"), "the other app and the launcher are untouched");
+        }
+    }
+
+    @Test
+    void appRestartIsRefusedWhenNotAllowed() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path home = folderApp(h, port);                          // 업데이트 앱, allow-restart 기본 false
+            h.start();
+            h.awaitState("app", "running", T);
+            String token = Files.readString(home.resolve(".launcher/app.token")).strip();
+            assertEquals(false, h.call("GET", "/apps/app/update", token).body().get("canRestart"));
+            Res r = h.call("POST", "/apps/app/restart", token);
+            assertEquals(403, r.status());
+            assertEquals("forbidden", r.str("code"));
+        }
+    }
+
     // ── 다시 붙기 ──
 
     @Test

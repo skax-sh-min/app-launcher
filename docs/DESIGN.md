@@ -253,6 +253,7 @@ backup.dir=                          # 비면 {home}/.launcher/backups
 app-api.enabled=true                 # 앱에 자기 업데이트 정보를 볼 수 있는 토큰을 준다
 app-api.allow-check=true             # 앱이 '지금 확인'을 요청할 수 있다
 app-api.allow-apply=false            # 앱이 '적용'을 요청할 수 있다 (관리자 화면의 업데이트 버튼)
+app-api.allow-restart=false          # 앱이 자기 재시작을 요청할 수 있다 (설정 변경 적용). 업데이트 없는 앱도 쓸 수 있다
 
 # ── hook (선택, §8) ──
 hook.pre-update=                     # cmd:<명령>
@@ -291,7 +292,7 @@ health.url=http://127.0.0.1:28091/health          # 없으면 health.ready-delay
 |---|---|---|
 | jar 위치 | `versions/<v>/{jar.name}` + `current.txt` | `jar.path` 고정 경로 (또는 버전 배치를 그대로 쓰되 `update.source=none`) |
 | `health.url` | 필수 (새 버전 시험에 쓴다) | 선택. 없으면 `health.ready-delay` 동안 살아 있으면 정상, 이후에는 프로세스 생존만 본다 |
-| 업데이트 API · 앱용 API | 사용 | `GET /apps/{id}/update` 는 `"source":"none"`, `available:false` 를 돌려주고 check/apply 는 409. 앱에 `LAUNCHER_APP_TOKEN` 을 넘기지 않는다(`app-api.enabled` 는 무시) |
+| 업데이트 API · 앱용 API | 사용 | `GET /apps/{id}/update` 는 `"source":"none"`, `available:false` 를 돌려주고 check/apply 는 409. 앱에 `LAUNCHER_APP_TOKEN` 을 넘기지 않는다 — 단 `app-api.allow-restart=true` 면 재시작 요청용으로 토큰과 `LAUNCHER_API_URL` 을 넘긴다 |
 | stop-check · backup · hook | 사용 | 무시 |
 | 버전 표시 | `current.txt` | jar 안 `build-info.properties` 의 `build.version` → 매니페스트 `Implementation-Version` → 없으면 `unknown` |
 
@@ -341,7 +342,7 @@ health.url=http://127.0.0.1:28091/health          # 없으면 health.ready-delay
 - 명령: `{java.bin} {java.opts} -jar {jar} {args}`. `{jar}` 는 `jar.path` 가 있으면 그 파일, 없으면 `{home}/versions/{current}/{jar.name}`. 작업 폴더는 `home`.
 - 환경변수: 런처 환경 → `env-file` → `env.*` 순으로 덮는다. 그 위에 런처가 넣는 값:
   - `LAUNCHER_APP_ID`, `LAUNCHER_APP_VERSION` — 정보용. 앱이 읽지 않아도 된다.
-  - `app-api.enabled=true` 면 `LAUNCHER_API_URL` — 앱이 런처의 앱용 API(§9.3)를 부를 때 쓴다.
+  - `app-api.enabled=true` 이고 업데이트를 쓰거나 `app-api.allow-restart=true` 면 `LAUNCHER_API_URL` — 앱이 런처의 앱용 API(§9.3)를 부를 때 쓴다.
   - `LAUNCHER_APP_TOKEN` — `app-api.enabled=true` 이거나 `stop-check.url`·`shutdown.url` 이 있으면 넘긴다. 앱은 런처의 요청(§7.6)을 이 값으로 확인한다. 앱이 자기 설정으로 덮을 수 있다.
 - 출력: `stdout`/`stderr` 를 **`logs/stdout-<시각>.log` 파일로 직접 리다이렉트**한다(`ProcessBuilder.redirectOutput(File)`). 파이프로 받지 않는다 — §5.4.
   - 오래된 stdout 파일은 `log.keep-days` 로 정리한다. 앱 자체 로그(logback 등)는 앱이 관리한다.
@@ -699,7 +700,7 @@ java -jar app-launcher.jar --version
 - 앱을 띄울 때 `LAUNCHER_API_URL`, `LAUNCHER_APP_TOKEN` 환경변수로 넘긴다(§5.2).
 
 > 구현: 토큰 교체(`rotate-app-token`)는 즉시 파일과 런처의 비교 값을 바꾼다. 실행 중인 앱은 옛 토큰을 쥐고 있으므로 **다음 기동까지 401** 이다 — 교체 뒤 앱을 재시작할 것. 앱에는 `LAUNCHER_APP_VERSION`(실행 중인 버전)도 넘어간다.
-- 이 토큰으로는 **자기 앱의 `/update` 경로만** 부를 수 있다. 다른 앱 경로나 수명주기 조작(start/stop)은 403. 관리자 토큰(`launcher.token`)과 섞이지 않는다.
+- 이 토큰으로는 **자기 앱의 `/update` 경로와 `POST /apps/{id}/restart`** 만 부를 수 있다. 다른 앱 경로나 그 밖의 수명주기 조작(start/stop)은 403. 관리자 토큰(`launcher.token`)과 섞이지 않는다.
 - 토큰을 바꾸려면 `launcher --ctl rotate-app-token <id>` → 다음 앱 기동부터 새 값.
 
 **엔드포인트** (앱 토큰 또는 관리자 토큰)
@@ -710,6 +711,7 @@ java -jar app-launcher.jar --version
 | `POST /apps/{id}/update/check` | 즉시 확인 (10초 간격 제한, 넘으면 429) | `app-api.allow-check` |
 | `POST /apps/{id}/update/apply?version=X` | 적용 요청. **202 를 먼저 돌려준 뒤** 진행한다(진행 중에 런처가 이 앱을 멈추므로). 앱 토큰으로는 `force` 를 쓸 수 없다(400) | `app-api.allow-apply` |
 | `POST /apps/{id}/update/cancel` | stop-check 대기 중인 업데이트 취소 | `app-api.allow-apply` |
+| `POST /apps/{id}/restart` | 자기 앱 재시작 요청 — 설정(LLM 등) 변경 적용. **202 를 먼저 돌려주고 5초 뒤** 그 앱만 정상 종료 후 다시 띄운다(런처는 재시작하지 않는다). 정지 확인은 묻지 않는다. 앱 토큰은 30초 간격 제한(넘으면 429). 관리자 토큰은 즉시·제한 없음 | `app-api.allow-restart` |
 
 응답 예:
 
@@ -726,7 +728,8 @@ java -jar app-launcher.jar --version
   "lastResult": { "status": "ok", "version": "0.5.6", "from": "0.5.5", "reason": "", "at": "2026-12-01T00:10:00Z",
                   "backup": "none", "restore": "none" },
   "canCheck": true,
-  "canApply": false
+  "canApply": false,
+  "canRestart": false
 }
 ```
 

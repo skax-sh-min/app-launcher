@@ -557,11 +557,11 @@ public final class Supervisor {
         Map<String, String> env = new LinkedHashMap<>();
         env.put("LAUNCHER_APP_ID", cfg.id());
         env.put("LAUNCHER_APP_VERSION", layout.runVersion());
-        if (appToken != null && ((cfg.updatable() && cfg.appApi().enabled()) || cfg.shutdown().url() != null
+        if (appToken != null && (cfg.appApiOn() || cfg.shutdown().url() != null
                 || (cfg.updatable() && cfg.stopCheck().url() != null))) {
             env.put("LAUNCHER_APP_TOKEN", appToken);
         }
-        if (cfg.updatable() && cfg.appApi().enabled() && peers.apiUrl() != null) env.put("LAUNCHER_API_URL", peers.apiUrl());
+        if (cfg.appApiOn() && peers.apiUrl() != null) env.put("LAUNCHER_API_URL", peers.apiUrl());
         return env;
     }
 

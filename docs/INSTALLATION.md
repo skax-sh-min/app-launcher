@@ -152,6 +152,7 @@ update.check=cron:0 9 * * *
 update.apply=manual
 app-api.allow-check=true
 app-api.allow-apply=false
+app-api.allow-restart=false      # true면 앱이 설정 변경 후 자기 재시작을 요청할 수 있다
 
 backup.paths=data
 ```

@@ -16,6 +16,7 @@
 | 런처 → 앱 | 업데이트 전 정지 확인 | 선택. 긴 작업이 있으면 권장 |
 | 런처 → 앱 | 정상 종료 | 선택. 특히 Windows에서 권장 |
 | 앱 서버 → 런처 | 자기 앱의 업데이트 조회·확인·적용·취소 | 선택. 앱의 업데이트 화면에 사용 |
+| 앱 서버 → 런처 | 자기 앱 재시작 요청 | 선택. LLM 등 설정 변경을 재시작으로 적용할 때 |
 
 Java 앱은 이 문서의 계약을 직접 구현하는 대신 연동 라이브러리 `app-launcher-integration`을 쓸 수 있다 — jar 하나에
 JDK 전용 클라이언트와 Spring Boot 자동 설정(스타터)이 함께 들어 있다([Java 앱 연동 가이드](JAVA-APP-INTEGRATION.md), [설계 문서](DESIGN.md) §9.5). 스타터는 정지 확인·종료 엔드포인트
@@ -86,11 +87,12 @@ if (status.mode() == LauncherClient.Mode.OK && status.update() != null
 launcherClient.refresh(); // 캐시를 무시하고 상태를 다시 조회
 launcherClient.check();   // 런처에 즉시 업데이트 확인 요청
 launcherClient.cancel();  // 정지 확인 대기 중인 적용 요청 취소
+launcherClient.restart(); // 설정 변경 적용 — 런처가 5초 뒤 이 앱을 재시작
 ```
 
 `status()`와 `refresh()`는 `Mode`(`OFF`, `UNMANAGED`, `CONFIG_ERROR`, `UNREACHABLE`,
 `OK`)를 통해 런처 연결 상태를 전달하며 런처에 연결하지 못해도 예외를 던지지 않는다.
-`check()`·`apply()`·`cancel()`이 거절되거나 실패하면 `LauncherException`을 던진다.
+`check()`·`apply()`·`cancel()`·`restart()`가 거절되거나 실패하면 `LauncherException`을 던진다.
 주소는 루프백만 허용하며, 설정 오류가 있거나 런처로 실행되지 않은 경우 외부 요청을 하지 않는다.
 `check()`는 최대 35초, `apply()`는 최대 40초까지 기다릴 수 있다.
 
@@ -121,10 +123,10 @@ app-launcher.endpoints-enabled=true       # false면 앱 엔드포인트만 끄�
 |---|---|
 | `LAUNCHER_APP_ID` | 등록된 앱 ID. 앱용 API의 `{id}`로 사용 |
 | `LAUNCHER_APP_VERSION` | 실행 중인 앱 버전. 정보용 |
-| `LAUNCHER_API_URL` | 앱용 API의 기본 URL. 업데이트가 활성화되고 `app-api.enabled=true`일 때 전달 |
+| `LAUNCHER_API_URL` | 앱용 API의 기본 URL. `app-api.enabled=true`이고 업데이트가 활성화되었거나 `app-api.allow-restart=true`일 때 전달 |
 | `LAUNCHER_APP_TOKEN` | 앱별 토큰. 앱용 API 호출과 정지 확인·종료 요청 인증에 사용 |
 
-업데이트를 사용하지 않아도 `shutdown.url`이 설정되어 있으면 종료 요청 인증용 토큰이 전달된다.
+업데이트를 사용하지 않아도 `shutdown.url`이 설정되어 있거나 `app-api.allow-restart=true`이면 토큰이 전달된다.
 정지 확인은 업데이트 사용 앱에만 적용된다. 환경변수가 없으면 런처 연동을 비활성화하거나
 화면에 런처가 없다고 표시한다. 토큰은 앱 서버에서만 사용하고 브라우저, 로그, 오류 메시지에 노출하지 않는다.
 관리자 토큰 `launcher.token`을 앱에 요구하지 않는다.
@@ -231,7 +233,7 @@ X-Launcher-Token: <LAUNCHER_APP_TOKEN>
 Authorization: Bearer <LAUNCHER_APP_TOKEN>
 ```
 
-앱 토큰은 자기 앱의 업데이트 경로에만 쓴다. 다른 앱이나 시작·중지 같은 관리 기능에는 쓸 수
+앱 토큰은 자기 앱의 업데이트 경로와 재시작 요청(4.5)에만 쓴다. 다른 앱이나 시작·중지 같은 관리 기능에는 쓸 수
 없다. 앱 서버가 런처에 요청하고 브라우저는 앱 서버의 관리자 전용 API를 사용한다. 화면에서
 적용·취소를 제공한다면 관리자 권한 검사와 CSRF 방어도 적용한다.
 
@@ -269,7 +271,8 @@ Authorization: Bearer <LAUNCHER_APP_TOKEN>
     "restore": "none"
   },
   "canCheck": true,
-  "canApply": false
+  "canApply": false,
+  "canRestart": false
 }
 ```
 
@@ -283,6 +286,7 @@ Authorization: Bearer <LAUNCHER_APP_TOKEN>
 | `job` | 진행 중인 업데이트. 없으면 `null` |
 | `lastResult` | 마지막 결과. 없으면 `null`; `status`는 `ok`, `rolled-back`, `rejected`, `interrupted` 등 |
 | `canCheck`, `canApply` | 앱에 확인·적용을 허용하는 설정. 실제 동작 성공이나 업데이트 존재를 보장하지 않음 |
+| `canRestart` | 앱에 재시작 요청을 허용하는 설정(`app-api.allow-restart`). 업데이트를 쓰지 않는 앱에도 나온다 |
 
 정지 확인 대기 중 `job` 예:
 
@@ -336,7 +340,31 @@ Authorization: Bearer <LAUNCHER_APP_TOKEN>
 `202`는 취소 요청 접수이고, 최종 결과는 상태 조회의 `lastResult`에서 확인한다.
 대기 단계가 아니면 `409`다.
 
-### 4.5 오류 응답
+### 4.5 앱 재시작 요청
+
+```http
+POST /apps/{id}/restart
+Authorization: Bearer <LAUNCHER_APP_TOKEN>
+```
+
+LLM 연결 정보처럼 기동 시에만 읽는 설정을 바꾼 뒤, 앱이 **자기 자신의** 재시작을 요청한다.
+런처 자신은 재시작하지 않으며 다른 앱에도 영향이 없다. `app-api.allow-restart=true`가 필요하고(기본 `false`),
+업데이트를 쓰지 않는 앱(`update.source=none`)도 이 설정만으로 토큰과 `LAUNCHER_API_URL`을 받는다.
+
+- 런처는 `202 Accepted`를 **먼저 반환**하고, **5초 뒤** 앱을 정상 종료(`shutdown.url`, 없으면 프로세스 종료)한 다음
+  같은 버전으로 다시 띄운다. 그 사이 앱은 브라우저에 응답을 돌려주고 설정 저장 등을 마무리한다.
+- 관리자 재시작과 같이 정지 확인(`stop-check.url`)은 묻지 않는다. 재시작 전에 끝내야 할 작업은 요청 전에 끝낸다.
+- 재시작 루프를 막기 위해 앱 토큰 요청은 앱마다 30초 간격으로 제한된다(`429`/`too-many-restarts`).
+- 업데이트 진행 중이면 `409`/`busy`. 화면은 연결 끊김 뒤 재연결을 처리하고, 버튼 표시는 상태 조회의 `canRestart`로 판정한다.
+
+운영자 설정 예:
+
+```properties
+app-api.allow-restart=true
+shutdown.url=http://127.0.0.1:8080/internal/launcher/shutdown
+```
+
+### 4.6 오류 응답
 
 오류 본문은 보통 `{"code":"...","message":"..."}` 형식이다. `message`는 설명용이며
 분기에는 HTTP 상태와 `code`를 사용한다.
@@ -345,10 +373,10 @@ Authorization: Bearer <LAUNCHER_APP_TOKEN>
 |---|---|---|
 | `400` | `bad-version`, `version-mismatch`, `force-not-allowed` | 버전 누락·불일치 또는 앱 토큰의 강제 적용 |
 | `401` | `unauthorized` | 토큰이 없거나 유효하지 않음. 다른 앱 ID로 호출해도 발생할 수 있음 |
-| `403` | `forbidden` | 해당 경로나 확인·적용 권한이 없음 |
+| `403` | `forbidden` | 해당 경로나 확인·적용·재시작 권한이 없음 |
 | `404` | `unknown-app`, `not-found` | 앱 또는 경로가 없음 |
 | `409` | `no-update-source`, `busy`, `dependency-not-running`, `not-newer`, `not-waiting` | 현재 상태에서는 요청할 수 없음 |
-| `429` | `too-many-checks` | 확인 요청 간격 제한 |
+| `429` | `too-many-checks`, `too-many-restarts` | 확인·재시작 요청 간격 제한 |
 | `503` | `check-failed` | 적용 전 버전 확인 실패 |
 
 ## 5. 등록 예와 체크리스트
@@ -376,6 +404,7 @@ backup.paths=data
 - 백업이 필요하면 운영자가 `backup.paths`를 설정한다. 목표 설계에서는 런처가 앱 정지 후
   백업하고 롤백 시 복원한다. 앱에 백업 API를 요구하지 않는다.
 - 업데이트 UI를 만들 때 앱 서버가 앱 토큰으로 호출하고, 권한·오류·비동기 완료·재연결을 처리한다.
+- 설정 변경을 재시작으로 적용한다면 운영자가 `app-api.allow-restart=true`를 켜고, 앱은 저장 후 `POST /apps/{id}/restart`를 호출한다.
 
 ## 현재 구현과의 차이
 

@@ -69,7 +69,15 @@ public record AppConfig(
                          int keepVersions, boolean verifyBuildInfo, long maxBytes) {
     }
 
-    public record AppApi(boolean enabled, boolean allowCheck, boolean allowApply) {
+    /**
+     * 앱용 API(DESIGN §9.3) 사용 여부 — 업데이트를 쓰는 앱이거나 {@code app-api.allow-restart} 가 켜진 앱만 앱 토큰으로 런처를 부를 수 있다.
+     */
+    public boolean appApiOn() {
+        return appApi.enabled() && (updatable() || appApi.allowRestart());
+    }
+
+    /** {@code allowRestart} — 앱이 자기 재시작을 요청할 수 있다(설정 변경 적용 등). 업데이트 사용 여부와 관계없다. */
+    public record AppApi(boolean enabled, boolean allowCheck, boolean allowApply, boolean allowRestart) {
     }
 
     /** 정지 전에 앱에 "지금 멈춰도 되는가" 를 묻는다 — DESIGN §7.3. {@code timeout} 이 0 이면 무제한. {@code url} 이 null 이면 묻지 않는다. */

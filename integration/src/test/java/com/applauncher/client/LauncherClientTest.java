@@ -134,6 +134,8 @@ class LauncherClientTest {
         assertEquals(Mode.OK, c.check().mode());
         c.apply("0.5.7");
         c.cancel();
+        c.restart();
+        assertTrue(requests.stream().anyMatch(r -> r.startsWith("POST /apps/rag-agent/restart ")));
         assertTrue(requests.stream().anyMatch(r -> r.startsWith("POST /apps/rag-agent/update/check ")));
         assertTrue(requests.stream().anyMatch(r -> r.startsWith("POST /apps/rag-agent/update/apply?version=0.5.7 ")));
         assertTrue(requests.stream().anyMatch(r -> r.startsWith("POST /apps/rag-agent/update/cancel ")));

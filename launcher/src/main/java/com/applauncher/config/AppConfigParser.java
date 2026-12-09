@@ -50,7 +50,7 @@ public final class AppConfigParser {
             "update.source", "update.github.repo", "update.github.asset", "update.github.token-env", "update.github.api-base",
             "update.folder.path", "update.folder.asset", "update.check", "update.apply", "update.keep-versions",
             "update.verify.build-info", "update.max-size-mb",
-            "app-api.enabled", "app-api.allow-check", "app-api.allow-apply",
+            "app-api.enabled", "app-api.allow-check", "app-api.allow-apply", "app-api.allow-restart",
             "stop-check.url", "stop-check.interval", "stop-check.timeout",
             "backup.paths", "backup.keep", "backup.dir",
             "hook.pre-update", "hook.post-update", "hook.rollback", "hook.timeout");
@@ -168,7 +168,7 @@ public final class AppConfigParser {
                 intIn("update.max-size-mb", 1024, 1, 16384) * 1024L * 1024L);
 
         AppApi appApi = new AppApi(bool("app-api.enabled", true), bool("app-api.allow-check", true),
-                bool("app-api.allow-apply", false));
+                bool("app-api.allow-apply", false), bool("app-api.allow-restart", false));
 
         StopCheck stopCheck = new StopCheck(httpUrl("stop-check.url"), positive("stop-check.interval", "10s"),
                 str("stop-check.timeout", "30m").equals("0") ? Duration.ZERO : dur("stop-check.timeout", "30m"));   // 0 = 무제한
@@ -188,6 +188,9 @@ public final class AppConfigParser {
         }
         if (source == UpdateSource.NONE && (stopCheck.url() != null || backup.enabled())) {
             warnings.add("stop-check.* and backup.* are ignored because update.source=none");
+        }
+        if (appApi.allowRestart() && !appApi.enabled()) {
+            warnings.add("app-api.allow-restart is ignored because app-api.enabled=false");
         }
         return new AppConfig(id, enabled, home, run, health, shutdown, restart, dependsOn, update, appApi, stopCheck, backup, hooks);
     }

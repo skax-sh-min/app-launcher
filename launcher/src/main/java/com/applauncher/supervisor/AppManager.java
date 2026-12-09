@@ -30,6 +30,10 @@ import java.util.concurrent.TimeUnit;
 public final class AppManager implements Peers {
 
     static final Duration CHECK_GAP = Duration.ofSeconds(10);
+    /** 앱이 요청한 재시작 사이의 최소 간격 — 기동할 때마다 재시작을 요청하는 앱이 끝없이 돌지 않게. */
+    static final Duration APP_RESTART_GAP = Duration.ofSeconds(30);
+    /** 앱이 요청한 재시작은 202 를 돌려준 뒤 이만큼 기다렸다 시작한다. */
+    static final Duration APP_RESTART_DELAY = Duration.ofSeconds(5);
 
     private final LauncherSettings settings;
     private final AppSet set;
@@ -37,6 +41,7 @@ public final class AppManager implements Peers {
     private final List<FileLock> locks = new ArrayList<>();
     private final List<FileChannel> channels = new ArrayList<>();
     private final Map<String, String> appTokens = new LinkedHashMap<>();
+    private final Map<String, Instant> lastAppRestart = new LinkedHashMap<>();
     private volatile String apiUrl;
 
     public AppManager(LauncherSettings settings, AppSet set) {
@@ -169,6 +174,34 @@ public final class AppManager implements Peers {
         Supervisor s = sups.get(id);
         s.submit(s::doRestart);
         return OpResult.accepted("restarting " + id);
+    }
+
+    /**
+     * 앱이 자기 재시작을 요청한다(설정 변경 적용 등) — {@code app-api.allow-restart} 는 API 가 거른다. 관리자 재시작처럼 정지 확인은 묻지 않는다.
+     * 앱이 202 를 받고 자기 요청을 마무리할 수 있도록 {@link #APP_RESTART_DELAY} 뒤에 멈춘다. 재시작 루프를 막으려고 {@link #APP_RESTART_GAP} 간격으로 제한한다.
+     */
+    public OpResult restartByApp(String id) {
+        OpResult bad = check(id);
+        if (bad != null) return bad;
+        Supervisor s = sups.get(id);
+        synchronized (lastAppRestart) {
+            Instant last = lastAppRestart.get(id);
+            if (last != null && Duration.between(last, Instant.now()).compareTo(APP_RESTART_GAP) < 0) {
+                return OpResult.error(429, "too-many-restarts", "wait " + APP_RESTART_GAP.toSeconds() + "s between restarts requested by the app");
+            }
+            lastAppRestart.put(id, Instant.now());
+        }
+        Log.info(id, "restart requested by the app");
+        Thread.ofVirtual().name("app-restart-" + id).start(() -> {
+            try {
+                Thread.sleep(APP_RESTART_DELAY.toMillis());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            s.submit(s::doRestart);
+        });
+        return OpResult.accepted("restarting " + id + " (requested by the app)");
     }
 
     public OpResult startAllApps() {
@@ -342,7 +375,9 @@ public final class AppManager implements Peers {
         Supervisor s = sups.get(id);
         if (s == null) return Optional.empty();
         boolean upd = s.cfg.updatable();
-        return Optional.of(s.updateStatus(upd && s.cfg.appApi().allowCheck(), upd && s.cfg.appApi().allowApply()));
+        Map<String, Object> m = s.updateStatus(upd && s.cfg.appApi().allowCheck(), upd && s.cfg.appApi().allowApply());
+        m.put("canRestart", s.cfg.appApiOn() && s.cfg.appApi().allowRestart());
+        return Optional.of(m);
     }
 
     public Optional<AppConfig> config(String id) {
@@ -361,10 +396,10 @@ public final class AppManager implements Peers {
         return set.errors();
     }
 
-    /** 앱 범위 토큰이 맞는가 — 업데이트를 쓰고 app-api 가 켜진 앱만. */
+    /** 앱 범위 토큰이 맞는가 — app-api 가 켜지고 업데이트를 쓰거나 재시작 요청이 허용된 앱만. */
     public boolean appTokenValid(String id, String token) {
         Supervisor s = sups.get(id);
-        if (s == null || !s.cfg.updatable() || !s.cfg.appApi().enabled()) return false;
+        if (s == null || !s.cfg.appApiOn()) return false;
         String want = appTokens.get(id);
         return want != null && Tokens.equal(want, token);
     }

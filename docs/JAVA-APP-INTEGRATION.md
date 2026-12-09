@@ -97,6 +97,9 @@ update.github.repo=owner/my-service
 app-api.enabled=true
 app-api.allow-check=true
 app-api.allow-apply=false
+
+# 앱이 설정(LLM 등) 변경 후 자기 재시작을 요청할 때 — 업데이트를 쓰지 않아도 된다
+app-api.allow-restart=true
 ```
 
 런처 관리 API는 기본 `http://127.0.0.1:7070`이며 `launcher.properties`의 `api.bind`,
@@ -203,6 +206,11 @@ final class UpdateService {
     void cancelWaitingUpdate() {
         launcher.cancel();
     }
+
+    /** 설정(LLM 등)을 저장한 뒤 적용 — 런처가 약 5초 뒤 이 앱을 정상 종료하고 다시 띄운다. */
+    void restartToApplySettings() {
+        launcher.restart();
+    }
 }
 ```
 
@@ -219,6 +227,7 @@ final class UpdateService {
 | `update.canCheck` | 즉시 확인 버튼을 제공할 수 있는지 |
 | `update.available`와 `update.canApply` | 둘 다 참일 때 적용 버튼을 제공할 수 있는지 |
 | `update.job.stage=waiting-stop` | 정지 가능 여부를 기다리는 중. `waitReason`과 취소 기능을 표시 |
+| `update.canRestart` | "재시작하여 적용" 버튼을 제공할 수 있는지 (`app-api.allow-restart`) |
 
 `status()`는 조회 결과를 30초 캐시하며 연결 불가도 상태로 돌려준다. `refresh()`는 캐시를
 무시하고 다시 조회한다. `check()`는 즉시 확인을 요청하고 완료 결과를 조회한다. 확인에는 최대
@@ -226,7 +235,12 @@ final class UpdateService {
 접수 후 비동기로 진행되며 새 버전 전환 때 현재 앱 프로세스가 종료되므로, 클라이언트 연결이
 끊긴 뒤 다시 열렸을 때 상태를 재조회한다.
 
-`check()`·`apply()`·`cancel()`이 거절되거나 런처에 연결하지 못하면 `LauncherException`이
+`restart()`는 이 앱의 재시작을 요청한다. 런처는 `202`를 돌려준 뒤 **5초 뒤** 이 앱만 정상 종료(`shutdown.url`)하고
+다시 띄운다 — 런처 자신은 재시작하지 않는다. 정지 확인(`StopGuard`)은 묻지 않으므로, 설정 저장처럼 마무리할 작업은 `restart()`
+호출 전에 끝낸다. 5초 안에 브라우저에 응답을 돌려주고, 화면은 연결 끊김 뒤 재연결을 처리한다. 30초 안에 다시 요청하면 `429`,
+`app-api.allow-restart=false`면 `403`이다.
+
+`check()`·`apply()`·`cancel()`·`restart()`가 거절되거나 런처에 연결하지 못하면 `LauncherException`이
 발생할 수 있다. HTTP 응답은 예외의 `status()`와 설명 메시지를 사용해 앱의 API 응답으로
 변환한다. `LauncherClient`는 런처 주소가 루프백이 아닐 경우 토큰이 다른 호스트로 전송되지
 않도록 호출을 거부한다.
@@ -262,7 +276,7 @@ LauncherClient.Status status = launcher.status();
 - [ ] 앱 포트에 설정한 `health.url`이 런처에서 접근 가능하고 건강할 때 HTTP `200`을 반환한다.
 - [ ] 스타터 사용 시 `stop-check.url`과 `shutdown.url`이 `/internal/launcher` 기본 경로와 일치한다.
 - [ ] 긴 작업마다 `StopGuard`가 등록되어 있고, 바쁜 동안 이유와 `ready:false`가 반환된다.
-- [ ] `app-api.allow-check`와 `app-api.allow-apply`가 제품 정책에 맞게 설정되어 있다.
+- [ ] `app-api.allow-check`, `app-api.allow-apply`, `app-api.allow-restart`가 제품 정책에 맞게 설정되어 있다.
 - [ ] 토큰은 서버에서만 사용하며 로그·브라우저 응답에 포함하지 않는다.
 - [ ] 앱 관리자 화면은 권한 검사·CSRF·연결 실패·업데이트 중 재연결을 처리한다.
 

@@ -64,7 +64,8 @@ public class LauncherClient {
 
     /** 런처가 돌려준 업데이트 상태(§9.3). 모르는 필드는 버린다. {@code lastResult} 는 런처의 결과 파일 그대로(status · version · from · reason · at · backup · restore · hook.*). */
     public record Update(String source, String current, String latest, boolean available, String notes, String checkedAt,
-                         String checkError, Job job, Map<String, String> lastResult, boolean canCheck, boolean canApply) {
+                         String checkError, Job job, Map<String, String> lastResult, boolean canCheck, boolean canApply,
+                         boolean canRestart) {
     }
 
     /** 화면이 그리는 전부. {@code message} 는 {@code OK} 가 아닐 때의 사유(영문). */
@@ -187,6 +188,14 @@ public class LauncherClient {
         post("/apps/" + appId() + "/update/cancel", TIMEOUT);
     }
 
+    /**
+     * 이 앱의 재시작을 요청한다 — 설정(LLM 등)을 바꾼 뒤 적용할 때. 런처가 202 를 주면 약 5초 뒤 이 앱을 정상 종료하고 다시 띄운다(정지 확인은 묻지 않는다).
+     * 런처 설정 {@code app-api.allow-restart=true} 가 필요하고(아니면 403), 30초 안에 다시 요청하면 429. 거절은 {@link LauncherException}.
+     */
+    public void restart() {
+        post("/apps/" + appId() + "/restart", TIMEOUT);
+    }
+
     // ── 내부 ─────────────────────────────────────────────────────────────────
 
     private void post(String path, Duration timeout) {
@@ -230,7 +239,7 @@ public class LauncherClient {
         }
         return new Update(str(m.get("source")), str(m.get("current")), str(m.get("latest")), Boolean.TRUE.equals(m.get("available")),
                 str(m.get("notes")), str(m.get("checkedAt")), str(m.get("checkError")), job, last,
-                Boolean.TRUE.equals(m.get("canCheck")), Boolean.TRUE.equals(m.get("canApply")));
+                Boolean.TRUE.equals(m.get("canCheck")), Boolean.TRUE.equals(m.get("canApply")), Boolean.TRUE.equals(m.get("canRestart")));
     }
 
     private static String str(Object o) {

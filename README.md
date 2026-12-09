@@ -111,11 +111,13 @@ health.url=http://127.0.0.1:9000/health  # 없으면 health.ready-delay(기본 5
 
 런처는 앱을 띄울 때 `LAUNCHER_API_URL` · `LAUNCHER_APP_TOKEN` · `LAUNCHER_APP_VERSION` 을 넘긴다. 앱 서버는 그 토큰으로
 
-- `GET  /apps/{id}/update` — 현재·최신 버전, 노트, 마지막 결과, `canCheck`/`canApply`
+- `GET  /apps/{id}/update` — 현재·최신 버전, 노트, 마지막 결과, `canCheck`/`canApply`/`canRestart`
 - `POST /apps/{id}/update/check`
 - `POST /apps/{id}/update/apply?version=X` (`app-api.allow-apply=true` 일 때만)
+- `POST /apps/{id}/restart` — 자기 앱 재시작 요청. 202 후 5초 뒤 그 앱만 다시 띄운다(런처는 그대로). LLM 등 설정을 바꾼 뒤 적용할 때 (`app-api.allow-restart=true` 일 때만, 30초 간격 제한)
 
-를 불러 자기 설정 화면에 업데이트 카드를 그린다. 앱 토큰은 자기 앱의 `/update` 경로만 통과한다.
+를 불러 자기 설정 화면에 업데이트 카드를 그린다. 앱 토큰은 자기 앱의 `/update` 경로와 `/restart` 만 통과한다.
+업데이트를 쓰지 않는 앱도 `app-api.allow-restart=true` 면 토큰과 런처 주소를 받아 재시작을 요청할 수 있다.
 개정 설계에서는 런처가 보내는 정지 확인(`stop-check.url`)과 종료 요청(`shutdown.url`)을 앱 토큰으로 보호한다.
 설계 개정과 현재 구현의 차이는 [타깃 앱 API 참조](docs/TARGET-APP-API.md)를 참고한다.
 

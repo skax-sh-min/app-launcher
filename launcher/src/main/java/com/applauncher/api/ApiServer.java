@@ -31,8 +31,8 @@ import java.util.function.Supplier;
  *
  * <ul>
  *   <li>관리자 토큰({@code launcher.token}) — 모든 경로.</li>
- *   <li>앱 범위 토큰({@code <앱 home>/.launcher/app.token}) — 자기 앱의 {@code /apps/{id}/update} 경로만. check·apply 는 앱 설정의
- *       {@code app-api.allow-check}/{@code allow-apply} 가 켜져 있어야 한다.</li>
+ *   <li>앱 범위 토큰({@code <앱 home>/.launcher/app.token}) — 자기 앱의 {@code /apps/{id}/update} 경로와 {@code POST /apps/{id}/restart} 만.
+ *       check·apply·restart 는 앱 설정의 {@code app-api.allow-check}/{@code allow-apply}/{@code allow-restart} 가 켜져 있어야 한다.</li>
  * </ul>
  */
 public final class ApiServer {
@@ -90,10 +90,11 @@ public final class ApiServer {
     }
 
     private void route(HttpExchange ex, String method, List<String> seg, Map<String, String> q, Caller caller) throws IOException {
-        // 앱 토큰은 /apps/{own}/update 만
+        // 앱 토큰은 /apps/{own}/update 와 POST /apps/{own}/restart 만
         boolean updatePath = seg.size() >= 3 && seg.get(0).equals("apps") && seg.get(2).equals("update");
-        if (caller == Caller.APP && !updatePath) {
-            send(ex, 403, Map.of("code", "forbidden", "message", "an app token may only use /apps/{its id}/update"));
+        boolean restartPath = seg.size() == 3 && seg.get(0).equals("apps") && seg.get(2).equals("restart") && method.equals("POST");
+        if (caller == Caller.APP && !updatePath && !restartPath) {
+            send(ex, 403, Map.of("code", "forbidden", "message", "an app token may only use /apps/{its id}/update and /apps/{its id}/restart"));
             return;
         }
         String key = method + " /" + String.join("/", seg.stream().map(s -> s.isEmpty() ? s : "*").toList());
@@ -141,7 +142,15 @@ public final class ApiServer {
                             return;
                         }
                         case "restart" -> {
-                            op(ex, () -> manager.restart(id));
+                            if (caller == Caller.APP) {
+                                if (!manager.config(id).map(c -> c.appApi().allowRestart()).orElse(false)) {
+                                    send(ex, 403, Map.of("code", "forbidden", "message", "app-api.allow-restart is off"));
+                                    return;
+                                }
+                                op(ex, () -> manager.restartByApp(id));
+                            } else {
+                                op(ex, () -> manager.restart(id));
+                            }
                             return;
                         }
                         case "rotate-app-token" -> {
