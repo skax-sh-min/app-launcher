@@ -5,6 +5,7 @@
 
 - Java 21, **런타임 의존성 없음**(JDK 만 — HTTP 서버·JSON·cron 까지 직접 구현, 테스트에만 JUnit)
 - 설계와 결정 근거: [docs/DESIGN.md](docs/DESIGN.md)
+- 설치·서비스 등록 절차: [docs/INSTALLATION.md](docs/INSTALLATION.md)
 - 타깃 앱 개발자를 위한 API 계약: [docs/TARGET-APP-API.md](docs/TARGET-APP-API.md)
 - 타 Java 앱의 연동 절차: [docs/JAVA-APP-INTEGRATION.md](docs/JAVA-APP-INTEGRATION.md)
 
