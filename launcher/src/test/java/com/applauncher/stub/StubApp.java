@@ -9,7 +9,6 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.Properties;
@@ -22,12 +21,13 @@ import java.util.Properties;
  * STUB_HEALTHY_AFTER_MS  기동 후 이만큼 지나야 /health 가 200
  * STUB_EXIT_AFTER_MS     이만큼 뒤 STUB_EXIT_CODE(기본 1)로 끝난다
  * STUB_UNHEALTHY_FILE    이 파일이 있으면 /health 가 503
- * STUB_BROKEN_VERSIONS   쉼표 목록 — 자기 버전이 있으면 STUB_DB 에 "broken" 을 쓰고 코드 3 으로 바로 끝난다
- * STUB_DB                /prepare 가 백업하는 파일
+ * STUB_BROKEN_VERSIONS   쉼표 목록 — 자기 버전이 있으면 데이터를 망가뜨리고(STUB_DATA_DIR) 코드 3 으로 바로 끝난다
+ * STUB_DATA_DIR          망가뜨릴 데이터 폴더: app.db 덮어쓰기 · app.db-wal 만들기 · new.txt 만들기 · old.txt 지우기
+ * STUB_BUSY_FILE         이 파일이 있으면 /stop-check 가 ready:false (사유 = 파일 내용)
  * STUB_MARKER            기동할 때마다 "started &lt;version&gt; &lt;pid&gt;" 를 덧붙인다
  * </pre>
- * 경로: {@code GET /health}, {@code POST /shutdown}(X-Launcher-Token = LAUNCHER_APP_TOKEN 일 때만), {@code POST /prepare}
- * ({@code dbBackup=<경로>} 출력), {@code GET /env}(LAUNCHER_* 를 key=value 로).
+ * 경로: {@code GET /health}, {@code POST /shutdown} · {@code GET /stop-check}(X-Launcher-Token = LAUNCHER_APP_TOKEN 일 때만),
+ * {@code GET /env}(LAUNCHER_* 를 key=value 로).
  */
 public final class StubApp {
 
@@ -41,8 +41,14 @@ public final class StubApp {
         }
         String broken = env("STUB_BROKEN_VERSIONS", "");
         if (Arrays.asList(broken.split(",")).contains(version)) {
-            String db = System.getenv("STUB_DB");
-            if (db != null) Files.writeString(Path.of(db), "broken by " + version);
+            String data = System.getenv("STUB_DATA_DIR");
+            if (data != null) {
+                Path d = Path.of(data);
+                Files.writeString(d.resolve("app.db"), "broken by " + version);
+                Files.writeString(d.resolve("app.db-wal"), "wal of " + version);
+                Files.writeString(d.resolve("new.txt"), "made by " + version);
+                Files.deleteIfExists(d.resolve("old.txt"));
+            }
             System.out.println("version " + version + " is broken");
             System.exit(3);
         }
@@ -73,15 +79,20 @@ public final class StubApp {
                     System.exit(0);
                 }).start();
             });
-            server.createContext("/prepare", ex -> {
-                String db = System.getenv("STUB_DB");
-                if (db == null || !Files.exists(Path.of(db))) {
-                    reply(ex, 200, "dbBackup=");
+            server.createContext("/stop-check", ex -> {
+                String want = System.getenv("LAUNCHER_APP_TOKEN");
+                String got = ex.getRequestHeaders().getFirst("X-Launcher-Token");
+                if (want == null || !want.equals(got)) {
+                    reply(ex, 403, "bad token");
                     return;
                 }
-                Path backup = Path.of(db + ".pre-update");
-                Files.copy(Path.of(db), backup, StandardCopyOption.REPLACE_EXISTING);
-                reply(ex, 200, "note: backed up\ndbBackup=" + backup.toString().replace('\\', '/') + "\n");
+                String busy = System.getenv("STUB_BUSY_FILE");
+                if (busy != null && Files.exists(Path.of(busy))) {
+                    String why = Files.readString(Path.of(busy)).strip().replace("\"", "'");
+                    reply(ex, 200, "{\"ready\":false,\"reason\":\"" + why + "\"}");
+                } else {
+                    reply(ex, 200, "{\"ready\":true}");
+                }
             });
             server.createContext("/env", ex -> {
                 StringBuilder sb = new StringBuilder();

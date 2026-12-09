@@ -61,17 +61,25 @@ class ConfigTest {
                 "update.check", "cron:0 9 * * *",
                 "depends-on", "chroma, embed",
                 "depends-on.on-failure", "restart",
-                "hook.pre-update", "http:POST http://127.0.0.1:8080/internal/update/prepare",
-                "hook.rollback", "builtin:restore-sqlite db=${home}/data/memory.db backup=${pre-update.dbBackup}"));
+                "stop-check.url", "http://127.0.0.1:8080/internal/stop-check",
+                "stop-check.timeout", "0",
+                "backup.paths", "${env.DATA_DIR}/memory.db, ${env.DATA_DIR}/converted",
+                "hook.rollback", "cmd:echo rolled back ${version}"));
         assertTrue(c.updatable());
         assertEquals(List.of("-Xmx2g", "-Dx=a b"), c.run().javaOpts());
         assertEquals(Path.of("/apps/rag-agent").toAbsolutePath().toString().replace('\\', '/') + "/data", c.run().env().get("DATA_DIR"));
         assertEquals("rag-agent-{version}.jar", c.update().githubAsset());
         assertEquals(List.of("chroma", "embed"), c.deps().dependsOn());
         assertEquals(OnDependencyFailure.RESTART, c.deps().onFailure());
-        assertEquals(HookSpec.Kind.BUILTIN, c.hooks().rollback().kind());
-        assertEquals("${pre-update.dbBackup}", c.hooks().rollback().params().get("backup"));
+        assertEquals("echo rolled back ${version}", c.hooks().rollback().command());
         assertEquals(UpdateSource.GITHUB, c.update().source());
+        assertEquals("http://127.0.0.1:8080/internal/stop-check", c.stopCheck().url().toString());
+        assertTrue(c.stopCheck().unlimited());
+        assertEquals(Duration.ofSeconds(10), c.stopCheck().interval());
+        Path home = Path.of("/apps/rag-agent").toAbsolutePath();
+        assertEquals(List.of(home.resolve("data/memory.db"), home.resolve("data/converted")), c.backup().paths());
+        assertEquals(home.resolve(".launcher/backups"), c.backup().dir());
+        assertEquals(3, c.backup().keep());
     }
 
     @Test
@@ -79,11 +87,40 @@ class ConfigTest {
         assertTrue(problems(app("a", "jar.path", "a.jar", "update.source", "folder", "update.folder.path", "in",
                 "health.url", "http://localhost:1/h")).contains("jar.path cannot be used"));
         assertTrue(problems(app("a", "update.source", "folder", "update.folder.path", "in")).contains("health.url is required"));
-        assertTrue(problems(app("a", "hook.rollback", "http:POST http://localhost/x")).contains("hook.rollback cannot be http"));
+        assertTrue(problems(app("a", "hook.pre-update", "http:POST http://localhost/x")).contains("were removed"));
+        assertTrue(problems(app("a", "hook.rollback", "builtin:restore-sqlite db=x")).contains("were removed"));
+        assertTrue(problems(app("a", "backup.paths", "${env.NOPE}/x")).contains("${env.NOPE}"));
+        assertTrue(problems(app("a", "env.X", "${env.Y}")).contains("cannot be used inside env.*"));
         assertTrue(problems(app("a", "update.source", "github", "update.github.repo", "nope", "health.url", "http://l/h"))
                 .contains("owner/name"));
         assertTrue(problems(app("a", "update.source", "github", "update.github.repo", "o/r", "health.url", "http://l/h",
                 "update.github.api-base", "http://example.com")).contains("api-base"));
+    }
+
+    @Test
+    void backupPathsAreACommaSeparatedList() {
+        Path home = Path.of("/apps/a").toAbsolutePath();
+        Path ext = Path.of("/shared/index").toAbsolutePath();
+        AppConfig c = parse(app("a", "backup.paths", " data/app.db ,, data/conv/ , data/app.db, " + ext + " ,", "backup.keep", "5"));
+        assertEquals(List.of(home.resolve("data/app.db"), home.resolve("data/conv"), ext), c.backup().paths());
+        assertEquals(5, c.backup().keep());
+        assertTrue(c.backup().enabled());
+
+        AppConfig none = parse(app("a"));
+        assertFalse(none.backup().enabled());
+        assertEquals(Duration.ofMinutes(30), none.stopCheck().timeout());
+        assertNull(none.stopCheck().url());
+    }
+
+    @Test
+    void backupPathsMayNotOverlapTheLaunchersFoldersOrEachOther() {
+        assertTrue(problems(app("a", "backup.paths", "versions")).contains("overlaps versions/"));
+        assertTrue(problems(app("a", "backup.paths", ".launcher/x")).contains("overlaps .launcher/"));
+        assertTrue(problems(app("a", "backup.paths", "logs")).contains("overlaps logs/"));
+        assertTrue(problems(app("a", "backup.paths", ".")).contains("overlaps"), "the whole home contains versions/");
+        assertTrue(problems(app("a", "backup.paths", "data, data/app.db")).contains("entries overlap"));
+        assertTrue(problems(app("a", "backup.paths", "data", "backup.dir", "data/bk")).contains("overlaps backup.dir"));
+        parse(app("a", "backup.paths", "data", "backup.dir", "../backups-a"));
     }
 
     @Test
@@ -157,9 +194,10 @@ class ConfigTest {
 
     @Test
     void hookSpecs() {
-        assertEquals("GET", HookSpec.parse("http:get http://x/y").method());
-        assertThrows(IllegalArgumentException.class, () -> HookSpec.parse("http:POST ftp://x"));
-        assertThrows(IllegalArgumentException.class, () -> HookSpec.parse("builtin:nope"));
+        assertEquals("scripts/x.cmd arg", HookSpec.parse(" cmd: scripts/x.cmd arg ").command());
+        assertThrows(IllegalArgumentException.class, () -> HookSpec.parse("cmd:  "));
+        assertThrows(IllegalArgumentException.class, () -> HookSpec.parse("http:POST http://x"));
+        assertThrows(IllegalArgumentException.class, () -> HookSpec.parse("builtin:restore-sqlite"));
         assertThrows(IllegalArgumentException.class, () -> HookSpec.parse("shell:ls"));
         assertNull(HookSpec.parse("  "));
         assertEquals("a-1-", HookSpec.resolve("a-${v}-${missing}", Map.of("v", "1")));

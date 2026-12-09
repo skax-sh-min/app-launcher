@@ -2,6 +2,7 @@ package com.applauncher.util;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -72,12 +73,33 @@ public final class ConfFile {
         moveReplacing(tmp, file);
     }
 
-    /** 원자적 이동. 파일 시스템이 지원하지 않으면 일반 교체로. */
+    /**
+     * 원자적 이동. 파일 시스템이 지원하지 않으면 일반 교체로.
+     *
+     * <p>Windows 는 대상 파일을 다른 핸들이 열고 있는 순간의 교체를 {@link AccessDeniedException} 으로 거절한다 — 상태 API 가 {@code current.txt}
+     * 를 읽는 바로 그 순간에 포인터를 바꾸면 업데이트가 {@code switch-failed} 로 끝났다(시나리오 테스트가 잡았다). 읽기는 짧으므로 잠깐씩 다시 한다.
+     */
     public static void moveReplacing(Path from, Path to) throws IOException {
-        try {
-            Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(from, to, StandardCopyOption.REPLACE_EXISTING);
+        for (int attempt = 1; ; attempt++) {
+            try {
+                try {
+                    Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(from, to, StandardCopyOption.REPLACE_EXISTING);
+                }
+                return;
+            } catch (AccessDeniedException e) {
+                if (attempt >= MOVE_ATTEMPTS) throw e;
+                try {
+                    Thread.sleep(MOVE_RETRY_MILLIS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
         }
     }
+
+    static final int MOVE_ATTEMPTS = 20;
+    static final long MOVE_RETRY_MILLIS = 50;
 }

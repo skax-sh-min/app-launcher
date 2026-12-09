@@ -18,6 +18,8 @@ public record AppConfig(
         Deps deps,
         Update update,
         AppApi appApi,
+        StopCheck stopCheck,
+        Backup backup,
         Hooks hooks) {
 
     /** 업데이트를 쓰는 앱인가 (DESIGN §4.4 — none 이면 실행·중지만). */
@@ -68,6 +70,20 @@ public record AppConfig(
     }
 
     public record AppApi(boolean enabled, boolean allowCheck, boolean allowApply) {
+    }
+
+    /** 정지 전에 앱에 "지금 멈춰도 되는가" 를 묻는다 — DESIGN §7.3. {@code timeout} 이 0 이면 무제한. {@code url} 이 null 이면 묻지 않는다. */
+    public record StopCheck(URI url, Duration interval, Duration timeout) {
+        public boolean unlimited() {
+            return timeout.isZero();
+        }
+    }
+
+    /** 업데이트 때 백업·롤백 때 복원할 경로 — DESIGN §7.4. {@code paths} 가 비면 데이터 백업은 없다. */
+    public record Backup(List<Path> paths, int keep, Path dir) {
+        public boolean enabled() {
+            return !paths.isEmpty();
+        }
     }
 
     public record Hooks(HookSpec preUpdate, HookSpec postUpdate, HookSpec rollback, Duration timeout) {

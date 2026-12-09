@@ -183,7 +183,21 @@ public final class ApiServer {
                             send(ex, 403, Map.of("code", "forbidden", "message", "app-api.allow-apply is off"));
                             return;
                         }
-                        op(ex, () -> manager.applyUpdate(id, q.get("version")));
+                        boolean force = "true".equals(q.get("force"));
+                        if (force && caller == Caller.APP) {
+                            send(ex, 400, Map.of("code", "force-not-allowed", "message",
+                                    "an app token cannot skip stop-check (force) — only the admin token can"));
+                            return;
+                        }
+                        op(ex, () -> manager.applyUpdate(id, q.get("version"), force));
+                        return;
+                    }
+                    if (seg.get(3).equals("cancel")) {
+                        if (caller == Caller.APP && !cfg.get().appApi().allowApply()) {
+                            send(ex, 403, Map.of("code", "forbidden", "message", "app-api.allow-apply is off"));
+                            return;
+                        }
+                        op(ex, () -> manager.cancelUpdate(id));
                         return;
                     }
                 }

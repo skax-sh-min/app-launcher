@@ -274,18 +274,20 @@ class ScenarioTest {
     }
 
     @Test
-    void brokenVersionRollsBackAndRestoresTheDatabase() throws Exception {
+    void brokenVersionRollsBackAndRestoresTheBackedUpData() throws Exception {
         try (LauncherHarness h = new LauncherHarness(tmp)) {
             int port = LauncherHarness.freePort();
-            Path dbFile = tmp.resolve("app.db");
-            Files.writeString(dbFile, "good data");
-            String db = dbFile.toString().replace('\\', '/');
-            folderApp(h, port, "env.STUB_BROKEN_VERSIONS", "1.1.0", "env.STUB_DB", db,
-                    "hook.pre-update", "http:POST " + url(port, "/prepare"),
-                    "hook.rollback", "builtin:restore-sqlite db=" + db + " backup=${pre-update.dbBackup}");
+            Path data = tmp.resolve("app-data");
+            Files.createDirectories(data);
+            Files.writeString(data.resolve("app.db"), "good data");
+            Files.writeString(data.resolve("old.txt"), "keep me");
+            Path other = tmp.resolve("app-extra.txt");
+            Files.writeString(other, "extra");
+            String d = data.toString().replace('\\', '/');
+            Path home = folderApp(h, port, "env.STUB_BROKEN_VERSIONS", "1.1.0", "env.STUB_DATA_DIR", d,
+                    "backup.paths", d + ", " + other.toString().replace('\\', '/'));
             h.start();
             h.awaitState("app", "running", T);
-            Files.writeString(Path.of(db + "-wal"), "stale wal");
             StubJars.writeWithChecksum(tmp.resolve("drop/app-1.1.0.jar"), "1.1.0", false);
             assertEquals(200, h.post("/apps/app/update/check").status());
             assertEquals(202, h.post("/apps/app/update/apply?version=1.1.0").status());
@@ -293,11 +295,39 @@ class ScenarioTest {
             Map<String, Object> st = awaitResult(h, "rolled-back");
             @SuppressWarnings("unchecked")
             Map<String, Object> result = (Map<String, Object>) st.get("lastResult");
-            assertEquals("ok", result.get("hook.rollback"), result.toString());
-            assertEquals("true", result.get("hook.rollback.restored"));
-            assertEquals("good data", Files.readString(dbFile), "database restored from the pre-update backup");
-            assertFalse(Files.exists(Path.of(db + "-wal")), "-wal removed before restoring");
+            assertEquals("ok", result.get("restore"), result.toString());
+            Path backup = Path.of(result.get("backup").toString());
+            assertTrue(backup.startsWith(home.resolve(".launcher/backups")), backup.toString());
+            assertEquals("good data", Files.readString(data.resolve("app.db")), "restored from the backup taken after the stop");
+            assertEquals("keep me", Files.readString(data.resolve("old.txt")), "a file the new version deleted is back");
+            assertFalse(Files.exists(data.resolve("new.txt")), "a file the new version created is gone");
+            assertFalse(Files.exists(data.resolve("app.db-wal")), "the new version's -wal must not stay next to the restored db");
+            assertEquals("extra", Files.readString(other));
+            assertEquals("broken by 1.1.0", Files.readString(backup.resolve("rejected/0/app-data/app.db")), "new data kept aside");
             h.await("app", m -> "running".equals(m.get("state")) && "1.0.0".equals(m.get("version")), T, "to run 1.0.0 again");
+        }
+    }
+
+    @Test
+    void successfulUpdateKeepsTheBackupAndPrunesOldOnes() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path data = tmp.resolve("app-data");
+            Files.createDirectories(data);
+            Files.writeString(data.resolve("app.db"), "v1 data");
+            Path home = folderApp(h, port, "backup.paths", data.toString().replace('\\', '/'), "backup.keep", "1");
+            Files.createDirectories(home.resolve(".launcher/backups/0.9.0-20200101000000"));
+            Files.writeString(home.resolve(".launcher/backups/0.9.0-20200101000000/manifest.properties"),
+                    "createdAt=2020-01-01T00:00:00Z\ncount=0\n");
+            h.start();
+            h.awaitState("app", "running", T);
+            StubJars.writeWithChecksum(tmp.resolve("drop/app-1.1.0.jar"), "1.1.0", false);
+            assertEquals(200, h.post("/apps/app/update/check").status());
+            assertEquals(202, h.post("/apps/app/update/apply?version=1.1.0").status());
+            Map<String, Object> st = awaitResult(h, "ok");
+            Path backup = Path.of(((Map<?, ?>) st.get("lastResult")).get("backup").toString());
+            assertEquals("v1 data", Files.readString(backup.resolve("items/0/app-data/app.db")));
+            assertFalse(Files.exists(home.resolve(".launcher/backups/0.9.0-20200101000000")), "backup.keep=1 drops the older one");
         }
     }
 
@@ -305,7 +335,7 @@ class ScenarioTest {
     void failingPreUpdateHookChangesNothing() throws Exception {
         try (LauncherHarness h = new LauncherHarness(tmp)) {
             int port = LauncherHarness.freePort();
-            folderApp(h, port, "hook.pre-update", "http:POST " + url(port, "/no-such-path"));
+            folderApp(h, port, "hook.pre-update", "cmd:exit 3");
             h.start();
             long pid = ((Number) h.awaitState("app", "running", T).get("pid")).longValue();
             StubJars.writeWithChecksum(tmp.resolve("drop/app-1.1.0.jar"), "1.1.0", false);
@@ -315,6 +345,101 @@ class ScenarioTest {
             assertTrue(st.get("lastResult").toString().contains("pre-update-hook-failed"), st.toString());
             assertEquals(pid, ((Number) h.app("app").get("pid")).longValue());
         }
+    }
+
+    // ── 정지 확인 (DESIGN §7.3) ──
+
+    @Test
+    void updateWaitsWhileTheAppIsBusyAndContinuesWhenItIsReady() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path busy = tmp.resolve("busy");
+            Files.writeString(busy, "indexing 3 files");
+            folderApp(h, port, "env.STUB_BUSY_FILE", busy.toString().replace('\\', '/'), "stop-check.url", url(port, "/stop-check"),
+                    "stop-check.interval", "200ms");
+            h.start();
+            long pid = ((Number) h.awaitState("app", "running", T).get("pid")).longValue();
+            StubJars.writeWithChecksum(tmp.resolve("drop/app-1.1.0.jar"), "1.1.0", false);
+            assertEquals(200, h.post("/apps/app/update/check").status());
+            assertEquals(202, h.post("/apps/app/update/apply?version=1.1.0").status());
+
+            Map<String, Object> job = awaitJob(h, "waiting-stop");
+            assertEquals("indexing 3 files", job.get("waitReason"));
+            assertTrue(job.get("waitDeadline") != null);
+            Thread.sleep(600);
+            assertEquals(pid, ((Number) h.app("app").get("pid")).longValue(), "not stopped while busy");
+            assertEquals(409, h.post("/apps/app/stop").status(), "other requests wait for the update");
+
+            Files.delete(busy);
+            h.await("app", m -> "running".equals(m.get("state")) && "1.1.0".equals(m.get("version")), T, "to run 1.1.0");
+            assertEquals("ok", ((Map<?, ?>) awaitResult(h, "ok").get("lastResult")).get("status"));
+        }
+    }
+
+    @Test
+    void stopCheckTimeoutRejectsWithoutEverStoppingTheApp() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path busy = tmp.resolve("busy");
+            Files.writeString(busy, "long batch");
+            folderApp(h, port, "env.STUB_BUSY_FILE", busy.toString().replace('\\', '/'), "stop-check.url", url(port, "/stop-check"),
+                    "stop-check.interval", "200ms", "stop-check.timeout", "1s");
+            h.start();
+            long pid = ((Number) h.awaitState("app", "running", T).get("pid")).longValue();
+            StubJars.writeWithChecksum(tmp.resolve("drop/app-1.1.0.jar"), "1.1.0", false);
+            assertEquals(200, h.post("/apps/app/update/check").status());
+            assertEquals(202, h.post("/apps/app/update/apply?version=1.1.0").status());
+            Map<String, Object> st = awaitResult(h, "rejected");
+            String reason = ((Map<?, ?>) st.get("lastResult")).get("reason").toString();
+            assertTrue(reason.startsWith("busy-timeout") && reason.contains("long batch"), reason);
+            Map<String, Object> m = h.app("app");
+            assertEquals(pid, ((Number) m.get("pid")).longValue(), "never stopped");
+            assertEquals("1.0.0", m.get("version"));
+        }
+    }
+
+    @Test
+    void waitingUpdateCanBeCancelledAndOnlyTheAdminCanForce() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path busy = tmp.resolve("busy");
+            Files.writeString(busy, "busy");
+            Path home = folderApp(h, port, "env.STUB_BUSY_FILE", busy.toString().replace('\\', '/'), "stop-check.url",
+                    url(port, "/stop-check"), "stop-check.interval", "200ms", "stop-check.timeout", "0", "app-api.allow-apply", "true");
+            h.start();
+            long pid = ((Number) h.awaitState("app", "running", T).get("pid")).longValue();
+            String appToken = Files.readString(home.resolve(".launcher/app.token")).strip();
+            StubJars.writeWithChecksum(tmp.resolve("drop/app-1.1.0.jar"), "1.1.0", false);
+            assertEquals(200, h.post("/apps/app/update/check").status());
+            assertEquals(409, h.post("/apps/app/update/cancel").status(), "nothing to cancel yet");
+
+            assertEquals(202, h.call("POST", "/apps/app/update/apply?version=1.1.0", appToken).status());
+            Map<String, Object> job = awaitJob(h, "waiting-stop");
+            assertEquals(null, job.get("waitDeadline"), "stop-check.timeout=0 is unlimited");
+            assertEquals(202, h.call("POST", "/apps/app/update/cancel", appToken).status());
+            Map<String, Object> st = awaitResult(h, "rejected");
+            assertTrue(((Map<?, ?>) st.get("lastResult")).get("reason").toString().startsWith("cancelled"), st.toString());
+            assertEquals(pid, ((Number) h.app("app").get("pid")).longValue());
+
+            assertEquals(400, h.call("POST", "/apps/app/update/apply?version=1.1.0&force=true", appToken).status());
+            assertEquals(202, h.post("/apps/app/update/apply?version=1.1.0&force=true").status());
+            h.await("app", m -> "running".equals(m.get("state")) && "1.1.0".equals(m.get("version")), T, "to run 1.1.0 despite busy");
+        }
+    }
+
+    private static Map<String, Object> awaitJob(LauncherHarness h, String stage) throws Exception {
+        long deadline = System.currentTimeMillis() + T.toMillis();
+        Map<String, Object> st = null;
+        while (System.currentTimeMillis() < deadline) {
+            st = h.get("/apps/app/update").body();
+            if (st.get("job") instanceof Map<?, ?> j && stage.equals(j.get("stage"))) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> m = (Map<String, Object>) j;
+                return m;
+            }
+            Thread.sleep(50);
+        }
+        throw new AssertionError("no job at stage " + stage + "; last=" + st + "\n" + h.consoleText());
     }
 
     private static Map<String, Object> awaitResult(LauncherHarness h, String status) throws Exception {
@@ -331,7 +456,7 @@ class ScenarioTest {
         throw new AssertionError("no " + status + " result; last=" + st + "\n" + h.consoleText());
     }
 
-    // ── 끊긴 업데이트의 복구 (DESIGN §7.4) ──
+    // ── 끊긴 업데이트의 복구 (DESIGN §7.9) ──
 
     @Test
     void jobInterruptedBeforeTheSwitchIsDiscarded() throws Exception {
@@ -365,6 +490,29 @@ class ScenarioTest {
             Map<String, Object> st = awaitResult(h, "ok");
             assertEquals("1.1.0", ((Map<?, ?>) st.get("lastResult")).get("version"));
             h.await("app", m -> "running".equals(m.get("state")) && "1.1.0".equals(m.get("version")), T, "to run 1.1.0");
+        }
+    }
+
+    @Test
+    void rollbackInterruptedByTheLauncherIsFinishedOnTheNextStart() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path data = tmp.resolve("app-data");
+            Files.createDirectories(data);
+            Files.writeString(data.resolve("app.db"), "before update");
+            Path home = folderApp(h, port, "backup.paths", data.toString().replace('\\', '/'));
+            Path backup = com.applauncher.update.DataBackup.create(List.of(data), home.resolve(".launcher/backups"), "1.1.0-20261209090000");
+            Files.writeString(data.resolve("app.db"), "half migrated by 1.1.0");
+            StubJars.write(home.resolve("versions/1.0.0/app-1.0.0.jar"), "1.0.0");
+            StubJars.write(home.resolve("versions/1.1.0/app-1.1.0.jar"), "1.1.0");
+            Files.writeString(home.resolve("current.txt"), "1.1.0\n");
+            Files.writeString(home.resolve(".launcher/update-job.properties"), "id=1.1.0-20261209090000\nversion=1.1.0\nprevious=1.0.0\n"
+                    + "stage=rolling-back\nwasRunning=true\nrollbackReason=unhealthy-timeout\nbackup=" + backup.toString().replace('\\', '/') + "\n");
+            h.start();
+            Map<String, Object> st = awaitResult(h, "rolled-back");
+            assertEquals("ok", ((Map<?, ?>) st.get("lastResult")).get("restore"));
+            assertEquals("before update", Files.readString(data.resolve("app.db")));
+            h.await("app", m -> "running".equals(m.get("state")) && "1.0.0".equals(m.get("version")), T, "to run 1.0.0");
         }
     }
 

@@ -1,6 +1,7 @@
 package com.applauncher.config;
 
 import com.applauncher.config.AppConfig.AppApi;
+import com.applauncher.config.AppConfig.Backup;
 import com.applauncher.config.AppConfig.Deps;
 import com.applauncher.config.AppConfig.Health;
 import com.applauncher.config.AppConfig.Hooks;
@@ -10,6 +11,7 @@ import com.applauncher.config.AppConfig.Restart;
 import com.applauncher.config.AppConfig.Run;
 import com.applauncher.config.AppConfig.Schedule;
 import com.applauncher.config.AppConfig.Shutdown;
+import com.applauncher.config.AppConfig.StopCheck;
 import com.applauncher.config.AppConfig.Update;
 import com.applauncher.config.AppConfig.UpdateSource;
 import com.applauncher.util.Cron;
@@ -49,13 +51,19 @@ public final class AppConfigParser {
             "update.folder.path", "update.folder.asset", "update.check", "update.apply", "update.keep-versions",
             "update.verify.build-info", "update.max-size-mb",
             "app-api.enabled", "app-api.allow-check", "app-api.allow-apply",
+            "stop-check.url", "stop-check.interval", "stop-check.timeout",
+            "backup.paths", "backup.keep", "backup.dir",
             "hook.pre-update", "hook.post-update", "hook.rollback", "hook.timeout");
+    private static final Pattern ENV_REF = Pattern.compile("\\$\\{env\\.([^}]*)}");
 
     private final Map<String, String> raw;
     private final String fileId;
     private final Path launcherHome;
     private final List<String> errors = new ArrayList<>();
     private final List<String> warnings = new ArrayList<>();
+    private String id = "";
+    private Path h;
+    private final Map<String, String> env = new LinkedHashMap<>();
 
     private AppConfigParser(Map<String, String> raw, String fileId, Path launcherHome) {
         this.raw = raw;
@@ -81,7 +89,7 @@ public final class AppConfigParser {
         for (String k : raw.keySet()) {
             if (!KNOWN.contains(k) && !k.startsWith("env.")) warnings.add("unknown key '" + k + "' (ignored)");
         }
-        String id = raw.getOrDefault("id", "").strip();
+        id = raw.getOrDefault("id", "").strip();
         if (!ID.matcher(id).matches()) errors.add("id must match [a-z0-9][a-z0-9-]{0,39}: '" + id + "'");
         else if (!id.equals(fileId)) errors.add("id '" + id + "' must equal the file name '" + fileId + ".properties'");
 
@@ -89,7 +97,12 @@ public final class AppConfigParser {
         Path home = null;
         if (homeText.isEmpty()) errors.add("home is required");
         else home = launcherHome.resolve(sub(homeText, id, null)).toAbsolutePath().normalize();
-        Path h = home == null ? launcherHome : home;
+        h = home == null ? launcherHome : home;
+        raw.forEach((k, v) -> {
+            if (!k.startsWith("env.") || k.length() <= 4) return;
+            if (v.contains("${env.")) errors.add(k + ": ${env.*} cannot be used inside env.* values");
+            env.put(k.substring(4), sub(v, id, h));
+        });
 
         boolean enabled = bool("enabled", true);
 
@@ -97,21 +110,17 @@ public final class AppConfigParser {
         String runType = str("run.type", "java-jar");
         if (!runType.equals("java-jar")) errors.add("run.type '" + runType + "' is not supported yet (java-jar)");
         String javaBinText = str("java.bin", "");
-        Path javaBin = javaBinText.isEmpty() ? null : Path.of(sub(javaBinText, id, h));
+        Path javaBin = javaBinText.isEmpty() ? null : Path.of(s(javaBinText));
         String jarName = str("jar.name", "{id}-{version}.jar").replace("{id}", id);
         if (!jarName.contains("{version}")) errors.add("jar.name must contain {version}: '" + jarName + "'");
         if (jarName.contains("/") || jarName.contains("\\") || jarName.contains("..")) {
             errors.add("jar.name must be a file name, not a path: '" + jarName + "'");
         }
         String jarPathText = str("jar.path", "");
-        Path jarPath = jarPathText.isEmpty() ? null : h.resolve(sub(jarPathText, id, h)).normalize();
-        Map<String, String> env = new LinkedHashMap<>();
-        raw.forEach((k, v) -> {
-            if (k.startsWith("env.") && k.length() > 4) env.put(k.substring(4), sub(v, id, h));
-        });
+        Path jarPath = jarPathText.isEmpty() ? null : h.resolve(s(jarPathText)).normalize();
         String envFileText = str("env-file", "");
-        Path envFile = envFileText.isEmpty() ? null : h.resolve(sub(envFileText, id, h)).normalize();
-        Run run = new Run(javaBin, split(sub(str("java.opts", ""), id, h)), split(sub(str("args", ""), id, h)), jarName,
+        Path envFile = envFileText.isEmpty() ? null : h.resolve(s(envFileText)).normalize();
+        Run run = new Run(javaBin, split(s(str("java.opts", ""))), split(s(str("args", ""))), jarName,
                 jarPath, Map.copyOf(env), envFile, bool("start.on-launcher-start", true));
 
         // ── 선후 관계 ──
@@ -124,12 +133,12 @@ public final class AppConfigParser {
                 enumOf("depends-on.on-failure", "ignore", OnDependencyFailure.class));
 
         // ── 상태 확인 ──
-        URI healthUrl = httpUrl("health.url", id, h);
+        URI healthUrl = httpUrl("health.url");
         Health health = new Health(healthUrl, dur("health.ready-delay", "5s"), dur("health.startup-timeout", "180s"),
                 positive("health.interval", "10s"), positive("health.timeout", "3s"), intIn("health.failure-threshold", 3, 1, 100),
                 enumOf("health.on-failure", "restart", OnHealthFailure.class));
 
-        Shutdown shutdown = new Shutdown(httpUrl("shutdown.url", id, h), dur("shutdown.timeout", "30s"));
+        Shutdown shutdown = new Shutdown(httpUrl("shutdown.url"), dur("shutdown.timeout", "30s"));
         Restart restart = new Restart(dur("restart.delay", "5s"), intIn("restart.crash-limit", 5, 1, 1000),
                 positive("restart.crash-window", "300s"), bool("restart.on-clean-exit", false));
 
@@ -148,7 +157,7 @@ public final class AppConfigParser {
         if (source == UpdateSource.FOLDER) {
             String f = str("update.folder.path", "");
             if (f.isEmpty()) errors.add("update.folder.path is required when update.source=folder");
-            else folder = h.resolve(sub(f, id, h)).normalize();
+            else folder = h.resolve(s(f)).normalize();
             if (!folderAsset.contains("{version}")) errors.add("update.folder.asset must contain {version}");
         }
         Schedule check = schedule(source == UpdateSource.NONE ? "manual" : str("update.check", "cron:0 9 * * *"));
@@ -161,7 +170,11 @@ public final class AppConfigParser {
         AppApi appApi = new AppApi(bool("app-api.enabled", true), bool("app-api.allow-check", true),
                 bool("app-api.allow-apply", false));
 
-        Hooks hooks = new Hooks(hook("hook.pre-update", id, h), hook("hook.post-update", id, h), hook("hook.rollback", id, h),
+        StopCheck stopCheck = new StopCheck(httpUrl("stop-check.url"), positive("stop-check.interval", "10s"),
+                str("stop-check.timeout", "30m").equals("0") ? Duration.ZERO : dur("stop-check.timeout", "30m"));   // 0 = 무제한
+        Backup backup = backup();
+
+        Hooks hooks = new Hooks(hook("hook.pre-update"), hook("hook.post-update"), hook("hook.rollback"),
                 positive("hook.timeout", "120s"));
 
         // ── 조합 규칙 ──
@@ -170,13 +183,53 @@ public final class AppConfigParser {
                     + " — updates install into versions/ (remove jar.path or set update.source=none)");
             if (healthUrl == null) errors.add("health.url is required when updates are enabled (the new version is trialled with it)");
         }
-        if (hooks.rollback() != null && hooks.rollback().kind() == HookSpec.Kind.HTTP) {
-            errors.add("hook.rollback cannot be http: — the app is stopped while it runs (use cmd: or builtin:)");
-        }
         if (source == UpdateSource.NONE && (hooks.preUpdate() != null || hooks.postUpdate() != null || hooks.rollback() != null)) {
             warnings.add("hooks are ignored because update.source=none");
         }
-        return new AppConfig(id, enabled, home, run, health, shutdown, restart, dependsOn, update, appApi, hooks);
+        if (source == UpdateSource.NONE && (stopCheck.url() != null || backup.enabled())) {
+            warnings.add("stop-check.* and backup.* are ignored because update.source=none");
+        }
+        return new AppConfig(id, enabled, home, run, health, shutdown, restart, dependsOn, update, appApi, stopCheck, backup, hooks);
+    }
+
+    /**
+     * {@code backup.paths} — 쉼표로 나눈 여러 경로(앞뒤 공백 무시, 빈 항목 무시, 같은 경로는 한 번). home 기준 상대 경로 또는 절대 경로.
+     * 런처가 쓰는 폴더({@code versions/}, {@code .launcher/}, {@code logs/}, {@code backup.dir})와 겹치거나 서로를 포함하면 오류. DESIGN §7.4.
+     */
+    private Backup backup() {
+        String dirText = str("backup.dir", "");
+        Path dir = dirText.isEmpty() ? h.resolve(".launcher").resolve("backups") : h.resolve(s(dirText)).toAbsolutePath().normalize();
+        List<Path> paths = new ArrayList<>();
+        for (String item : str("backup.paths", "").split(",")) {
+            if (item.isBlank()) continue;
+            Path p;
+            try {
+                p = h.resolve(s(item.strip())).toAbsolutePath().normalize();
+            } catch (java.nio.file.InvalidPathException e) {
+                errors.add("backup.paths has an invalid path: '" + item.strip() + "'");
+                continue;
+            }
+            if (!paths.contains(p)) paths.add(p);
+        }
+        Map<String, Path> reserved = new LinkedHashMap<>();
+        reserved.put("versions/", h.resolve("versions"));
+        reserved.put(".launcher/", h.resolve(".launcher"));
+        reserved.put("logs/", h.resolve("logs"));
+        reserved.put("backup.dir", dir);
+        for (Path p : paths) {
+            if (p.getParent() == null) errors.add("backup.paths cannot be a drive root: " + p);
+            reserved.forEach((name, r) -> {
+                if (p.startsWith(r) || r.startsWith(p)) errors.add("backup.paths entry " + p + " overlaps " + name + " (" + r + ")");
+            });
+        }
+        for (int i = 0; i < paths.size(); i++) {
+            for (int j = i + 1; j < paths.size(); j++) {
+                Path a = paths.get(i);
+                Path b = paths.get(j);
+                if (a.startsWith(b) || b.startsWith(a)) errors.add("backup.paths entries overlap: " + a + " and " + b);
+            }
+        }
+        return new Backup(List.copyOf(paths), intIn("backup.keep", 3, 1, 100), dir);
     }
 
     // ── 값 읽기 ──
@@ -250,11 +303,11 @@ public final class AppConfigParser {
         return out;
     }
 
-    private URI httpUrl(String key, String id, Path home) {
+    private URI httpUrl(String key) {
         String v = str(key, "");
         if (v.isEmpty()) return null;
         try {
-            URI u = URI.create(sub(v, id, home));
+            URI u = URI.create(s(v));
             if (u.getHost() == null || (!"http".equals(u.getScheme()) && !"https".equals(u.getScheme()))) {
                 throw new IllegalArgumentException();
             }
@@ -312,17 +365,37 @@ public final class AppConfigParser {
         return Schedule.MANUAL;
     }
 
-    private HookSpec hook(String key, String id, Path home) {
+    private HookSpec hook(String key) {
         try {
             String v = raw.get(key);
-            return HookSpec.parse(v == null ? null : sub(v, id, home));
+            return HookSpec.parse(v == null ? null : s(v));
         } catch (IllegalArgumentException e) {
             errors.add(key + ": " + e.getMessage());
             return null;
         }
     }
 
-    /** 설정 시점에 정해지는 치환 — {@code ${id}}, {@code ${home}}. 나머지는 실행 때(hook). */
+    /**
+     * 설정 시점의 치환 — {@code ${id}}, {@code ${home}}, {@code ${env.<키>}}(같은 파일의 {@code env.<키>} 값. {@code env-file} 은 읽지 않는다 —
+     * 데이터 위치 같은 값의 출처를 런처 설정 파일 하나로 두려고). 모르는 {@code ${env.X}} 는 오류. 나머지 {@code ${...}} 는 실행 때(hook).
+     */
+    private String s(String v) {
+        String out = sub(v, id, h);
+        if (!out.contains("${env.")) return out;
+        java.util.regex.Matcher m = ENV_REF.matcher(out);
+        StringBuilder sb = new StringBuilder();
+        while (m.find()) {
+            String val = env.get(m.group(1));
+            if (val == null) {
+                errors.add("${env." + m.group(1) + "} has no env." + m.group(1) + " in this file");
+                val = "";
+            }
+            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(val));
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
     private static String sub(String v, String id, Path home) {
         String out = v.replace("${id}", id);
         if (home != null) out = out.replace("${home}", home.toString().replace('\\', '/'));

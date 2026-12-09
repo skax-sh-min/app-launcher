@@ -213,6 +213,18 @@ public final class AppManager implements Peers {
 
     private void awaitStop(String id, String why) {
         Supervisor s = sups.get(id);
+        // 정지 확인을 기다리는 업데이트는 취소한다 — 그대로 두면 doStop 이 바쁜 앱을 건너뛰어 "모두 중지" 가 한도(5분)까지 돈다
+        if (s.busy() && s.requestCancel()) {
+            Instant until = Instant.now().plusSeconds(10);
+            while (s.busy() && Instant.now().isBefore(until)) {
+                try {
+                    Thread.sleep(50);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
         try {
             s.call(() -> {
                 s.doStop(why);
@@ -251,8 +263,12 @@ public final class AppManager implements Peers {
         return OpResult.ok("checked").with("update", s.updateStatus(false, false));
     }
 
-    /** 적용 요청 — 202 를 먼저 돌려주고 진행한다(앱이 요청했으면 진행 중에 그 앱이 멈추므로). DESIGN §7.5. */
-    public OpResult applyUpdate(String id, String version) {
+    /**
+     * 적용 요청 — 202 를 먼저 돌려주고 진행한다(앱이 요청했으면 진행 중에 그 앱이 멈추므로). DESIGN §7.10.
+     *
+     * @param force 정지 확인 대기를 건너뛴다 — 관리자 토큰으로만(API 가 거른다), DESIGN §7.3
+     */
+    public OpResult applyUpdate(String id, String version, boolean force) {
         OpResult bad = check(id);
         if (bad != null) return bad;
         Supervisor s = sups.get(id);
@@ -277,8 +293,18 @@ public final class AppManager implements Peers {
         }
         if (!s.available()) return OpResult.error(409, "not-newer", version + " is not newer than the running version");
         Release rel = r;
-        s.submit(() -> s.startUpdate(rel));
-        return OpResult.accepted("updating " + id + " to " + version);
+        s.submit(() -> s.startUpdate(rel, force));
+        return OpResult.accepted("updating " + id + " to " + version + (force ? " (without waiting for stop-check)" : ""));
+    }
+
+    /** 정지 확인을 기다리는 업데이트를 취소한다. 대기 단계가 아니면 409 — 앱을 멈춘 뒤에는 취소할 수 없다. DESIGN §7.3. */
+    public OpResult cancelUpdate(String id) {
+        Supervisor s = sups.get(id);
+        if (s == null) return OpResult.error(404, "unknown-app", "no app named " + id);
+        if (!s.requestCancel()) {
+            return OpResult.error(409, "not-waiting", id + " has no update waiting for stop-check (only that stage can be cancelled)");
+        }
+        return OpResult.accepted("cancelling the update of " + id);
     }
 
     // ═════════════════════════ 조회 ═════════════════════════

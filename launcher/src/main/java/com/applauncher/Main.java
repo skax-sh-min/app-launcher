@@ -19,7 +19,7 @@ public final class Main {
             "  java -jar app-launcher.jar ctl [--home DIR] status [id]",
             "  java -jar app-launcher.jar ctl [--home DIR] start|stop|restart <id> [--cascade]",
             "  java -jar app-launcher.jar ctl [--home DIR] start|stop --all",
-            "  java -jar app-launcher.jar ctl [--home DIR] update check|apply <id> [--version X]",
+            "  java -jar app-launcher.jar ctl [--home DIR] update check|apply|cancel <id> [--version X] [--force]",
             "  java -jar app-launcher.jar ctl [--home DIR] update status <id>",
             "  java -jar app-launcher.jar ctl [--home DIR] logs <id> [--tail N]",
             "  java -jar app-launcher.jar ctl [--home DIR] rotate-app-token <id>",

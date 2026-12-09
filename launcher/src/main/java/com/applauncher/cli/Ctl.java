@@ -29,6 +29,7 @@ public final class Ctl {
         List<String> a = new ArrayList<>();
         boolean cascade = false;
         boolean all = false;
+        boolean force = false;
         String version = null;
         String tail = null;
         for (int i = 0; i < args.length; i++) {
@@ -36,6 +37,7 @@ public final class Ctl {
                 case "--home" -> i++;
                 case "--cascade" -> cascade = true;
                 case "--all" -> all = true;
+                case "--force" -> force = true;
                 case "--version" -> version = i + 1 < args.length ? args[++i] : null;
                 case "--tail" -> tail = i + 1 < args.length ? args[++i] : null;
                 default -> a.add(args[i]);
@@ -78,23 +80,28 @@ public final class Ctl {
             case "update" -> {
                 String sub = id;
                 String app = a.size() > 2 ? a.get(2) : null;
-                if (sub == null || app == null) return need(out, "update check|apply|status <id>");
+                if (sub == null || app == null) return need(out, "update check|apply|cancel|status <id>");
                 switch (sub) {
                     case "check" -> {
                         method = "POST";
                         path = "/apps/" + app + "/update/check";
                     }
                     case "apply" -> {
-                        if (version == null) return need(out, "update apply <id> --version X");
+                        if (version == null) return need(out, "update apply <id> --version X [--force]");
                         method = "POST";
-                        path = "/apps/" + app + "/update/apply?version=" + URLEncoder.encode(version, StandardCharsets.UTF_8);
+                        path = "/apps/" + app + "/update/apply?version=" + URLEncoder.encode(version, StandardCharsets.UTF_8)
+                                + (force ? "&force=true" : "");
+                    }
+                    case "cancel" -> {
+                        method = "POST";
+                        path = "/apps/" + app + "/update/cancel";
                     }
                     case "status" -> {
                         method = "GET";
                         path = "/apps/" + app + "/update";
                     }
                     default -> {
-                        return need(out, "update check|apply|status <id>");
+                        return need(out, "update check|apply|cancel|status <id>");
                     }
                 }
             }

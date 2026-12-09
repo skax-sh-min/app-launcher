@@ -7,6 +7,8 @@ import com.applauncher.config.AppConfig.OnHealthFailure;
 import com.applauncher.process.AppProcess;
 import com.applauncher.process.HealthChecker;
 import com.applauncher.process.ProcessControl;
+import com.applauncher.process.StopChecker;
+import com.applauncher.update.DataBackup;
 import com.applauncher.update.HookRunner;
 import com.applauncher.update.Release;
 import com.applauncher.update.UpdateSource;
@@ -23,8 +25,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -44,12 +48,14 @@ import java.util.stream.Stream;
  * 앱 하나의 감독자 — 상태기계(DESIGN §5.1), 크래시 재시작, liveness(§6), 선후 관계 반응(§5.6), 업데이트 절차(§7), 다시 붙기(§5.4).
  *
  * <p><b>스레드 규칙</b>: 상태를 바꾸는 일은 전부 이 앱의 루프 스레드 하나에서 한다. 바깥은 {@link #submit}/{@link #call} 로 일을 넣고,
- * 읽기는 volatile 필드의 스냅샷({@link #status()})으로 한다. 업데이트의 받기·검증·pre-update hook 만 별도 가상 스레드에서 돌고, 결과는
- * 다시 루프로 넣는다 — 그동안에도 health 확인이 계속 돈다.
+ * 읽기는 volatile 필드의 스냅샷({@link #status()})으로 한다. 업데이트의 받기·검증·정지 확인 대기·pre-update hook·백업 공간 확인만 별도
+ * 가상 스레드에서 돌고, 결과는 다시 루프로 넣는다 — 그동안에도 health 확인이 계속 돈다. 정지 뒤의 백업·설치·시험·롤백은 루프에서 한다.
  */
 public final class Supervisor {
 
     private static final Pattern VERSION_IN_NAME = Pattern.compile("[0-9A-Za-z.-]+");
+    private static final DateTimeFormatter JOB_TIME = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
+    private static final Duration WAIT_SLICE = Duration.ofMillis(200);
 
     final AppConfig cfg;
     final AppLayout layout;
@@ -89,6 +95,7 @@ public final class Supervisor {
     private volatile Map<String, String> job;
     private volatile Map<String, String> lastResult = Map.of();
     private volatile Instant lastManualCheck = Instant.EPOCH;
+    private volatile boolean cancelRequested;
     private final List<CompletableFuture<Void>> checkWaiters = new ArrayList<>();
 
     Supervisor(AppConfig cfg, Peers peers, Duration tick, ZoneId zone, String appToken) {
@@ -241,7 +248,7 @@ public final class Supervisor {
         writeState();
     }
 
-    /** DESIGN §7.4 — 진행 중이던 업데이트를 단계에 따라 이어서 하거나 버린다. */
+    /** DESIGN §7.9 — 진행 중이던 업데이트를 단계에 따라 이어서 하거나 버린다. */
     private void recoverJob() {
         Map<String, String> j;
         try {
@@ -261,16 +268,24 @@ public final class Supervisor {
         } catch (IOException e) {
             current = "";
         }
+        if (stage.equals("rolling-back")) {
+            Log.info(cfg.id(), "resuming the rollback from " + version + " (interrupted)");
+            job = Collections.synchronizedMap(new LinkedHashMap<>(j));
+            busy = true;
+            queue.add(() -> rollback(job, j.getOrDefault("rollbackReason", "rollback interrupted")));
+            return;
+        }
         if (stage.equals("switched") || stage.equals("trial") || (!version.isEmpty() && version.equals(current)
-                && (stage.equals("stopped") || stage.equals("installed")))) {
+                && (stage.equals("stopped") || stage.equals("backed-up") || stage.equals("installed")))) {
             Log.info(cfg.id(), "resuming the trial of " + version + " (interrupted at stage " + stage + ")");
-            job = new LinkedHashMap<>(j);
+            job = Collections.synchronizedMap(new LinkedHashMap<>(j));
             busy = true;
             queue.add(() -> trial(job, proc != null));
             return;
         }
         Log.info(cfg.id(), "discarding the update to " + version + " interrupted at stage " + stage + " (nothing was switched)");
-        writeResult("interrupted", version, j.getOrDefault("previous", ""), "launcher stopped at stage " + stage, Map.of());
+        if (j.containsKey("id")) DataBackup.deletePartial(cfg.backup().dir(), j.get("id"));
+        writeResult("interrupted", version, j.getOrDefault("previous", ""), "launcher stopped at stage " + stage, Map.of(), backupFields(j, null));
         deleteJob();
         AppLayout.deleteTree(layout.stagingDir());
     }
@@ -543,7 +558,7 @@ public final class Supervisor {
         env.put("LAUNCHER_APP_ID", cfg.id());
         env.put("LAUNCHER_APP_VERSION", layout.runVersion());
         if (appToken != null && ((cfg.updatable() && cfg.appApi().enabled()) || cfg.shutdown().url() != null
-                || cfg.hooks().preUpdate() != null || cfg.hooks().postUpdate() != null)) {
+                || (cfg.updatable() && cfg.stopCheck().url() != null))) {
             env.put("LAUNCHER_APP_TOKEN", appToken);
         }
         if (cfg.updatable() && cfg.appApi().enabled() && peers.apiUrl() != null) env.put("LAUNCHER_API_URL", peers.apiUrl());
@@ -591,7 +606,7 @@ public final class Supervisor {
         checkWaiters.clear();
         if (error == null && cfg.update().autoApply() && available() && !busy && depsRunning()) {
             Log.info(cfg.id(), "update.apply=auto — applying " + found.version());
-            startUpdate(found);
+            startUpdate(found, false);
         }
     }
 
@@ -626,21 +641,36 @@ public final class Supervisor {
 
     // ═════════════════════════ 업데이트 적용 (DESIGN §7) ═════════════════════════
 
-    /** 루프에서 — 받기·검증·pre-update hook 을 별도 스레드로 시작한다. */
-    void startUpdate(Release rel) {
+    /**
+     * 루프에서 — 받기·검증·정지 확인·pre-update hook·공간 확인을 별도 스레드로 시작한다.
+     *
+     * @param force 정지 확인 대기를 건너뛴다(관리자 API 만)
+     */
+    void startUpdate(Release rel, boolean force) {
         if (busy) return;
         busy = true;
+        cancelRequested = false;
         String previous = currentVersionText();
-        Map<String, String> j = new LinkedHashMap<>();
+        Map<String, String> j = Collections.synchronizedMap(new LinkedHashMap<>());
+        j.put("id", rel.version() + "-" + JOB_TIME.format(ZonedDateTime.now(zone)));
         j.put("version", rel.version().toString());
         j.put("previous", previous);
         j.put("stage", "downloading");
         j.put("wasRunning", String.valueOf(proc != null || state.active()));
+        j.put("force", String.valueOf(force));
         j.put("startedAt", Instant.now().toString());
         job = j;
         writeJob();
-        Log.info(cfg.id(), "updating " + (previous.isEmpty() ? "(none)" : previous) + " -> " + rel.version());
+        Log.info(cfg.id(), "updating " + (previous.isEmpty() ? "(none)" : previous) + " -> " + rel.version() + (force ? " (force)" : ""));
         Thread.ofVirtual().name("update-" + cfg.id()).start(() -> prepare(rel, j));
+    }
+
+    /** 정지 확인 대기 중이면 취소를 요청한다(대기 루프가 곧 알아챈다). 대기 중이 아니면 false. */
+    boolean requestCancel() {
+        Map<String, String> j = job;
+        if (j == null || !"waiting-stop".equals(j.get("stage"))) return false;
+        cancelRequested = true;
+        return true;
     }
 
     /** 작업 스레드 — 앱은 아직 그대로 돈다. */
@@ -657,22 +687,96 @@ public final class Supervisor {
                 return;
             }
             stage(j, "verified");
-            HookRunner.Result hook = HookRunner.run(cfg, "pre-update", cfg.hooks().preUpdate(), vars(j), appToken);
-            if (cfg.hooks().preUpdate() != null) HookRunner.log(cfg, "pre-update", hook);
-            if (!hook.ok()) {
-                submit(() -> finishRejected(j, "pre-update-hook-failed: " + hook.message(), false));
-                return;
-            }
-            hook.outputs().forEach((k, v) -> j.put("pre-update." + k, v));
-            j.put("hook.pre-update", cfg.hooks().preUpdate() == null ? "none" : "ok");
-            stage(j, "prepared");
-            submit(() -> switchOver(rel, j, jar));
         } catch (IOException | RuntimeException e) {
             submit(() -> finishRejected(j, "download-failed: " + (e.getMessage() == null ? e : e.getMessage()), false));
+            return;
+        }
+        String notReady = waitUntilStoppable(j);
+        if (notReady != null) {
+            if (notReady.isEmpty()) {
+                busy = false;                         // 런처가 멈추는 중 — waiting-stop 으로 남아 다음 기동에 버려진다
+                return;
+            }
+            submit(() -> finishRejected(j, notReady, false));
+            return;
+        }
+        HookRunner.Result hook = HookRunner.run(cfg, "pre-update", cfg.hooks().preUpdate(), vars(j));
+        if (cfg.hooks().preUpdate() != null) HookRunner.log(cfg, "pre-update", hook);
+        if (!hook.ok()) {
+            submit(() -> finishRejected(j, "pre-update-hook-failed: " + hook.message(), false));
+            return;
+        }
+        j.put("hook.pre-update", cfg.hooks().preUpdate() == null ? "none" : "ok");
+        if (cfg.backup().enabled()) {
+            try {
+                long size = DataBackup.sizeOf(cfg.backup().paths());
+                long need = DataBackup.required(size);
+                long free = DataBackup.usableSpace(cfg.backup().dir());
+                if (need > free) {
+                    submit(() -> finishRejected(j, "no-space-for-backup: needs " + mb(need) + " MB, " + mb(free) + " MB free in "
+                            + cfg.backup().dir(), false));
+                    return;
+                }
+            } catch (IOException | RuntimeException e) {
+                submit(() -> finishRejected(j, "no-space-for-backup: cannot measure (" + e.getMessage() + ")", false));
+                return;
+            }
+        }
+        stage(j, "prepared");
+        submit(() -> switchOver(rel, j, jar));
+    }
+
+    /**
+     * DESIGN §7.3 — {@code stop-check.url} 에 {@code ready:true} 가 나올 때까지 {@code stop-check.interval} 마다 묻는다.
+     *
+     * @return 진행해도 되면 null, 거절 사유(busy-timeout · cancelled), 런처가 멈추는 중이면 빈 문자열
+     */
+    private String waitUntilStoppable(Map<String, String> j) {
+        AppConfig.StopCheck sc = cfg.stopCheck();
+        boolean appRunning = proc != null && proc.alive();
+        if (sc.url() == null || !appRunning || Boolean.parseBoolean(j.get("force"))) return null;
+        Instant since = Instant.now();
+        Instant deadline = sc.unlimited() ? null : since.plus(sc.timeout());
+        String lastReason = "";
+        boolean first = true;
+        while (true) {
+            if (shuttingDown) return "";
+            if (cancelRequested) return "cancelled" + (lastReason.isEmpty() ? "" : " (app said: " + lastReason + ")");
+            AppProcess p = proc;
+            if (p == null || !p.alive()) return null;                // 앱이 이미 멈췄다 — 물을 상대가 없다
+            StopChecker.Answer a = StopChecker.ask(sc.url(), j.get("version"), appToken, cfg.health().timeout());
+            if (a.ready()) {
+                if (!first) Log.info(cfg.id(), "the app is ready to stop — continuing the update");
+                return null;
+            }
+            if (first || !a.reason().equals(lastReason)) {
+                Log.info(cfg.id(), "waiting until the app can stop: " + (a.reason().isEmpty() ? "(no reason given)" : a.reason()));
+            }
+            lastReason = a.reason();
+            j.put("waitReason", lastReason);
+            if (first) {
+                // 첫 "아직 안 됨" 에서야 대기 단계로 — 처음부터 준비됐으면 대기 단계를 보이지 않는다, 보일 때는 늘 사유가 있다
+                j.put("waitingSince", since.toString());
+                if (deadline != null) j.put("waitDeadline", deadline.toString());
+                stage(j, "waiting-stop");
+            } else {
+                writeJob();
+            }
+            first = false;
+            Instant next = Instant.now().plus(sc.interval());
+            while (Instant.now().isBefore(next)) {
+                if (shuttingDown || cancelRequested) break;
+                if (deadline != null && !Instant.now().isBefore(deadline)) break;
+                sleep(WAIT_SLICE);
+            }
+            if (deadline != null && !Instant.now().isBefore(deadline) && !cancelRequested && !shuttingDown) {
+                return "busy-timeout: the app was not ready to stop within " + Durations.format(sc.timeout())
+                        + (lastReason.isEmpty() ? "" : " (last: " + lastReason + ")");
+            }
         }
     }
 
-    /** 루프 — 멈추고, 설치하고, 포인터를 바꾸고, 시험한다. */
+    /** 루프 — 멈추고, 데이터를 백업하고, 설치하고, 포인터를 바꾸고, 시험한다. */
     private void switchOver(Release rel, Map<String, String> j, Path stagedJar) {
         if (shuttingDown) {
             busy = false;          // 단계 prepared 로 남는다 — 다음 기동에 버려진다
@@ -686,6 +790,21 @@ public final class Supervisor {
             writeState();
         }
         stage(j, "stopped");
+        if (cfg.backup().enabled()) {
+            try {
+                Instant t0 = Instant.now();
+                Path b = DataBackup.create(cfg.backup().paths(), cfg.backup().dir(), j.get("id"));
+                j.put("backup", b.toString());
+                Log.info(cfg.id(), "backed up " + cfg.backup().paths().size() + " path(s) to " + b + " in "
+                        + Duration.between(t0, Instant.now()).toMillis() + " ms");
+            } catch (IOException | RuntimeException e) {
+                finishRejected(j, "backup-failed: " + e.getMessage(), true);
+                return;
+            }
+        } else {
+            j.put("backup", "none");
+        }
+        stage(j, "backed-up");
         String v = rel.version().toString();
         try {
             layout.install(v, stagedJar, false);
@@ -749,7 +868,7 @@ public final class Supervisor {
         Map<String, String> hooks = new LinkedHashMap<>();
         hooks.put("pre-update", j.getOrDefault("hook.pre-update", "none"));
         if (cfg.hooks().postUpdate() != null) {
-            HookRunner.Result r = HookRunner.run(cfg, "post-update", cfg.hooks().postUpdate(), vars(j), appToken);
+            HookRunner.Result r = HookRunner.run(cfg, "post-update", cfg.hooks().postUpdate(), vars(j));
             HookRunner.log(cfg, "post-update", r);
             hooks.put("post-update", r.ok() ? "ok" : "failed");
         }
@@ -759,7 +878,8 @@ public final class Supervisor {
         } catch (IOException e) {
             Log.warn(cfg.id(), "could not prune old versions: " + e.getMessage());
         }
-        writeResult("ok", v, prev, "", hooks);
+        pruneBackups(j);
+        writeResult("ok", v, prev, "", hooks, backupFields(j, "none"));
         deleteJob();
         busy = false;
         crashes.clear();
@@ -774,13 +894,31 @@ public final class Supervisor {
         writeState();
     }
 
+    /** DESIGN §7.5 — 새 버전을 멈추고, 데이터를 되돌리고, 포인터를 되돌리고, 이전 버전을 띄운다. */
     private void rollback(Map<String, String> j, String why) {
+        busy = true;
         String v = j.get("version");
         String prev = j.getOrDefault("previous", "");
         Log.warn(cfg.id(), "version " + v + " did not become healthy (" + why + ") — rolling back");
+        setState(AppState.UPDATING, "rolling back " + v);
+        j.put("rollbackReason", why);
+        stage(j, "rolling-back");
         if (proc != null) {
             ProcessControl.kill(proc);
             proc = null;
+            writeState();
+        }
+        String restore = "none";
+        String backup = j.getOrDefault("backup", "none");
+        if (!backup.equals("none") && !backup.isBlank()) {
+            try {
+                DataBackup.restore(Path.of(backup));
+                restore = "ok";
+                Log.info(cfg.id(), "data restored from " + backup + " (the new version's data is kept under rejected/)");
+            } catch (IOException | RuntimeException e) {
+                restore = "failed";
+                Log.error(cfg.id(), "could not restore the data from " + backup + ": " + e.getMessage());
+            }
         }
         Map<String, String> hooks = new LinkedHashMap<>();
         hooks.put("pre-update", j.getOrDefault("hook.pre-update", "none"));
@@ -792,17 +930,25 @@ public final class Supervisor {
                 canGoBack = false;
             }
         }
+        if (restore.equals("failed")) {
+            writeResult("rolled-back", v, prev, why, hooks, backupFields(j, restore));
+            deleteJob();
+            busy = false;
+            setState(AppState.FAILED, "restore-failed: update to " + v + " failed (" + why + ") and its data could not be restored from "
+                    + backup + " — fix the data, then start");
+            writeState();
+            return;
+        }
         if (cfg.hooks().rollback() != null) {
-            HookRunner.Result r = HookRunner.run(cfg, "rollback", cfg.hooks().rollback(), vars(j), appToken);
+            HookRunner.Result r = HookRunner.run(cfg, "rollback", cfg.hooks().rollback(), vars(j));
             HookRunner.log(cfg, "rollback", r);
             hooks.put("rollback", r.ok() ? "ok" : "failed");
-            r.outputs().forEach((k, val) -> hooks.put("rollback." + k, val));
         }
-        writeResult("rolled-back", v, prev, why, hooks);
+        writeResult("rolled-back", v, prev, why, hooks, backupFields(j, restore));
         deleteJob();
         busy = false;
         if (!canGoBack) {
-            setState(AppState.FAILED, "update to " + v + " failed (" + why + ") and there is no previous version to run");
+            setState(AppState.FAILED, "no-previous-version: update to " + v + " failed (" + why + ") and there is no previous version to run");
             writeState();
             return;
         }
@@ -811,19 +957,42 @@ public final class Supervisor {
         writeState();
     }
 
-    /** 바꾼 것이 없거나(앱은 그대로 돈다) 설치 단계에서 실패했다. {@code afterStop} 이면 이전 버전을 다시 띄운다. */
+    /** 바꾼 것이 없거나(앱은 그대로 돈다) 설치 단계에서 실패했다. {@code afterStop} 이면 이전 버전을 다시 띄운다. 이 업데이트의 백업은 지운다. */
     private void finishRejected(Map<String, String> j, String why, boolean afterStop) {
         String v = j.getOrDefault("version", "?");
         Log.warn(cfg.id(), "update to " + v + " rejected: " + why + " (still on " + j.getOrDefault("previous", "?") + ")");
-        writeResult("rejected", v, j.getOrDefault("previous", ""), why, Map.of());
+        if (j.containsKey("id")) DataBackup.deletePartial(cfg.backup().dir(), j.get("id"));
+        String b = j.getOrDefault("backup", "none");
+        if (!b.equals("none") && !b.isBlank()) AppLayout.deleteTree(Path.of(b));
+        writeResult("rejected", v, j.getOrDefault("previous", ""), why, Map.of(), Map.of("backup", "none", "restore", "none"));
         deleteJob();
         AppLayout.deleteTree(layout.stagingDir());
         busy = false;
+        cancelRequested = false;
         if (afterStop) {
             setState(AppState.STOPPED, "update rejected: " + why);
             if (Boolean.parseBoolean(j.getOrDefault("wasRunning", "true"))) proceedStart();
             writeState();
         }
+    }
+
+    private void pruneBackups(Map<String, String> j) {
+        if (!cfg.backup().enabled()) return;
+        String b = j.getOrDefault("backup", "none");
+        Set<Path> protect = b.equals("none") || b.isBlank() ? Set.of() : Set.of(Path.of(b));
+        try {
+            List<String> removed = DataBackup.prune(cfg.backup().dir(), cfg.backup().keep(), protect);
+            if (!removed.isEmpty()) Log.info(cfg.id(), "removed old data backups " + removed);
+        } catch (IOException e) {
+            Log.warn(cfg.id(), "could not prune data backups: " + e.getMessage());
+        }
+    }
+
+    private static Map<String, String> backupFields(Map<String, String> j, String restore) {
+        Map<String, String> m = new LinkedHashMap<>();
+        m.put("backup", j.getOrDefault("backup", "none"));
+        if (restore != null) m.put("restore", restore);
+        return m;
     }
 
     private Map<String, String> vars(Map<String, String> j) {
@@ -832,10 +1001,13 @@ public final class Supervisor {
         vars.put("home", layout.home().toString().replace('\\', '/'));
         vars.put("version", j.getOrDefault("version", ""));
         vars.put("from-version", j.getOrDefault("previous", ""));
-        j.forEach((k, v) -> {
-            if (k.startsWith("pre-update.")) vars.put(k, v);
-        });
+        String b = j.getOrDefault("backup", "none");
+        vars.put("backup-dir", b.equals("none") ? "" : b);
         return vars;
+    }
+
+    private static long mb(long bytes) {
+        return bytes / (1024 * 1024);
     }
 
     // ═════════════════════════ 기록 ═════════════════════════
@@ -859,8 +1031,12 @@ public final class Supervisor {
     private synchronized void writeJob() {
         Map<String, String> j = job;
         if (j == null) return;
+        Map<String, String> copy;
+        synchronized (j) {
+            copy = new LinkedHashMap<>(j);
+        }
         try {
-            ConfFile.write(layout.jobFile(), new LinkedHashMap<>(j));
+            ConfFile.write(layout.jobFile(), copy);
         } catch (IOException e) {
             Log.warn(cfg.id(), "cannot write the update job: " + e.getMessage());
         }
@@ -875,13 +1051,15 @@ public final class Supervisor {
         }
     }
 
-    private void writeResult(String status, String version, String from, String why, Map<String, String> hooks) {
+    private void writeResult(String status, String version, String from, String why, Map<String, String> hooks,
+                             Map<String, String> extra) {
         Map<String, String> r = new LinkedHashMap<>();
         r.put("status", status);
         r.put("version", version);
         r.put("from", from);
         r.put("reason", why);
         r.put("at", Instant.now().toString());
+        r.putAll(extra);
         hooks.forEach((k, v) -> r.put("hook." + k, v));
         lastResult = r;
         try {
@@ -971,7 +1149,21 @@ public final class Supervisor {
         m.put("checkedAt", checkedAt == null ? null : checkedAt.toString());
         m.put("checkError", checkError);
         Map<String, String> j = job;
-        m.put("job", j == null ? null : Map.of("version", j.getOrDefault("version", ""), "stage", j.getOrDefault("stage", "")));
+        if (j == null) {
+            m.put("job", null);
+        } else {
+            Map<String, Object> jm = new LinkedHashMap<>();
+            synchronized (j) {
+                jm.put("version", j.getOrDefault("version", ""));
+                jm.put("stage", j.getOrDefault("stage", ""));
+                if ("waiting-stop".equals(j.get("stage"))) {
+                    jm.put("waitingSince", j.get("waitingSince"));
+                    jm.put("waitReason", j.getOrDefault("waitReason", ""));
+                    jm.put("waitDeadline", j.get("waitDeadline"));
+                }
+            }
+            m.put("job", jm);
+        }
         m.put("lastResult", lastResult.isEmpty() ? null : lastResult);
         m.put("canCheck", canCheck);
         m.put("canApply", canApply);
