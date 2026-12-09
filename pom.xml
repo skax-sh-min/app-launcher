@@ -5,69 +5,72 @@
     <modelVersion>4.0.0</modelVersion>
 
     <groupId>com.applauncher</groupId>
-    <artifactId>app-launcher</artifactId>
+    <artifactId>app-launcher-parent</artifactId>
     <version>0.1.0-SNAPSHOT</version>
-    <packaging>jar</packaging>
+    <packaging>pom</packaging>
 
-    <name>app-launcher</name>
-    <description>Runs registered Java apps as child processes, checks their liveness and applies verified updates with rollback.</description>
+    <name>app-launcher (parent)</name>
+    <description>app-launcher service.</description>
+
+    <!-- DESIGN ¡×2.1 ¡¤ ¡×9.5 -->
+    <modules>
+        <module>launcher</module>
+    </modules>
 
     <properties>
-        <maven.compiler.release>21</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <junit.version>5.12.2</junit.version>
-        <!-- ì‹œë‚˜ë¦¬ì˜¤ í…ŒìŠ¤íŠ¸(ì§„ì§œ ìžì‹ í”„ë¡œì„¸ìŠ¤)ëŠ” ê¸°ë³¸ ì‹¤í–‰ì— í¬í•¨í•œë‹¤. ë¹¼ë ¤ë©´ -Dtest.excludedGroups=scenario -->
+        <!-- ½Ã³ª¸®¿À Å×½ºÆ®(ÁøÂ¥ ÀÚ½Ä ÇÁ·Î¼¼½º)´Â ±âº» ½ÇÇà¿¡ Æ÷ÇÔÇÑ´Ù. »©·Á¸é -Dtest.excludedGroups=scenario -->
         <test.excludedGroups></test.excludedGroups>
     </properties>
 
-    <!-- ì‹¤í–‰ ì˜ì¡´ì„±ì€ ì—†ë‹¤ (DESIGN Â§2.2 â€” JDK ë¡œ ì§ì ‘ êµ¬í˜„). í…ŒìŠ¤íŠ¸ë§Œ JUnit ì„ ì“´ë‹¤. -->
-    <dependencies>
-        <dependency>
-            <groupId>org.junit.jupiter</groupId>
-            <artifactId>junit-jupiter</artifactId>
-            <version>${junit.version}</version>
-            <scope>test</scope>
-        </dependency>
-    </dependencies>
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.junit.jupiter</groupId>
+                <artifactId>junit-jupiter</artifactId>
+                <version>${junit.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
 
     <build>
-        <finalName>app-launcher-${project.version}</finalName>
-        <plugins>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-compiler-plugin</artifactId>
-                <version>3.14.1</version>
-                <configuration>
-                    <release>21</release>
-                    <compilerArgs>
-                        <arg>-Xlint:all,-serial,-processing</arg>
-                    </compilerArgs>
-                </configuration>
-            </plugin>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-surefire-plugin</artifactId>
-                <version>3.5.4</version>
-                <configuration>
-                    <excludedGroups>${test.excludedGroups}</excludedGroups>
-                    <!-- ì‹œë‚˜ë¦¬ì˜¤ í…ŒìŠ¤íŠ¸ê°€ ë„ìš´ ìžì‹ í”„ë¡œì„¸ìŠ¤ê°€ í…ŒìŠ¤íŠ¸ JVM ì˜ ì¶œë ¥ì— ì„žì´ì§€ ì•Šê²Œ -->
-                    <redirectTestOutputToFile>true</redirectTestOutputToFile>
-                </configuration>
-            </plugin>
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-jar-plugin</artifactId>
-                <version>3.4.2</version>
-                <configuration>
-                    <archive>
-                        <manifest>
-                            <mainClass>com.applauncher.Main</mainClass>
-                            <addDefaultImplementationEntries>true</addDefaultImplementationEntries>
-                        </manifest>
-                    </archive>
-                </configuration>
-            </plugin>
-        </plugins>
+        <pluginManagement>
+            <plugins>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-compiler-plugin</artifactId>
+                    <version>3.14.1</version>
+                    <configuration>
+                        <compilerArgs>
+                            <arg>-Xlint:all,-serial,-processing,-options</arg>
+                        </compilerArgs>
+                    </configuration>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.5.4</version>
+                    <configuration>
+                        <excludedGroups>${test.excludedGroups}</excludedGroups>
+                        <!-- ½Ã³ª¸®¿À Å×½ºÆ®°¡ ¶ç¿î ÀÚ½Ä ÇÁ·Î¼¼½º°¡ Å×½ºÆ® JVM ÀÇ Ãâ·Â¿¡ ¼¯ÀÌÁö ¾Ê°Ô -->
+                        <redirectTestOutputToFile>true</redirectTestOutputToFile>
+                    </configuration>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-jar-plugin</artifactId>
+                    <version>3.4.2</version>
+                    <configuration>
+                        <archive>
+                            <manifest>
+                                <addDefaultImplementationEntries>true</addDefaultImplementationEntries>
+                            </manifest>
+                        </archive>
+                    </configuration>
+                </plugin>
+            </plugins>
+        </pluginManagement>
     </build>
 </project>
