@@ -1,0 +1,262 @@
+# Java 앱의 app-launcher 연동 가이드
+
+이 문서는 다른 Java 앱을 `app-launcher`에 등록하고 앱 쪽 연동을 구현하는 단계별 안내다.
+HTTP 요청·응답의 전체 계약은 [타깃 앱 API 참조](TARGET-APP-API.md), 설계 배경과 상세 설정은
+[설계 문서](DESIGN.md)를 참고한다.
+
+## 1. 연동 방식 선택
+
+Java 연동 라이브러리는 `app-launcher-integration` 단일 jar다. 앱은 Java 17 이상을 사용하면
+되며, 런처 본체는 Java 21로 실행한다.
+
+| 앱 종류 | 권장 방법 |
+|---|---|
+| Spring Boot 3·4, Spring MVC | 라이브러리의 자동 설정을 사용. `StopGuard`만 구현하면 정지 확인·종료 endpoint가 등록되고 `LauncherClient`가 주입된다 |
+| Spring이 없는 Java 앱 | 같은 jar의 `com.applauncher.client`를 사용. 앱용 API 클라이언트를 사용할 수 있고, 정지 확인·종료 HTTP endpoint는 앱의 서버 프레임워크에 맞게 직접 연결한다 |
+| 다른 언어·프레임워크 | 라이브러리 없이 [HTTP API 참조](TARGET-APP-API.md)의 계약을 직접 구현한다 |
+
+연동은 선택 사항이다. 업데이트 기능이 필요하지 않으면 앱용 API 클라이언트/UI 없이 실행할 수
+있다. 앱은 `health.url`이 있으면 liveness 응답을 제공해야 하고, 긴 작업을 업데이트 중 끊지
+않으려면 정지 확인 guard를 등록한다.
+
+## 2. 라이브러리 가져오기
+
+Maven 좌표:
+
+```text
+com.applauncher:app-launcher-integration:0.1.0
+```
+
+```xml
+<dependency>
+    <groupId>com.applauncher</groupId>
+    <artifactId>app-launcher-integration</artifactId>
+    <version>0.1.0</version>
+</dependency>
+```
+
+현재 공개 Maven 저장소는 없다. 로컬 개발에서는 app-launcher 저장소 루트에서 실행한다.
+
+```powershell
+mvn install -DskipTests
+```
+
+다른 개발 PC나 앱 빌드 환경에서는 `integration/target/app-launcher-integration-0.1.0.jar`와
+`integration/pom.xml`을 앱 저장소에 함께 둔다. 예를 들어 파일 기반 저장소를 쓸 경우 파일을
+아래 구조로 배치한다.
+
+```text
+libs/maven/
+  com/applauncher/app-launcher-integration/0.1.0/
+    app-launcher-integration-0.1.0.jar
+    app-launcher-integration-0.1.0.pom
+```
+
+앱의 `pom.xml`에 해당 파일 저장소를 등록한다.
+
+```xml
+<repositories>
+    <repository>
+        <id>app-launcher-local</id>
+        <url>file://${project.basedir}/libs/maven</url>
+    </repository>
+</repositories>
+```
+
+통합 jar는 JDK 전용 클라이언트와 Spring 자동 설정 코드를 함께 담는다. Spring Boot 관련
+의존성은 `provided`라 앱에 전이되지 않는다. Spring Boot 앱은 자체 Spring Boot 버전을 계속
+사용한다. Spring이 없는 앱도 같은 jar에서 `com.applauncher.client` 패키지를 사용할 수 있다.
+
+## 3. Spring Boot 앱 설정
+
+### 3.1 런처 연동 endpoint 주소 등록
+
+스타터 기본 경로는 `/internal/launcher`다. 런처 앱 설정에 앱이 실제로 사용하는 HTTP 포트와
+경로를 등록한다. 아래 `8080`은 **앱 포트**이며, 런처 API의 기본 포트 `7070`과 다르다.
+
+```properties
+id=my-service
+home=C:/apps/my-service
+
+# 앱이 구현하거나 이미 제공하는 liveness endpoint
+health.url=http://127.0.0.1:8080/health
+
+# integration starter가 제공하는 endpoint
+stop-check.url=http://127.0.0.1:8080/internal/launcher/stop-check
+shutdown.url=http://127.0.0.1:8080/internal/launcher/shutdown
+
+# 업데이트를 쓸 때
+update.source=github
+update.github.repo=owner/my-service
+app-api.enabled=true
+app-api.allow-check=true
+app-api.allow-apply=false
+```
+
+런처 관리 API는 기본 `http://127.0.0.1:7070`이며 `launcher.properties`의 `api.bind`,
+`api.port`로 바꿀 수 있다. 앱을 실행할 때 실제 주소는 `LAUNCHER_API_URL`로 전달되므로,
+일반적으로 앱 설정에서 `app-launcher.url`을 직접 지정할 필요가 없다.
+
+업데이트를 사용하지 않는 앱은 `update.source`를 `none`으로 두거나 생략한다. 이 경우 업데이트
+확인·적용 API와 stop-check 업데이트 절차는 사용할 수 없다. 실행 상태 확인이 필요하면 앱의
+`health.url`을 설정한다. 정상 종료를 원하면 `shutdown.url`을 설정하고 앱 연동 라이브러리를
+사용할 수 있다.
+
+### 3.2 바쁜 작업의 정지 확인
+
+`StopGuard`는 "지금 앱을 종료해도 되는가"를 답한다. 진행 중인 인덱싱·배치 작업이 있으면
+사람이 읽을 이유를 반환하고, 안전하게 멈출 수 있으면 빈 `Optional`을 반환한다.
+여러 guard가 등록되어도 되며, 하나라도 바쁘다고 답하면 런처는 기다린다.
+
+```java
+import com.applauncher.client.StopGuard;
+import java.util.Optional;
+import org.springframework.stereotype.Component;
+
+@Component
+final class IndexingStopGuard implements StopGuard {
+    private final IndexingService indexing;
+
+    IndexingStopGuard(IndexingService indexing) {
+        this.indexing = indexing;
+    }
+
+    @Override
+    public Optional<String> busyReason() {
+        return indexing.isRunning()
+                ? Optional.of("문서 인덱싱 중")
+                : Optional.empty();
+    }
+}
+```
+
+이 메서드는 빠르고 읽기 전용이어야 한다. 새 작업을 막거나 데이터를 백업하지 않는다.
+guard에서 예외가 발생하면 라이브러리는 안전한 정지를 확인할 수 없는 것으로 보고 `ready:false`를
+반환한다.
+
+스타터는 다음 endpoint를 제공한다.
+
+| 메서드·경로 | 동작 |
+|---|---|
+| `GET /internal/launcher/stop-check` | 등록된 모든 `StopGuard`를 평가하고 `{"ready":true}` 또는 `{"ready":false,"reason":"..."}` 반환 |
+| `POST /internal/launcher/shutdown` | `202 Accepted`를 반환한 뒤 Spring 애플리케이션을 정상 종료 |
+
+종료 요청은 앱 토큰과 루프백 요청을 확인한다. 앱 토큰이 없거나 연동이 꺼져 있으면 `404`,
+토큰이 틀렸거나 비루프백·프록시 요청이면 `403`을 반환한다.
+
+### 3.3 앱용 API 클라이언트 설정
+
+스타터는 `LauncherClient` 빈을 자동 등록한다. 기본 설정은 아래와 같고 빈 값은 런처가 전달하는
+환경변수로 대체된다.
+
+```properties
+app-launcher.enabled=true
+app-launcher.url=                    # 비면 LAUNCHER_API_URL
+app-launcher.token=                  # 비면 LAUNCHER_APP_TOKEN
+app-launcher.app-id=                 # 비면 LAUNCHER_APP_ID, 그 다음 spring.application.name
+app-launcher.base-path=/internal/launcher
+app-launcher.endpoints-enabled=true  # false면 stop-check/shutdown만 비활성화
+```
+
+`app-launcher.enabled=false`면 스타터 자동 설정 전체를 비활성화한다. `endpoints-enabled=false`는
+정지 확인·종료 endpoint만 비활성화하고 `LauncherClient`는 유지한다.
+
+앱이 Spring Security를 사용하면 스타터는 자체 endpoint 경로에 전용 보안 체인을 등록한다.
+앱의 사용자 정의 필터가 모든 요청을 가로막는다면 `/internal/launcher/**` 경로를 해당 필터에서
+제외해야 한다. 스타터는 앱의 로그인 정책이나 관리자 권한을 대신 설정하지 않는다.
+
+## 4. 앱의 업데이트 화면 연결
+
+런처가 관리하는 업데이트 상태를 앱 서버가 읽고, 관리자 화면에는 앱 서버가 필요한 데이터만
+전달한다. 브라우저에서 런처를 직접 호출하거나 앱 토큰을 HTML·JavaScript로 보내지 않는다.
+
+```java
+import com.applauncher.client.LauncherClient;
+import org.springframework.stereotype.Service;
+
+@Service
+final class UpdateService {
+    private final LauncherClient launcher;
+
+    UpdateService(LauncherClient launcher) {
+        this.launcher = launcher;
+    }
+
+    LauncherClient.Status status() {
+        return launcher.status();
+    }
+
+    LauncherClient.Status checkNow() {
+        return launcher.check();
+    }
+
+    void apply(String version) {
+        launcher.apply(version);
+    }
+
+    void cancelWaitingUpdate() {
+        launcher.cancel();
+    }
+}
+```
+
+앱의 관리자 전용 controller는 이 서비스에 권한 검사와 CSRF 방어를 적용한다. 화면에는
+`status.mode()`와 `status.update()`를 함께 고려해 보여준다.
+
+| 상태·필드 | 화면에서의 의미 |
+|---|---|
+| `Mode.OK` | 런처에서 상태를 읽음. `update()`의 `current`, `latest`, `notes`, `lastResult`를 표시 |
+| `Mode.UNMANAGED` | 런처 환경변수 없이 실행. 런처를 사용할 수 없음을 표시 |
+| `Mode.UNREACHABLE` | 호출했으나 런처에 연결할 수 없음. 앱 본 기능은 계속 제공 |
+| `Mode.CONFIG_ERROR` | URL·토큰·앱 ID 설정 오류. 메시지를 운영자에게 표시 |
+| `Mode.OFF` | 연동이 앱 설정에서 비활성화됨 |
+| `update.canCheck` | 즉시 확인 버튼을 제공할 수 있는지 |
+| `update.available`와 `update.canApply` | 둘 다 참일 때 적용 버튼을 제공할 수 있는지 |
+| `update.job.stage=waiting-stop` | 정지 가능 여부를 기다리는 중. `waitReason`과 취소 기능을 표시 |
+
+`status()`는 조회 결과를 30초 캐시하며 연결 불가도 상태로 돌려준다. `refresh()`는 캐시를
+무시하고 다시 조회한다. `check()`는 즉시 확인을 요청하고 완료 결과를 조회한다. 확인에는 최대
+35초가 걸릴 수 있다. `apply(version)`에는 화면에서 확인한 `latest`를 넘긴다. 적용은 `202`
+접수 후 비동기로 진행되며 새 버전 전환 때 현재 앱 프로세스가 종료되므로, 클라이언트 연결이
+끊긴 뒤 다시 열렸을 때 상태를 재조회한다.
+
+`check()`·`apply()`·`cancel()`이 거절되거나 런처에 연결하지 못하면 `LauncherException`이
+발생할 수 있다. HTTP 응답은 예외의 `status()`와 설명 메시지를 사용해 앱의 API 응답으로
+변환한다. `LauncherClient`는 런처 주소가 루프백이 아닐 경우 토큰이 다른 호스트로 전송되지
+않도록 호출을 거부한다.
+
+## 5. 일반 Java 앱에서 사용
+
+Spring Boot 자동 설정이 없는 앱도 같은 라이브러리에서 클라이언트와 요청 확인 도구를 쓸 수 있다.
+앱 설정값이 있으면 환경변수보다 우선하고, 빈 설정은 런처가 전달한 환경변수에서 채운다.
+
+```java
+import com.applauncher.client.LauncherClient;
+import com.applauncher.client.LauncherSettings;
+
+LauncherSettings settings = LauncherSettings.resolve(
+        true,
+        "", // URL: LAUNCHER_API_URL
+        "", // 토큰: LAUNCHER_APP_TOKEN
+        ""  // 앱 ID: LAUNCHER_APP_ID
+);
+LauncherClient launcher = new LauncherClient(settings);
+LauncherClient.Status status = launcher.status();
+```
+
+일반 Java 웹 앱은 `LauncherRequestGuard`로 요청의 원격 주소·`X-Forwarded-For`·
+`X-Launcher-Token`을 확인하고, `StopCheck.evaluate(...)`로 `StopGuard` 응답 본문을 만들 수 있다.
+응답을 작성하는 웹 프레임워크 연결과 graceful shutdown은 앱에서 구현해야 한다. 보안 규칙과
+상태 코드 세부사항은 [API 참조](TARGET-APP-API.md)를 따른다.
+
+## 6. 연동 확인 체크리스트
+
+- [ ] 앱 빌드에서 `app-launcher-integration:0.1.0`을 resolve할 수 있다.
+- [ ] 런처 앱 설정의 `id`가 앱의 `LAUNCHER_APP_ID`와 일치한다.
+- [ ] 앱 포트에 설정한 `health.url`이 런처에서 접근 가능하고 건강할 때 HTTP `200`을 반환한다.
+- [ ] 스타터 사용 시 `stop-check.url`과 `shutdown.url`이 `/internal/launcher` 기본 경로와 일치한다.
+- [ ] 긴 작업마다 `StopGuard`가 등록되어 있고, 바쁜 동안 이유와 `ready:false`가 반환된다.
+- [ ] `app-api.allow-check`와 `app-api.allow-apply`가 제품 정책에 맞게 설정되어 있다.
+- [ ] 토큰은 서버에서만 사용하며 로그·브라우저 응답에 포함하지 않는다.
+- [ ] 앱 관리자 화면은 권한 검사·CSRF·연결 실패·업데이트 중 재연결을 처리한다.
+
