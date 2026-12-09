@@ -45,6 +45,7 @@ class IndexingStopGuard implements StopGuard {          // 끊으면 안 되는 
 그러면 `GET /internal/launcher/stop-check` · `POST /internal/launcher/shutdown` 이 생기고(루프백 + 앱 토큰만), `LauncherClient` 빈으로
 업데이트 상태 조회·확인·적용·취소를 부를 수 있다. 앱 설정에 `stop-check.url` · `shutdown.url` 을 그 주소로 적는다. 설정과 규칙은
 [DESIGN §9.5](docs/DESIGN.md), 라이브러리 없이 직접 구현할 때의 계약은 [TARGET-APP-API.md](docs/TARGET-APP-API.md).
+런처 관리 API의 기본 주소는 `http://127.0.0.1:7070` (`api.bind=127.0.0.1`, `api.port=7070`)이며, 앱 자체 HTTP 포트와는 별개다.
 
 ## 배치
 
