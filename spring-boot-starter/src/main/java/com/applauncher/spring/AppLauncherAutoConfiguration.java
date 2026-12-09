@@ -1,0 +1,134 @@
+package com.applauncher.spring;
+
+import com.applauncher.client.LauncherClient;
+import com.applauncher.client.LauncherRequestGuard;
+import com.applauncher.client.LauncherSettings;
+import jakarta.servlet.http.HttpServletRequest;
+import java.util.List;
+import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.ApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.Ordered;
+import org.springframework.core.env.Environment;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.web.servlet.DispatcherServlet;
+
+/**
+ * app-launcher 연동 자동 설정 — DESIGN §9.5. 앱이 같은 타입(또는 이름)의 빈을 두면 물러난다.
+ * <ul>
+ *   <li>{@link LauncherSettings} · {@link LauncherClient} · {@link LauncherRequestGuard} · {@link LauncherShutdown}</li>
+ *   <li>서블릿 웹 앱이면 {@link LauncherEndpoints}({@code {base-path}/stop-check}, {@code /shutdown})</li>
+ *   <li>Spring Security 가 있으면 그 경로 전용 체인 — CSRF·세션·로그인 없이 통과시키고 확인은 엔드포인트가 한다. 앱의 체인보다 먼저 잡도록
+ *       {@code app-launcher.security-order}(기본 {@code HIGHEST_PRECEDENCE + 100}).</li>
+ * </ul>
+ */
+// 보안 체인의 @ConditionalOnBean(HttpSecurity) 이 Spring Security 자동 설정 뒤에 평가되게 — Boot 4 · Boot 3 이름 둘 다(없는 이름은 무시된다)
+@AutoConfiguration(afterName = {
+        "org.springframework.boot.security.autoconfigure.web.servlet.ServletWebSecurityAutoConfiguration",
+        "org.springframework.boot.security.autoconfigure.SecurityAutoConfiguration",
+        "org.springframework.boot.autoconfigure.security.servlet.SecurityAutoConfiguration"})
+@ConditionalOnProperty(prefix = "app-launcher", name = "enabled", havingValue = "true", matchIfMissing = true)
+@EnableConfigurationProperties(AppLauncherProperties.class)
+public class AppLauncherAutoConfiguration {
+
+    public static final String SECURITY_CHAIN_BEAN = "appLauncherSecurityFilterChain";
+
+    @Bean
+    @ConditionalOnMissingBean
+    public LauncherSettings launcherSettings(AppLauncherProperties props, Environment env) {
+        LauncherSettings s = LauncherSettings.resolve(props.isEnabled(), props.getUrl(), props.getToken(), props.getAppId());
+        if (s.appId().isEmpty()) {
+            s = new LauncherSettings(s.enabled(), s.url(), s.token(), env.getProperty("spring.application.name", ""), s.appVersion());
+        }
+        return s;
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public LauncherClient launcherClient(LauncherSettings settings) {
+        return new LauncherClient(settings);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public LauncherRequestGuard launcherRequestGuard(LauncherSettings settings) {
+        return new LauncherRequestGuard(settings);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public LauncherShutdown launcherShutdown(ApplicationContext context, AppLauncherProperties props) {
+        return new SpringLauncherShutdown(context, props.getShutdownDelayMillis());
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+    @ConditionalOnClass(DispatcherServlet.class)
+    @ConditionalOnProperty(prefix = "app-launcher", name = "endpoints-enabled", havingValue = "true", matchIfMissing = true)
+    static class EndpointsConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean
+        LauncherEndpoints launcherEndpoints(LauncherRequestGuard guard, org.springframework.beans.factory.ObjectProvider<com.applauncher.client.StopGuard> stopGuards,
+                                            LauncherShutdown shutdown, org.springframework.context.ApplicationEventPublisher events) {
+            return new LauncherEndpoints(guard, stopGuards, shutdown, events);
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+    @ConditionalOnClass({SecurityFilterChain.class, HttpSecurity.class})
+    @ConditionalOnBean(HttpSecurity.class)
+    @ConditionalOnProperty(prefix = "app-launcher", name = "endpoints-enabled", havingValue = "true", matchIfMissing = true)
+    static class SecurityConfiguration {
+
+        @Bean(SECURITY_CHAIN_BEAN)
+        @ConditionalOnMissingBean(name = SECURITY_CHAIN_BEAN)
+        SecurityFilterChain appLauncherSecurityFilterChain(HttpSecurity http, AppLauncherProperties props) throws Exception {
+            String base = props.normalizedBasePath();
+            SecurityFilterChain chain = http
+                    .securityMatcher(base + "/**")
+                    .csrf(c -> c.disable())
+                    .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                    .requestCache(c -> c.disable())
+                    .authorizeHttpRequests(a -> a.anyRequest().permitAll())
+                    .build();
+            return new OrderedChain(chain, props.getSecurityOrder());
+        }
+    }
+
+    /** {@code @Order} 는 상수만 받으므로 설정 값의 순서를 {@link Ordered} 로 싣는다 — Spring Security 는 체인 빈을 이 순서로 고른다. */
+    static final class OrderedChain implements SecurityFilterChain, Ordered {
+        private final SecurityFilterChain delegate;
+        private final int order;
+
+        OrderedChain(SecurityFilterChain delegate, int order) {
+            this.delegate = delegate;
+            this.order = order;
+        }
+
+        @Override
+        public boolean matches(HttpServletRequest request) {
+            return delegate.matches(request);
+        }
+
+        @Override
+        public List<jakarta.servlet.Filter> getFilters() {
+            return delegate.getFilters();
+        }
+
+        @Override
+        public int getOrder() {
+            return order;
+        }
+    }
+}

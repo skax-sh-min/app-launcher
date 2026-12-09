@@ -10,23 +10,32 @@
     <packaging>pom</packaging>
 
     <name>app-launcher (parent)</name>
-    <description>app-launcher service.</description>
+    <description>app-launcher service and the libraries apps use to integrate with it.</description>
 
-    <!-- DESIGN ¡×2.1 ¡¤ ¡×9.5 -->
+    <!-- DESIGN Â§2.1 Â· Â§9.5 -->
     <modules>
         <module>launcher</module>
+        <module>client</module>
+        <module>spring-boot-starter</module>
     </modules>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <junit.version>5.12.2</junit.version>
-        <!-- ½Ã³ª¸®¿À Å×½ºÆ®(ÁøÂ¥ ÀÚ½Ä ÇÁ·Î¼¼½º)´Â ±âº» ½ÇÇà¿¡ Æ÷ÇÔÇÑ´Ù. »©·Á¸é -Dtest.excludedGroups=scenario -->
+        <!-- ì•±ì— ë“¤ì–´ê°€ëŠ” ë¼ì´ë¸ŒëŸ¬ë¦¬(client Â· starter)ë¥¼ ì»´íŒŒì¼í•˜ê³  ì‹œí—˜í•˜ëŠ” Spring Boot ë²„ì „. ìŠ¤íƒ€í„°ëŠ” provided ë¡œë§Œ ì“´ë‹¤ -->
+        <spring-boot.version>4.2.0</spring-boot.version>
+        <!-- ì‹œë‚˜ë¦¬ì˜¤ í…ŒìŠ¤íŠ¸(ì§„ì§œ ìžì‹ í”„ë¡œì„¸ìŠ¤)ëŠ” ê¸°ë³¸ ì‹¤í–‰ì— í¬í•¨í•œë‹¤. ë¹¼ë ¤ë©´ -Dtest.excludedGroups=scenario -->
         <test.excludedGroups></test.excludedGroups>
     </properties>
 
     <dependencyManagement>
         <dependencies>
+            <dependency>
+                <groupId>com.applauncher</groupId>
+                <artifactId>app-launcher-client</artifactId>
+                <version>${project.version}</version>
+            </dependency>
             <dependency>
                 <groupId>org.junit.jupiter</groupId>
                 <artifactId>junit-jupiter</artifactId>
@@ -54,7 +63,7 @@
                     <version>3.5.4</version>
                     <configuration>
                         <excludedGroups>${test.excludedGroups}</excludedGroups>
-                        <!-- ½Ã³ª¸®¿À Å×½ºÆ®°¡ ¶ç¿î ÀÚ½Ä ÇÁ·Î¼¼½º°¡ Å×½ºÆ® JVM ÀÇ Ãâ·Â¿¡ ¼¯ÀÌÁö ¾Ê°Ô -->
+                        <!-- ì‹œë‚˜ë¦¬ì˜¤ í…ŒìŠ¤íŠ¸ê°€ ë„ìš´ ìžì‹ í”„ë¡œì„¸ìŠ¤ê°€ í…ŒìŠ¤íŠ¸ JVM ì˜ ì¶œë ¥ì— ì„žì´ì§€ ì•Šê²Œ -->
                         <redirectTestOutputToFile>true</redirectTestOutputToFile>
                     </configuration>
                 </plugin>
