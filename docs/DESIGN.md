@@ -2,6 +2,8 @@
 
 > 상태: 초안 (2026-12-09) · 대상 앱: RAG-Agent, md2docu, 이후 추가될 Java 앱
 > 이 문서는 **무엇을 왜 그렇게 하는가**를 적는다. 구현이 이 문서와 달라지면 해당 절에 「구현:」 표시를 남긴다.
+>
+> **개정 (2026-12-09)**: 업데이트 절차를 다시 정의했다 — 데이터 백업·복원을 런처가 한다(`backup.paths`), 정지 전에 앱에 묻는다(`stop-check`), hook 은 `cmd:` 만 남긴다(§7, §8). **구현은 아직 이전 설계**(앱이 `pre-update` http hook 으로 백업 → `builtin:restore-sqlite`)다 — 구현을 바꾸면 이 줄을 지운다.
 
 ---
 
@@ -21,24 +23,25 @@
 
 | 한다 | 하지 않는다 (지금은) |
 |---|---|
-| 등록된 앱의 실행 · 정상 종료 · 강제 종료 · 재시작 | 앱 설정 내용 관리(앱의 `.env`, DB 등) |
+| 등록된 앱의 실행 · 정상 종료 · 강제 종료 · 재시작 | 앱 설정 내용 관리(앱의 `.env`, DB 내용 등) · 정기 데이터 백업 |
 | 크래시 재시작 (횟수 제한) | 여러 서버에 걸친 배포·오케스트레이션 |
 | 주기적 liveness 확인, 실패 시 재시작 | 메트릭 수집·대시보드 |
 | 업데이트: 확인 → 받기 → 검증 → 교체 → 확인 → 실패 시 롤백 | 런처 자신의 자동 업데이트 |
-| 업데이트 전후 hook (앱별 DB 백업·복원 등) | 웹 관리 화면 (2단계) |
+| 업데이트 때 지정한 데이터 폴더의 백업·롤백 시 복원, 정지 전 확인(§7.3, §7.4) | 웹 관리 화면 (2단계) |
 | 로컬 관리 API + CLI, 앱이 자기 업데이트 정보를 묻는 앱용 API | 원격 접속 관리 |
 | 앱 사이 선후 관계 (시작·중지 순서, §5.6) | 여러 서버에 걸친 의존 관계 |
 | 업데이트 없이 실행·중지만 하는 앱 (§4.4) | |
 
 ### 1.4 설계 원칙
 
-1. **앱은 런처를 몰라도 된다.** 약속은 liveness URL 하나(업데이트를 쓰는 앱은 필수, 실행만 하는 앱은 권장)다. 나머지(정상 종료 URL, hook)는 선택이다.
-2. **런처가 죽거나 재시작돼도 앱은 멈추지 않는다.** 다시 뜬 런처가 실행 중인 앱에 다시 붙는다(§5.4).
-3. **앱끼리 서로 막지 않는다.** 앱마다 감독자(supervisor) 하나, 잠금 하나, 상태 파일 하나를 쓴다.
-4. **교체와 롤백은 포인터 파일 하나를 원자적으로 바꾸는 것이다.** 실행 중인 jar 를 덮어쓰지 않는다(RAG-Agent 런처에서 검증된 방식, §7.2).
-5. **어느 단계에서 죽어도 다음 기동 때 이어서 하거나 안전하게 버린다.** 업데이트는 단계를 디스크에 기록하며 진행한다(§7.4).
-6. **업데이트는 선택 기능이다.** 실행·중지·상태 확인만 쓰는 앱도 같은 방식으로 등록한다(§4.4).
-7. **확장할 자리를 인터페이스로 둔다.** 실행 방식(`run.type`), 업데이트 소스(`update.source`), hook 종류(`http:`/`cmd:`/`builtin:`)를 처음부터 갈래로 만든다.
+1. **앱은 런처를 몰라도 된다.** 약속은 liveness URL 하나(업데이트를 쓰는 앱은 필수, 실행만 하는 앱은 권장)다. 나머지(정지 확인 URL, 정상 종료 URL, hook)는 선택이다(§7.6).
+2. **파일은 런처만 만진다.** jar 교체와 데이터 백업·복원을 런처가 한다. 앱은 묻는 말에 답할 뿐 업데이트를 위해 파일을 만들지 않는다(§7.1).
+3. **런처가 죽거나 재시작돼도 앱은 멈추지 않는다.** 다시 뜬 런처가 실행 중인 앱에 다시 붙는다(§5.4).
+4. **앱끼리 서로 막지 않는다.** 앱마다 감독자(supervisor) 하나, 잠금 하나, 상태 파일 하나를 쓴다.
+5. **교체와 롤백은 포인터 파일 하나를 원자적으로 바꾸는 것이다.** 실행 중인 jar 를 덮어쓰지 않는다(RAG-Agent 런처에서 검증된 방식, §7.7).
+6. **어느 단계에서 죽어도 다음 기동 때 이어서 하거나 안전하게 버린다.** 업데이트는 단계를 디스크에 기록하며 진행한다(§7.9).
+7. **업데이트는 선택 기능이다.** 실행·중지·상태 확인만 쓰는 앱도 같은 방식으로 등록한다(§4.4).
+8. **확장할 자리를 인터페이스로 둔다.** 실행 방식(`run.type`), 업데이트 소스(`update.source`)를 처음부터 갈래로 만든다.
 
 ---
 
@@ -55,7 +58,7 @@
                 │     rag-agent   md2docu      ...                                 │
                 │      │  │  │                                                     │
                 │      │  │  └─ UpdateManager ── UpdateSource(github | folder)      │
-                │      │  │                    └─ Verifier · Installer · Hooks     │
+                │      │  │                    └─ Verifier · Backup · Installer    │
                 │      │  └──── HealthMonitor ── GET liveness URL                   │
                 │      └─────── ProcessControl ── start / stop / kill tree / adopt  │
                 │                                                                  │
@@ -74,8 +77,9 @@
 | `supervisor` | 앱 하나의 상태기계(§5). 실행·재시작·업데이트 요청을 **한 줄로 세워** 처리한다 — 같은 앱에 두 동작이 겹치지 않는다 |
 | `process` | 프로세스 시작(명령 조립, 환경변수, 출력 리다이렉트), 정상 종료 → 강제 종료, 프로세스 트리 정리, 기존 프로세스 다시 붙기 |
 | `health` | liveness 폴링, 시작 대기(startup)와 운영 중 감시(liveness) 판정 |
-| `update` | 소스에서 새 버전 찾기 → 받기 → 검증 → 설치 → 시험 → 확정/롤백. 단계 기록(`update-job.properties`) |
-| `hooks` | `http:` / `cmd:` / `builtin:` hook 실행, 출력 값 수집 |
+| `update` | 소스에서 새 버전 찾기 → 받기 → 검증 → 정지 확인 → 정지 → 데이터 백업 → 설치 → 시험 → 확정/롤백(데이터 복원). 단계 기록(`update-job.properties`) |
+| `backup` | `backup.paths` 의 복사·매니페스트·복원·옮겨 두기, 보존 개수 정리 |
+| `hooks` | `cmd:` hook 실행 |
 | `layout` | 앱 home 의 `versions/`, `current.txt`, 오래된 버전 정리 |
 | `api` | 로컬 관리 HTTP API (JDK `com.sun.net.httpserver`) |
 | `cli` | `launcher run` (서비스 본체), `launcher ctl ...` (API 호출) |
@@ -97,14 +101,14 @@
 
 | 필요한 것 | 결정 | 사유 |
 |---|---|---|
-| HTTP 클라이언트 (health, GitHub, hook) | JDK `java.net.http.HttpClient` | 충분하다 |
+| HTTP 클라이언트 (health, stop-check, shutdown, GitHub) | JDK `java.net.http.HttpClient` | 충분하다 |
 | 관리 API 서버 | JDK `com.sun.net.httpserver` | 로컬 전용 소량 요청이라 충분하다 |
 | JSON 출력 (API 응답) | 직접 구현 | 작은 출력기면 된다 |
 | JSON 읽기 (GitHub API 응답, 앱 요청 본문) | **직접 구현** (최소 파서: 객체·배열·문자열·숫자·불린·null) | 200줄 안팎. 입력 상한(1MB)·깊이 상한을 두고 테스트 표로 검증한다 |
 | cron 식 | 직접 구현 (분·시·일·월·요일, `*` `,` `-` `/` 만) | 필요한 부분이 작다. 초 필드·특수 문자(`L`, `W`, `#`)는 지원하지 않는다 |
 | SHA-256, 난수 토큰 | JDK `MessageDigest`, `SecureRandom` | — |
 | 프로세스 트리, pid·시작 시각 | JDK `ProcessHandle` | — |
-| 파일 잠금, 원자적 이동 | JDK NIO | — |
+| 파일 잠금, 원자적 이동, 트리 복사 | JDK NIO (`Files.walkFileTree`) | — |
 | 로그 회전 | 직접 구현 (날짜별 파일 + 보존 일수) | 단순하다 |
 | (2단계) 웹 관리 화면 | 미정 — 정적 HTML + API 호출로 라이브러리 없이 가능한지 먼저 본다 | |
 
@@ -136,15 +140,20 @@ C:/apps/rag-agent/
     0.5.6/rag-agent-0.5.6.jar
     0.5.7/rag-agent-0.5.7.jar
   current.txt                # 지금 버전 한 줄: 0.5.7
-  data/                      # 앱 소유 — 런처는 건드리지 않는다 (hook 이 건드리는 것은 앱 설정이 정한다)
+  data/                      # 앱 소유 — 런처는 backup.paths 에 적힌 것만 업데이트 때 복사·복원한다
   logs/
     stdout-20261209-091500.log   # 기동 1회 = 파일 1개
   .launcher/
     lock                     # 이 앱을 감독하는 런처가 쥐는 잠금
     state.properties         # pid, 시작 시각, 버전, 상태 (§5.4 다시 붙기에 쓴다)
-    update-job.properties    # 진행 중인 업데이트의 단계 기록 (§7.4)
+    update-job.properties    # 진행 중인 업데이트의 단계 기록 (§7.9)
     result.properties        # 마지막 업데이트 결과
     staging/                 # 받는 중인 파일 (.part)
+    backups/                 # 업데이트 전 데이터 백업 (§7.4) — backup.dir 로 바꿀 수 있다
+      0.5.7-20261209090000/
+        manifest.properties
+        data/memory.db ...     # backup.paths 의 모양 그대로
+        rejected/              # 롤백 때 옮겨 둔 새 버전의 데이터 (§7.5)
 ```
 
 - `versions/` + `current.txt` 는 **RAG-Agent 런처와 같은 배치**다. 기존 RAG-Agent 설치본은 앱 설정만 만들면 그대로 등록된다(§10).
@@ -182,7 +191,7 @@ args=
 jar.name={id}-{version}.jar         # 버전 배치(versions/ + current.txt)를 쓸 때
 jar.path=                            # 고정 jar 경로 (§4.4). jar.path 를 쓰면 update.source=none 이어야 한다
 env.SERVER_PORT=8080                 # env.* 는 그대로 앱 환경변수가 된다
-env.DATA_DIR=C:/apps/rag-agent/data
+env.DATA_DIR=${home}/data                # 데이터 위치도 런처 설정이 출처 — backup.paths 와 같은 값을 쓴다
 env-file=.env                        # 선택. home 기준. env.* 가 이긴다
 start.on-launcher-start=true
 
@@ -201,7 +210,7 @@ health.failure-threshold=3           # 운영 중 연속 실패 횟수 → 재�
 health.on-failure=restart            # restart | report (재시작하지 않고 상태만 바꾼다)
 
 # ── 종료 ──
-shutdown.url=                        # 선택. 있으면 POST 로 정상 종료 요청
+shutdown.url=                        # 선택. 있으면 POST 로 정상 종료 요청 (§7.6)
 shutdown.timeout=30s                 # 넘기면 프로세스 트리 강제 종료
 
 # ── 재시작 ──
@@ -221,27 +230,38 @@ update.apply=manual                  # manual | auto
 update.keep-versions=3
 update.verify.build-info=true        # jar 안 build-info.properties 의 build.version = 릴리즈 버전
 
+# ── 정지 확인 (§7.3) ──
+stop-check.url=                      # 선택. GET → {"ready":true|false,"reason":"…"}. 없으면 묻지 않는다
+stop-check.interval=10s
+stop-check.timeout=30m               # 0 = 무제한. 넘기면 rejected: busy-timeout
+
+# ── 데이터 백업 (§7.4) ──
+backup.paths=                        # 업데이트 때 백업·롤백 때 복원할 폴더/파일. 비면 데이터 백업 없음
+backup.keep=3
+backup.dir=                          # 비면 {home}/.launcher/backups
+
 # ── 앱이 런처에 묻기 (§9.3) ──
 app-api.enabled=true                 # 앱에 자기 업데이트 정보를 볼 수 있는 토큰을 준다
 app-api.allow-check=true             # 앱이 '지금 확인'을 요청할 수 있다
 app-api.allow-apply=false            # 앱이 '적용'을 요청할 수 있다 (관리자 화면의 업데이트 버튼)
 
-# ── hook (선택) ──
-hook.pre-update=http:POST http://127.0.0.1:8080/internal/update/prepare
+# ── hook (선택, §8) ──
+hook.pre-update=                     # cmd:<명령>
 hook.post-update=
-hook.rollback=builtin:restore-sqlite db=${home}/data/memory.db backup=${pre-update.dbBackup}
+hook.rollback=
 hook.timeout=120s
 ```
 
 ### 4.3 설정 규칙
 
 - 기간은 `ms`/`s`/`m`/`h` 접미사. 접미사가 없으면 거절한다(단위 실수 방지).
-- `${home}`, `${id}`, `${version}`, `${pre-update.<키>}` 치환만 지원한다.
+- `${home}`, `${id}`, `${version}`, `${env.<키>}`(같은 파일의 `env.<키>` 값 — 데이터 위치를 한 번만 적기 위해) 치환만 지원한다. `${env.X}` 는 `env-file` 값을 읽지 않는다(출처를 런처 설정 파일 하나로 두려고).
 - **검증 실패는 그 앱만 등록하지 않는다.** 런처 로그와 `GET /apps` 에 `config-error` 상태와 사유로 보인다.
 - 설정을 바꾸면 1단계에서는 **런처를 재시작**해야 반영된다. 앱은 멈추지 않으므로(§5.4) 부담이 작다. 실행 중 다시 읽기는 2단계.
 - 같은 `home` 을 두 앱이 쓰면 둘 다 거절한다.
 - 설정 파일은 임의 명령(`cmd:` hook, `java.opts`)을 실행할 수 있으므로 **런처 서비스 계정만 쓸 수 있는 권한**으로 둔다. 운영 문서에 적는다.
 - `jar.path` 와 `update.source≠none` 을 함께 쓰면, 또는 업데이트를 쓰는데 `health.url` 이 없으면 그 앱은 `CONFIG_ERROR`.
+- `backup.paths` 가 `versions/`·`.launcher/`·`logs/`·`backup.dir` 과 겹치거나 두 경로가 서로를 포함하면, `hook.*` 이 `cmd:` 로 시작하지 않으면 `CONFIG_ERROR`(§7.4, §8). 경로가 지금 없는 것은 오류가 아니다(백업 때 "없었음"으로 기록).
 - `depends-on` 에 없는 앱 id, 자기 자신, 순환이 있으면 **순환에 걸린 앱들과 그 앱에 기대는 앱들**만 `CONFIG_ERROR` 로 등록하지 않는다(§5.6).
 
 ### 4.4 업데이트 없이 실행·중지만 하는 앱
@@ -263,7 +283,7 @@ health.url=http://127.0.0.1:28091/health          # 없으면 health.ready-delay
 | jar 위치 | `versions/<v>/{jar.name}` + `current.txt` | `jar.path` 고정 경로 (또는 버전 배치를 그대로 쓰되 `update.source=none`) |
 | `health.url` | 필수 (새 버전 시험에 쓴다) | 선택. 없으면 `health.ready-delay` 동안 살아 있으면 정상, 이후에는 프로세스 생존만 본다 |
 | 업데이트 API · 앱용 API | 사용 | `GET /apps/{id}/update` 는 `"source":"none"`, `available:false` 를 돌려주고 check/apply 는 409. 앱에 `LAUNCHER_APP_TOKEN` 을 넘기지 않는다(`app-api.enabled` 는 무시) |
-| hook | 사용 | 무시 |
+| stop-check · backup · hook | 사용 | 무시 |
 | 버전 표시 | `current.txt` | jar 안 `build-info.properties` 의 `build.version` → 매니페스트 `Implementation-Version` → 없으면 `unknown` |
 
 - `jar.path` 의 파일을 사람이 직접 바꾸고 `restart` 하는 운영도 된다. 런처는 그 교체를 검증하거나 롤백하지 않는다 — 그게 필요하면 업데이트 사용 앱으로 등록한다.
@@ -312,7 +332,8 @@ health.url=http://127.0.0.1:28091/health          # 없으면 health.ready-delay
 - 명령: `{java.bin} {java.opts} -jar {jar} {args}`. `{jar}` 는 `jar.path` 가 있으면 그 파일, 없으면 `{home}/versions/{current}/{jar.name}`. 작업 폴더는 `home`.
 - 환경변수: 런처 환경 → `env-file` → `env.*` 순으로 덮는다. 그 위에 런처가 넣는 값:
   - `LAUNCHER_APP_ID`, `LAUNCHER_APP_VERSION` — 정보용. 앱이 읽지 않아도 된다.
-  - `app-api.enabled=true` 면 `LAUNCHER_API_URL`, `LAUNCHER_APP_TOKEN` — 앱이 런처의 앱용 API(§9.3)를 부를 때 쓴다. 앱이 자기 설정으로 덮을 수 있다.
+  - `app-api.enabled=true` 면 `LAUNCHER_API_URL` — 앱이 런처의 앱용 API(§9.3)를 부를 때 쓴다.
+  - `LAUNCHER_APP_TOKEN` — `app-api.enabled=true` 이거나 `stop-check.url`·`shutdown.url` 이 있으면 넘긴다. 앱은 런처의 요청(§7.6)을 이 값으로 확인한다. 앱이 자기 설정으로 덮을 수 있다.
 - 출력: `stdout`/`stderr` 를 **`logs/stdout-<시각>.log` 파일로 직접 리다이렉트**한다(`ProcessBuilder.redirectOutput(File)`). 파이프로 받지 않는다 — §5.4.
   - 오래된 stdout 파일은 `log.keep-days` 로 정리한다. 앱 자체 로그(logback 등)는 앱이 관리한다.
 
@@ -403,45 +424,139 @@ health.url=http://127.0.0.1:28091/health          # 없으면 health.ready-delay
 
 > 이 장은 `update.source` 가 `github`/`folder` 인 앱에만 해당한다. `none`(기본)인 앱은 §4.4.
 
-### 7.1 흐름
+### 7.1 원칙
+
+1. **파일은 런처만 만진다.** jar 교체·데이터 백업·데이터 복원을 모두 런처가 한다. 백업한 코드가 같은 경로로 복원하므로 "백업한 곳과 복원하는 곳이 다른" 일이 없다. 앱은 묻는 말에 답하기만 한다(§7.6).
+2. **데이터 백업은 런처 설정에 적은 폴더만 한다.** `backup.paths` 가 없으면 데이터 백업은 없다 — 롤백은 jar(포인터)만 되돌린다.
+3. **데이터 백업은 앱이 멈춘 뒤에 한다.** 멈춘 앱의 파일은 복사만으로 일관된 사본이 된다(SQLite 도 `-wal`/`-shm` 을 함께 복사하면 된다). 앱이 도는 중에 백업하면 백업과 종료 사이에 쓴 내용이 롤백 때 사라진다.
+4. **멈추기 전에 앱에게 "지금 멈춰도 되는가"를 묻는다.** 앱이 아니라고 하면 기다린다. 오래 걸리는 작업(인덱싱 등)을 업데이트가 끊지 않게 한다.
+5. **아무것도 바꾸기 전의 실패는 거절이다.** 받기·검증·정지 대기·백업 공간 확인에서 실패하면 앱은 그대로 돌거나(정지 전) 그대로 다시 뜬다(정지 후). 바꾼 뒤(포인터 교체 뒤)의 실패만 롤백이다.
+
+### 7.2 흐름
 
 ```
 check ─► (새 버전 있음) ─► AVAILABLE ──apply(수동/자동)──►
-  download ─► verify ─► pre-update hook ─► stop app ─► install ─► switch pointer ─► start ─► trial
-                                                                                          │
-                                         ┌──────────── healthy within startup-timeout ────┤
-                                         ▼                                                ▼
-                               commit (prune, post-update hook)            rollback: stop ─► pointer back
-                                         │                                    ─► rollback hook ─► start previous
-                                     result=ok                                          result=rolled-back
+  download ─► verify ─► stop-check(대기) ─► pre-update hook ─► stop ─► backup ─► install ─► switch ─► start ─► trial
+                                                                                                          │
+                                         ┌──────────────────── healthy within startup-timeout ────────────┤
+                                         ▼                                                                ▼
+                         commit (정리, post-update hook)               rollback: stop ─► restore data ─► pointer back
+                                         │                                ─► rollback hook ─► start previous ─► 확인
+                                     result=ok                                                 result=rolled-back
 ```
 
-| 단계 | 내용 | 실패하면 |
-|---|---|---|
-| check | 소스에서 최신 버전 조회(§7.3). 현재보다 높고, 받을 파일이 있으면 `AVAILABLE` | 기록만, 다음 주기에 다시 |
-| download | `.launcher/staging/` 에 `.part` 로 받고 완료 후 이름 변경. 크기 상한(기본 1GB), 빈 공간 확인 | `rejected: download-failed` |
-| verify | SHA-256 = 체크섬 파일, (선택) jar 안 `build.version` = 릴리즈 버전, jar 가 열리고 `Main-Class`/`Start-Class` 가 있다 | `rejected: <사유>` — 앱은 계속 돈다 |
-| pre-update hook | 앱이 아직 **돌고 있을 때** 실행(DB 백업 등). 출력 값을 job 에 기록 | **업데이트 중단**, 아무것도 바꾸지 않음 |
-| stop | §5.3 정상 종료 | 강제 종료로 진행 |
-| install | `versions/<v>/` 에 복사(이미 같은 내용이면 그대로, 다른 내용이면 실패) | `rejected: install-failed`, 이전 버전 다시 시작 |
-| switch | `current.txt` 를 임시 파일 → 원자적 이동으로 교체. **이 순간부터 새 버전** | — |
-| trial | 새 버전 시작, `startup-timeout` 안에 200 | rollback |
-| commit | 오래된 버전 정리(현재·직전 버전은 보호), post-update hook(실패해도 롤백하지 않음 — 경고만) | — |
-| rollback | 정지 → 포인터를 직전 버전으로 → rollback hook(앱이 **멈춘 상태**) → 직전 버전 시작 | 직전 버전이 없으면 `FAILED` |
+| 단계 | 내용 | 실패하면 | 앱 |
+|---|---|---|---|
+| check | 소스에서 최신 버전 조회(§7.8). 현재보다 높고 받을 파일이 있으면 `AVAILABLE` | 기록만, 다음 주기에 다시 | 실행 중 |
+| download | `.launcher/staging/` 에 `.part` 로 받고 완료 후 이름 변경. 크기 상한(기본 1GB), 빈 공간 확인 | `rejected: download-failed` | 실행 중 |
+| verify | SHA-256 = 체크섬 파일, (선택) jar 안 `build.version` = 릴리즈 버전, jar 가 열리고 `Main-Class`/`Start-Class` 가 있다 | `rejected: <사유>` | 실행 중 |
+| stop-check | §7.3. `stop-check.url` 에 `ready:true` 가 나올 때까지 `stop-check.interval`(10초)마다 묻는다 | `stop-check.timeout` 초과 → `rejected: busy-timeout` / 취소 → `rejected: cancelled` | 실행 중 |
+| pre-update hook | (선택) `cmd:` hook. 앱이 아직 돌고 있다 | `rejected: pre-update-hook-failed` | 실행 중 |
+| backup 공간 확인 | `backup.paths` 의 크기 합 × 1.1 + 100MB 가 백업 위치의 빈 공간보다 크면 멈추지 않는다 | `rejected: no-space-for-backup` | 실행 중 |
+| stop | §5.3 정상 종료 → 시간 초과면 트리 강제 종료. **프로세스가 끝난 것을 확인한 뒤** 다음 단계 | (강제 종료로 진행) | 멈춤 |
+| backup | §7.4. `backup.paths` 를 `.launcher/backups/<작업 id>/` 로 복사. 없으면 건너뜀 | `rejected: backup-failed`, 부분 사본 삭제, **이전 버전 다시 시작** | 멈춤 |
+| install | `versions/<v>/` 에 복사(같은 내용이면 그대로, 다른 내용이면 실패) | `rejected: install-failed`, 이전 버전 다시 시작 | 멈춤 |
+| switch | `current.txt` 를 임시 파일 → 원자적 이동으로 교체. **이 순간부터 새 버전** | — | 멈춤 |
+| trial | 새 버전 시작, `health.startup-timeout` 안에 200 | rollback | 새 버전 |
+| commit | 결과 `ok`, 오래된 버전·백업 정리(§7.4, §7.7), post-update hook(실패해도 롤백하지 않음 — 경고만) | — | 새 버전 |
+| rollback | §7.5 | 데이터 복원 실패 → `FAILED`(앱을 띄우지 않는다) | 이전 버전 |
 
-- 롤백 대상은 **한 번도 정상 응답하지 못한 버전**뿐이다. commit 이 끝난 뒤에 생긴 장애는 롤백하지 않고 일반 재시작 규칙을 따른다 — 사용자 요청을 받은 버전을 되돌리면서 DB 를 복원하면 그 사이 데이터를 잃기 때문이다(RAG-Agent 런처의 판단과 같다).
-- 업데이트 중에는 같은 앱의 다른 요청(start/stop/다른 update)을 받지 않는다(409).
+- 롤백 대상은 **한 번도 정상 응답하지 못한 버전**뿐이다. commit 이 끝난 뒤에 생긴 장애는 롤백하지 않고 일반 재시작 규칙을 따른다 — 사용자 요청을 받은 버전을 되돌리면서 데이터를 복원하면 그 사이 데이터를 잃기 때문이다.
+- 업데이트 중에는 같은 앱의 다른 요청(start/stop/다른 update)을 받지 않는다(409). 단, stop-check 대기 중의 **취소**(§7.3)는 받는다.
+- 정지 전 단계(download~backup 공간 확인)의 실패·취소에서는 앱이 한 번도 멈추지 않는다.
 
-### 7.2 배치와 원자성
+### 7.3 정지 확인 (stop-check)
 
-RAG-Agent 런처의 `Layout` 규칙을 그대로 가져온다.
+앱이 "지금 멈추면 안 되는" 작업(문서 인덱싱, 임베딩 재생성, 긴 배치 등)을 하고 있는지 업데이트 전에 묻는다.
+
+- 설정: `stop-check.url`(선택), `stop-check.interval`(기본 `10s`), `stop-check.timeout`(기본 `30m`, `0` = 무제한).
+- `stop-check.url` 이 없으면 묻지 않고 바로 다음 단계로 간다.
+- 판정은 §7.6 의 응답 규칙을 따른다. `ready:true` 면 진행, 그 밖(`ready:false`, 연결 실패, 2xx 아님, 본문을 읽을 수 없음)은 **아직 안 됨**으로 보고 다음 간격에 다시 묻는다 — 판정할 수 없을 때는 멈추지 않는 쪽을 고른다.
+- 대기 중에는 job 단계가 `waiting-stop` 이고, 마지막 응답의 `reason` 과 대기 시작 시각이 API(§9.3 `job`)에 보인다. 앱 화면은 "인덱싱이 끝나면 업데이트합니다 — 문서 3개 남음"처럼 보일 수 있다.
+- **시간 제한의 기본값은 30분이다.** 무제한을 기본으로 하지 않는 이유: 앱의 "바쁨" 판정에 버그가 있거나 작업이 매달리면 업데이트가 조용히 영원히 멈춰 있고, 그 동안 다른 업데이트·수명주기 요청이 모두 409 다. 시간을 넘기면 `rejected: busy-timeout`(마지막 `reason` 포함)으로 끝나고 아무것도 바뀌지 않는다. `update.apply=auto` 면 다음 확인 주기에 다시 시도한다. 작업이 몇 시간씩 걸리는 앱은 값을 늘리거나 `0`(무제한)으로 둔다.
+- 대기 중 취소: `POST /apps/{id}/update/cancel` (관리자 토큰, 또는 `app-api.allow-apply` 인 앱 토큰) → `rejected: cancelled`.
+- 기다리지 않고 진행: 관리자 API 의 `apply?version=X&force=true` 만 stop-check 를 건너뛴다. 앱 토큰으로는 `force` 를 쓸 수 없다(앱 화면의 버튼이 자기 작업을 끊지 못하게).
+- `ready:true` 를 받은 뒤 실제 정지까지는 pre-update hook 과 공간 확인 시간뿐이다. 그 사이에 앱이 새 작업을 시작할 수 있는 틈은 남는다 — 앱은 종료 요청(§5.3)을 받으면 진행 중인 작업을 정리하고 끝나야 한다.
+- 일반 `stop`/`restart` 요청(관리자가 직접)은 stop-check 를 하지 않는다. 사람이 멈추라고 한 것이기 때문이다.
+
+### 7.4 데이터 백업
+
+**대상** — 앱 설정의 `backup.paths`(쉼표 구분). 폴더 또는 파일, `home` 기준 상대 경로 또는 절대 경로.
+
+```properties
+backup.paths=data/memory.db,data/converted     # 비면(기본) 데이터 백업 없음
+backup.keep=3                                  # 남길 백업 수 (성공한 업데이트 기준)
+backup.dir=                                    # 비면 {home}/.launcher/backups
+```
+
+- `backup.paths` 가 없으면 backup·restore 단계를 건너뛴다. 결과에 `backup=none` 이 남는다.
+- 설정 검증(§4.3): `versions/`, `.launcher/`, `logs/` 와 그 안쪽, `backup.dir` 과 겹치는 경로, 서로 포함하는 두 경로는 거절한다(`CONFIG_ERROR`).
+- 앱의 데이터 위치와 `backup.paths` 가 어긋나지 않게, 데이터 위치를 앱에 넘기는 값도 런처 설정에 두고 같은 값을 쓴다 — `env.DATA_DIR=${home}/data`, `backup.paths=${env.DATA_DIR}/memory.db` (§4.3 치환). 앱의 `.env` 에 같은 키가 있어도 `env.*` 가 이긴다(§5.2).
+
+**만드는 법** (앱이 멈춘 뒤)
+1. `backup.dir/<작업 id>/` (작업 id = `<버전>-<yyyyMMddHHmmss>`) 를 `.part` 이름으로 만든다.
+2. 경로마다 그대로 복사한다(폴더는 트리 전체, 속성·수정 시각 유지, 심볼릭 링크는 따라가지 않고 링크로 복사). SQLite 의 `-wal`/`-shm` 같은 짝 파일은 **파일을 지정했을 때 같은 이름으로 시작하는 짝(`<이름>-wal`, `<이름>-shm`, `<이름>-journal`)도 함께** 복사한다.
+3. 지정한 경로가 없으면 오류가 아니라 "없었음"으로 기록한다 — 복원 때 그 경로에 생긴 것을 치운다.
+4. `manifest.properties` 에 경로마다 원래 위치·종류(dir/file/absent)·파일 수·바이트 수를 쓴다.
+5. 다 되면 `.part` 를 떼는 이름 변경으로 확정하고 job 에 `backup=<폴더>` 를 기록한다. 이름이 확정된 백업만 복원에 쓴다.
+
+**보존** — 성공한 업데이트 뒤 최근 `backup.keep` 개만 남긴다. 롤백에 쓴 백업은 그 결과를 알아볼 수 있게 남겨 두고 개수에 넣는다. 거절된 업데이트의 부분 사본은 바로 지운다.
+
+**한계** — 백업은 롤백을 위한 것이지 정기 백업이 아니다. 앱 자체의 정기 백업(RAG-Agent 의 DB 백업 등)은 그대로 둔다. 백업하는 동안 앱이 멈춰 있으므로 다운타임이 데이터 크기만큼 늘어난다 — 큰 폴더(업로드 원본 등)는 넣을지 따져서 정한다.
+
+### 7.5 롤백
+
+trial 이 실패하면(시간 안에 200 이 없거나 그 사이 프로세스가 죽음):
+
+1. 새 버전을 멈춘다(§5.3, 끝난 것을 확인).
+2. **데이터 복원** (백업이 있을 때) — 경로마다:
+   - 지금 있는 것을 `backup.dir/<작업 id>/rejected/` 로 **옮겨 둔다**(같은 볼륨이면 이름 변경, 아니면 복사 뒤 삭제). 새 버전이 남긴 데이터를 원인 조사에 쓸 수 있게 지우지 않는다.
+   - 백업에서 그 경로를 복사해 놓는다. `absent` 였던 경로는 옮겨 두기만 한다(없던 상태로 돌아간다).
+   - 짝 파일(`-wal`/`-shm`/`-journal`)도 같이 옮기고 복원한다 — 남으면 SQLite 가 새 버전의 WAL 을 복원본 위에 재생한다.
+3. 포인터를 이전 버전으로 되돌린다.
+4. (선택) `cmd:` rollback hook.
+5. 이전 버전을 시작하고 `startup-timeout` 안에 200 을 확인한다. 결과 `rolled-back`.
+
+- **데이터 복원이 실패하면 앱을 띄우지 않는다** — 반쯤 복원된 데이터나 새 버전이 바꾼 데이터(예: 앞으로만 가는 DB 마이그레이션)로 이전 버전을 띄우면 더 망가질 수 있다. 상태 `FAILED`(사유 `restore-failed`), 결과 `rolled-back` + `restore=failed`, 백업과 `rejected/` 를 그대로 남긴다. 사람이 고친 뒤 `start` 한다.
+- 이전 버전이 없으면(첫 설치) 되돌릴 수 없으므로 `FAILED`(사유 `no-previous-version`).
+- 이전 버전도 시간 안에 정상이 되지 않으면 일반 크래시 규칙(§5.1)으로 넘어간다 — 다시 롤백하지 않는다.
+
+### 7.6 런처 → 앱 API (앱이 구현하는 것)
+
+앱이 구현하는 엔드포인트는 셋이고, 모두 **앱 설정에 URL 을 적는 방식**이라 경로는 앱이 정한다. 런처는 아래 요청·응답 모양만 약속한다.
+
+| 이름 | 설정 | 요청 | 필수 여부 |
+|---|---|---|---|
+| 상태 확인 | `health.url` | `GET` | 업데이트를 쓰면 필수 (§6) |
+| 정지 확인 | `stop-check.url` | `GET` | 선택 (§7.3) |
+| 정상 종료 | `shutdown.url` | `POST` | 선택, Windows 면 권장 (§5.3) |
+
+**공통**
+- 런처는 모든 요청에 `X-Launcher-Token: <앱 토큰>` 헤더를 붙인다(§9.3 의 토큰과 같다). 앱은 정지 확인·정상 종료에서 이 값을 상수 시간으로 비교하고, 틀리면 403 을 돌려준다. 상태 확인은 토큰 없이도 답해도 된다.
+- 런처는 루프백 주소로만 부른다는 전제로 설계한다. 앱은 이 엔드포인트를 외부에 열지 않는다(루프백 원격 주소만 받고, 프록시를 거친 요청은 거절).
+- 요청 하나의 제한은 `health.timeout`(기본 3초)이다.
+
+**정지 확인** — `GET {stop-check.url}?toVersion=<버전>`
+
+```json
+200 {"ready": true}
+200 {"ready": false, "reason": "문서 인덱싱 중 (3개 남음)"}
+```
+
+- `reason` 은 사람이 읽을 한 줄(200자 상한, 런처가 자른다)이다. 앱 화면과 런처 로그에 그대로 보인다.
+- 앱은 이 요청에서 **상태를 바꾸지 않는다**(백업하지 않고, 새 작업을 막지도 않는다) — 여러 번 불려도 같은 답이어야 한다.
+- `toVersion` 은 정보용이다.
+
+**정상 종료** — `POST {shutdown.url}` → `202` 를 **먼저** 돌려주고 잠시 뒤 정상 종료한다. 그 자리에서 종료하면 응답이 나가기 전에 연결이 끊긴다. 런처는 응답 코드와 관계없이 프로세스가 끝나기를 `shutdown.timeout` 동안 기다린다.
+
+### 7.7 배치와 원자성
 
 - 버전 문자열은 `[0-9]+(\.[0-9]+){1,3}(-[A-Za-z0-9.]+)?`, 64자 이하만. 폴더 이름이 되므로 `../` 같은 값을 막는다.
 - 실행 중인 jar 를 덮어쓰지 않는다 → Windows 파일 잠금 문제 없음, 이전 버전이 파일째 남아 롤백할 것이 있다.
 - 같은 버전 이름에 다른 내용이 들어오면 덮어쓰지 않고 실패한다.
 - 정리는 최근 `keep-versions` 개 + 현재 + 직전. 지우기 실패(파일을 쥔 프로세스)는 업데이트를 막지 않는다.
 
-### 7.3 업데이트 소스
+### 7.8 업데이트 소스
 
 ```java
 interface UpdateSource {
@@ -456,70 +571,70 @@ record Release(String version, URI jar, URI sha256, long size, String notes) {}
 - 받을 파일: `update.github.asset` 패턴에 맞는 jar 와 같은 이름 `.sha256`. 업로드가 끝난(`state=uploaded`) 것만.
 - 내려받기 주소는 `https://github.com/{repo}/releases/download/` 아래만 허용한다(리다이렉트 대상 CDN 은 허용 목록으로).
 - 응답 본문 1MB, 릴리즈 노트 4,000자 상한. 비인증 한도(시간당 60회)를 고려해 수동 확인은 10초 간격 제한.
-- RAG-Agent `UpdateCheckService` 의 검증 규칙을 옮긴다.
 
 **folder** (폐쇄망용)
 - `update.folder.path` 에 `xxx-1.2.3.jar` + `xxx-1.2.3.jar.sha256` 을 넣으면, 패턴에 맞고 현재보다 높은 것 중 가장 높은 버전을 고른다.
 - 체크섬 파일이 없거나 형식이 틀리면 그 파일은 후보가 아니다(사유를 상태에 보인다).
 - 받은 파일은 지우지 않는다(같은 폴더를 여러 서버가 공유할 수 있다).
 
-**버전 비교** — RAG-Agent `AppVersion` 규칙: 숫자 2~4개 + 선택 한정자. 숫자 하나뿐인 것(`2026-11-16`, `v7`)은 버전이 아니다. 같은 번호에서 정식 > 한정자 있음(`0.5.6` > `0.5.6-SNAPSHOT`). 앞의 `v` 는 떼고 읽는다.
+**버전 비교** — 숫자 2~4개 + 선택 한정자. 숫자 하나뿐인 것(`2026-11-16`, `v7`)은 버전이 아니다. 같은 번호에서 정식 > 한정자 있음(`0.5.6` > `0.5.6-SNAPSHOT`). 앞의 `v` 는 떼고 읽는다.
 
-### 7.4 중단에 강한 진행 (update-job)
+### 7.9 중단에 강한 진행 (update-job)
 
 업데이트는 단계마다 `.launcher/update-job.properties` 를 갱신하며 진행한다.
 
 ```properties
+id=0.5.7-20261209090000
 version=0.5.7
 previous=0.5.6
-stage=switched          # downloaded | verified | prepared | stopped | installed | switched | trial
+stage=backed-up         # downloaded | verified | waiting-stop | stopped | backed-up | installed | switched | trial | rolling-back
 startedAt=2026-12-09T09:00:00Z
-pre-update.dbBackup=C:/apps/rag-agent/data/db-backups/pre-update-0.5.7.db
+waitingSince=2026-12-09T09:00:05Z
+waitReason=문서 인덱싱 중 (3개 남음)
+backup=C:/apps/rag-agent/.launcher/backups/0.5.7-20261209090000      # backup.paths 가 없으면 none
 ```
 
 런처가 도중에 죽었다가 다시 뜨면:
 
-| 기록된 stage | 다시 뜬 런처가 하는 일 |
-|---|---|
-| `downloaded`~`prepared` | 아직 아무것도 안 바뀜 → job 을 버리고 `result=interrupted`. 앱이 멈춰 있으면 현재 버전으로 띄운다 |
-| `stopped`, `installed` | 포인터는 아직 이전 버전 → job 을 버리고 이전 버전으로 띄운다 |
-| `switched`, `trial` | 새 버전 시험을 **처음부터 다시** 한다(띄우고 startup-timeout). 실패하면 정상 롤백 |
+| 기록된 stage | 상황 | 다시 뜬 런처가 하는 일 |
+|---|---|---|
+| `downloaded`, `verified`, `waiting-stop` | 아무것도 안 바뀜, 앱은 실행 중 | job 을 버리고 `result=interrupted`. 앱이 돌고 있으면 그대로 붙는다 |
+| `stopped` | 앱만 멈춤, 백업은 없거나 `.part` | 부분 백업을 지우고 job 을 버린 뒤 이전 버전을 띄운다 |
+| `backed-up`, `installed` | 포인터는 아직 이전 버전, 데이터는 손대지 않음 | job 을 버리고 이전 버전을 띄운다(백업은 남는다, 보존 규칙대로 정리) |
+| `switched`, `trial` | 새 버전 | 새 버전 시험을 **처음부터 다시** 한다. 실패하면 정상 롤백(§7.5) |
+| `rolling-back` | 복원 도중 | 복원을 **처음부터 다시** 한다(백업에서 다시 덮는 것은 몇 번 해도 같다. 이미 옮겨 둔 `rejected/` 는 덮지 않고 그 옆에 번호를 붙인다) → 포인터 → 이전 버전 시작 |
 
-- 포인터 교체는 `switched` 기록 **직전**에 한다. 포인터가 바뀌었는데 기록이 `installed` 로 남은 경우는 `current.txt == version` 으로 알아채고 `switched` 로 본다(RAG-Agent 런처의 "이미 적용됨" 판정과 같은 이유).
-- 결과는 `.launcher/result.properties` 에 남는다: `status`(`ok`·`rolled-back`·`rejected`·`interrupted`), `version`, `reason`, `at`, `hooks`(각 hook 결과).
+- 포인터 교체는 `switched` 기록 **직전**에 한다. 포인터가 바뀌었는데 기록이 `installed` 로 남은 경우는 `current.txt == version` 으로 알아채고 `switched` 로 본다.
+- 결과는 `.launcher/result.properties` 에 남는다: `status`(`ok`·`rolled-back`·`rejected`·`interrupted`), `version`, `from`, `reason`, `at`, `backup`(`none`·백업 폴더), `restore`(`ok`·`failed`·`none`), `hook.<이름>`(각 hook 결과).
 
-### 7.5 적용 정책
+### 7.10 적용 정책
 
 - `update.apply=manual`(기본): 확인 결과는 `AVAILABLE` 로 보이기만 하고, API/CLI 로 적용한다. 적용 요청에는 **버전을 명시**해야 한다(`apply?version=0.5.7`) — 확인 이후 더 새 버전이 나와 엉뚱한 버전이 적용되는 것을 막는다.
-- `update.apply=auto`: 확인 직후 적용한다. 운영 시간대 제한(maintenance window)은 2단계.
+- `update.apply=auto`: 확인 직후 적용한다. stop-check 시간 초과로 거절되면 다음 확인 주기에 다시 시도한다. 운영 시간대 제한(maintenance window)은 2단계.
 
 ---
 
 ## 8. Hook
 
-### 8.1 종류
+Hook 은 업데이트 절차에 **앱별 추가 작업**을 끼우는 선택 기능이다. 데이터 백업·복원(§7.4, §7.5)과 정지 확인(§7.3)은 hook 이 아니라 런처의 정해진 단계라서, 대부분의 앱은 hook 이 필요 없다.
 
-| 형식 | 예 | 실행 조건 |
-|---|---|---|
-| `http:<METHOD> <URL>` | `http:POST http://127.0.0.1:8080/internal/update/prepare` | 앱이 **돌고 있어야** 의미가 있다 → `pre-update`, `post-update` 에만 허용 |
-| `cmd:<명령>` | `cmd:scripts/restore-db.cmd` | 어느 hook 이든. 작업 폴더 `home` |
-| `builtin:<이름> <키=값>...` | `builtin:restore-sqlite db=... backup=...` | 런처에 내장된 동작 |
+### 8.1 형식과 시점
 
-- `rollback` hook 은 앱이 멈춘 상태에서 돌므로 `http:` 를 쓸 수 없다(설정 검증에서 거절).
+형식은 `cmd:<명령>` 하나다. 작업 폴더는 `home`, 셸을 거치지 않는다(공백으로 나눈 인자, 따옴표로 묶을 수 있다). 스크립트가 필요하면 `cmd:scripts/x.cmd`·`cmd:sh scripts/x.sh` 처럼 적는다.
 
-### 8.2 입력과 출력
+| hook | 언제 | 앱 | 실패하면 |
+|---|---|---|---|
+| `hook.pre-update` | stop-check 통과 뒤, 정지 전 | 실행 중 | `rejected: pre-update-hook-failed`, 아무것도 바뀌지 않음 |
+| `hook.post-update` | commit 뒤 | 새 버전 실행 중 | 경고만 |
+| `hook.rollback` | 데이터 복원·포인터 되돌리기 뒤, 이전 버전 시작 전 | 멈춤 | 이전 버전은 그래도 띄우고 결과에 `hook.rollback=failed` |
 
-- 입력(환경변수): `LAUNCHER_APP_ID`, `LAUNCHER_HOOK`(이름), `LAUNCHER_FROM_VERSION`, `LAUNCHER_TO_VERSION`, 그리고 앞선 hook 의 출력 값 `LAUNCHER_PRE_UPDATE_<KEY>`.
-- 출력: `http:` 는 응답 본문, `cmd:` 는 stdout 에서 **`key=value` 줄만** 읽는다. 값은 job 에 `<hook>.<key>` 로 기록되고 뒤 hook 의 `${pre-update.<key>}` 로 쓸 수 있다.
-- 성공 판정: `http:` 는 2xx, `cmd:` 는 종료 코드 0. `hook.timeout` 을 넘기면 실패.
-- 실패의 의미: `pre-update` 실패 → 업데이트 중단 / `post-update` 실패 → 경고만 / `rollback` 실패 → 직전 버전은 그래도 띄우고 결과에 `rollbackHook=failed` 를 남긴다.
+- 예전 설계의 `http:` hook(앱이 백업하고 경로를 돌려주는 방식)과 `builtin:restore-sqlite` 는 없앴다. 백업한 쪽(앱)과 복원하는 쪽(런처)이 갈라져 경로가 두 곳에 있었고, 앱이 도는 중의 백업이라 종료 전에 쓴 내용이 롤백 때 사라졌기 때문이다(§7.1).
 
-> 구현: `http:` hook 에도 `X-Launcher-Token: <앱 토큰>` 헤더가 붙는다(앱이 준비 엔드포인트를 런처 호출로만 열 수 있게). 결과 파일의 키는 `hook.<이름>=ok|failed` 이고 hook 출력은 `hook.<이름>.<key>` 다(예: `hook.rollback.restored=true`).
+### 8.2 입력과 판정
 
-### 8.3 내장 hook
-
-- `builtin:restore-sqlite db=<파일> backup=<파일>` — RAG-Agent 런처의 `restoreDatabase` 를 옮긴 것. `-wal`/`-shm` 을 먼저 지우고(남으면 SQLite 가 새 버전의 WAL 을 복원본 위에 재생한다) 백업을 복사한다. `backup` 이 비었거나 파일이 없으면 아무것도 하지 않고 "복원 안 함"으로 기록한다.
-- 내장 hook 은 여러 앱에 공통으로 쓰일 것이 확인된 경우에만 늘린다.
+- 입력(환경변수): `LAUNCHER_APP_ID`, `LAUNCHER_HOOK`(이름), `LAUNCHER_FROM_VERSION`, `LAUNCHER_TO_VERSION`, `LAUNCHER_BACKUP_DIR`(이번 업데이트의 백업 폴더, 없으면 빈 값). 앱의 `env.*` 는 넘기지 않는다(hook 은 앱이 아니다).
+- 성공 판정: 종료 코드 0. `hook.timeout`(기본 120초)을 넘기면 프로세스 트리를 강제 종료하고 실패.
+- 출력은 런처 로그에 남기기만 한다(앞뒤 각 2,000자). 다음 단계로 값을 넘기는 약속은 없다.
 
 ---
 
@@ -538,7 +653,8 @@ pre-update.dbBackup=C:/apps/rag-agent/data/db-backups/pre-update-0.5.7.db
 | `POST /apps/{id}/start` · `/stop` · `/restart` | 수명주기 조작. `FAILED` 는 `start` 로 풀린다. `start` 는 멈춘 선행 앱을 함께 시작한다. `stop` 은 기대는 앱이 돌고 있으면 409, `?cascade=true` 면 그 앱들을 먼저 멈춘다(§5.6) |
 | `POST /apps/start-all` · `/apps/stop-all` | 선후 관계 순서(중지는 역순)로 전체 시작·중지 |
 | `POST /apps/{id}/update/check` | 즉시 확인 |
-| `POST /apps/{id}/update/apply?version=X` | 적용 (진행 중이면 409, 버전 불일치면 400) |
+| `POST /apps/{id}/update/apply?version=X[&force=true]` | 적용 (진행 중이면 409, 버전 불일치면 400). `force=true` 는 stop-check 대기를 건너뛴다 — 관리자 토큰만(§7.3) |
+| `POST /apps/{id}/update/cancel` | stop-check 대기 중인 업데이트 취소(`rejected: cancelled`). 대기 단계가 아니면 409 — 정지 뒤에는 취소할 수 없다 |
 | `GET /apps/{id}/logs?tail=200` | 최근 stdout 파일의 끝부분 |
 | `GET /launcher` | 런처 버전, 기동 시각, 설정 오류 목록 |
 | `GET /apps/{id}/update` | 업데이트 상태(§9.3 과 같은 본문) |
@@ -553,7 +669,8 @@ java -jar app-launcher.jar run [--home DIR]           # 서비스 본체 (OS 서
 java -jar app-launcher.jar ctl status [id]
 java -jar app-launcher.jar ctl start|stop|restart <id> [--cascade]
 java -jar app-launcher.jar ctl start|stop --all
-java -jar app-launcher.jar ctl update check|apply <id> [--version X]
+java -jar app-launcher.jar ctl update check|apply <id> [--version X] [--force]
+java -jar app-launcher.jar ctl update cancel <id>
 java -jar app-launcher.jar ctl update status <id>
 java -jar app-launcher.jar ctl logs <id> [--tail N]
 java -jar app-launcher.jar ctl rotate-app-token <id>
@@ -581,7 +698,8 @@ java -jar app-launcher.jar --version
 |---|---|---|
 | `GET /apps/{id}/update` | 현재 버전, 최신 버전, 새 버전 여부, 릴리즈 노트(4,000자 상한), 마지막 확인 시각·오류, 진행 중 업데이트 단계, 마지막 결과(`ok`/`rolled-back`/…), 앱이 적용할 수 있는지(`canApply`) | 항상 |
 | `POST /apps/{id}/update/check` | 즉시 확인 (10초 간격 제한, 넘으면 429) | `app-api.allow-check` |
-| `POST /apps/{id}/update/apply?version=X` | 적용 요청. **202 를 먼저 돌려준 뒤** 진행한다(진행 중에 런처가 이 앱을 멈추므로) | `app-api.allow-apply` |
+| `POST /apps/{id}/update/apply?version=X` | 적용 요청. **202 를 먼저 돌려준 뒤** 진행한다(진행 중에 런처가 이 앱을 멈추므로). 앱 토큰으로는 `force` 를 쓸 수 없다(400) | `app-api.allow-apply` |
+| `POST /apps/{id}/update/cancel` | stop-check 대기 중인 업데이트 취소 | `app-api.allow-apply` |
 
 응답 예:
 
@@ -595,15 +713,25 @@ java -jar app-launcher.jar --version
   "checkedAt": "2026-12-09T00:00:03Z",
   "checkError": null,
   "job": null,
-  "lastResult": { "status": "ok", "version": "0.5.6", "reason": "", "at": "2026-12-01T00:10:00Z" },
+  "lastResult": { "status": "ok", "version": "0.5.6", "from": "0.5.5", "reason": "", "at": "2026-12-01T00:10:00Z",
+                  "backup": "none", "restore": "none" },
   "canCheck": true,
   "canApply": false
 }
 ```
 
+정지 확인을 기다리는 동안의 `job`:
+
+```json
+"job": { "version": "0.5.7", "stage": "waiting-stop", "waitingSince": "2026-12-09T09:00:05Z",
+         "waitReason": "문서 인덱싱 중 (3개 남음)", "waitDeadline": "2026-12-09T09:30:05Z" }
+```
+
+`waitDeadline` 은 `stop-check.timeout=0`(무제한)이면 `null` 이다.
+
 **앱 쪽에서 할 일** (앱 설정·화면에서 구현)
 - 설정: 런처 주소·토큰(기본값은 위 환경변수), 사용 여부. 값이 없으면 업데이트 카드를 숨기거나 "런처 없음"으로 보인다.
-- 화면: `GET /apps/{id}/update` 로 카드를 그리고, `canCheck`/`canApply` 에 따라 버튼을 켠다.
+- 화면: `GET /apps/{id}/update` 로 카드를 그리고, `canCheck`/`canApply` 에 따라 버튼을 켠다. `job.stage=waiting-stop` 이면 `waitReason` 과 [취소] 를 보인다.
 - 적용 뒤: 앱이 곧 멈췄다 새 버전으로 뜬다. 화면은 지금 RAG-Agent 처럼 "연결이 끊김 → 다시 응답하면 새로 고침"으로 알아챈다. 롤백됐으면 다시 뜬 옛 버전이 `lastResult=rolled-back` 을 보인다.
 - 앱 토큰은 브라우저로 내보내지 않는다 — 앱 서버가 런처를 부르고, 화면은 앱 서버의 관리자 전용 엔드포인트를 부른다.
 
@@ -622,18 +750,26 @@ java -jar app-launcher.jar --version
 
 | 지금 (앱 안의 런처 연동) | 전환 후 |
 |---|---|
-| `launcher/*` (런처 jar, `classifier=launcher`) | 삭제. 로직은 app-launcher 로 이동 (`Layout`, 체크섬, trial/롤백, DB 복원) |
-| `UpdateApplyService` (받기·검증·백업·pending·종료 코드 42) | 삭제. 받기·검증은 런처, 백업은 `pre-update` hook 엔드포인트로 |
+| `launcher/*` (런처 jar, `classifier=launcher`) | 삭제. 로직은 app-launcher 로 이동 (`Layout`, 체크섬, trial/롤백, 데이터 복원) |
+| `UpdateApplyService` (받기·검증·백업·pending·종료 코드 42) | 삭제. 받기·검증·업데이트 전 데이터 백업은 런처(`backup.paths`) |
 | `UpdateCheckService` / `AppVersion` (GitHub 직접 조회) | 삭제. 조회·검증 규칙은 런처의 github 소스로 이동 |
 | `/admin` 「새 버전」 카드 · 관리 메뉴 `NEW` 배지 · `UpdateController` | 유지하되 **데이터 출처를 런처 앱용 API(§9.3)로** 바꾼다. 새 `LauncherClient`(앱 서버 → `GET /apps/rag-agent/update`, `POST …/check`, `POST …/apply`) |
 | `app.update.*` 설정 (`enabled`, `cron`, `repo`, `api-base`) | `app.launcher.*` 로 대체: `enabled`, `url`(기본 `LAUNCHER_API_URL`), `token`(기본 `LAUNCHER_APP_TOKEN`), `app-id`(기본 `LAUNCHER_APP_ID`). `/settings` 보안·운영 카드에 조회 전용으로 보인다(토큰은 마스킹) |
 | `LauncherWatchdog` | 삭제 (§5.4 원칙과 반대) |
 | `Min-Launcher-Protocol`, `RAG_SUPERVISED`, `RAG_LAUNCHER_*` | 삭제. 약속이 HTTP 엔드포인트로 바뀐다 |
 | `/api/v1/health` | 그대로 liveness 로 쓴다 |
-| 신규 | `POST /internal/update/prepare` (DB 백업 후 `dbBackup=<경로>` 반환), `POST /internal/shutdown` (정상 종료) — 둘 다 루프백 + 토큰으로 보호 |
+| 신규 | `GET /internal/stop-check` (§7.6 — 인덱싱·임베딩 재생성 중이면 `ready:false` + 사유), `POST /internal/shutdown` (정상 종료) — 둘 다 루프백 + 토큰으로 보호. 앱은 업데이트를 위해 백업하지 않는다 |
 
 - 배치(`versions/`, `current.txt`)가 같아서 기존 설치본은 앱 설정 파일만 만들면 등록된다. `jar.name=rag-agent-{version}.jar`.
-- 롤백 시 DB 복원: `hook.rollback=builtin:restore-sqlite db=${home}/data/memory.db backup=${pre-update.dbBackup}`.
+- 앱 설정 예:
+  ```properties
+  env.DATA_DIR=${home}/data
+  stop-check.url=http://127.0.0.1:8080/internal/stop-check
+  shutdown.url=http://127.0.0.1:8080/internal/shutdown
+  backup.paths=${env.DATA_DIR}/memory.db,${env.DATA_DIR}/converted
+  ```
+  `memory.db` 하나에 대화·설정·문서 레지스트리·키워드 색인·(sqlite-vec 이면) 벡터가 다 있다. `converted/`(변환 MD)는 재인덱싱이 읽는 원본이라 DB 와 같은 시점으로 되돌려야 한다. 업로드 원본(`docs/`)·이미지는 크고 업데이트가 바꾸지 않으므로 넣지 않는다. Chroma 백엔드의 벡터는 런처 밖(Chroma 서버)이라 대상이 아니다.
+- `.env` 의 `DATA_DIR` 은 지운다 — 런처의 `env.DATA_DIR` 이 이기지만, 둘이 다르면 사람이 헷갈린다.
 - 관리자 화면의 [업데이트] 버튼은 런처가 `canApply=true` 를 줄 때만 켠다(앱 설정 `app-api.allow-apply=true`). 끄면 카드는 알림만 보인다.
 - 런처 없이 실행하면(`LAUNCHER_API_URL` 없음) 카드는 "런처로 실행되지 않음"을 보이고 바깥으로 요청하지 않는다 — 폐쇄망 전제와 같은 동작.
 
@@ -649,7 +785,7 @@ java -jar app-launcher.jar --version
 - liveness 엔드포인트 추가 (예: `GET /api/health` → 200).
 - 정상 종료 엔드포인트(선택, Windows 운영이면 권장).
 - 릴리즈에 jar + `.sha256` 을 올리는 스크립트 (RAG-Agent `release.sh` 의 해당 부분을 참고).
-- DB 가 없으므로 hook 은 필요 없다.
+- DB 가 없으므로 `backup.paths` 는 비워 둔다(롤백은 jar 만). 긴 변환 작업이 있으면 `stop-check.url` 을 구현한다.
 - (선택) 설정 화면에 업데이트 카드: §10.1.1 규칙대로 런처 앱용 API 를 부른다.
 
 ### 10.3 새 앱을 등록하는 최소 조건
@@ -661,6 +797,7 @@ java -jar app-launcher.jar --version
 **업데이트까지**
 1. 위 1번 + liveness URL (필수)
 2. GitHub 릴리즈 또는 폴더에 `<이름>-<버전>.jar` + `.sha256`
+3. (선택) 롤백 때 되돌릴 데이터가 있으면 `backup.paths`, 끊으면 안 되는 작업이 있으면 `stop-check.url`, Windows 면 `shutdown.url`
 
 **다른 앱이 먼저 떠야 하면**: `depends-on` (§5.6)
 
@@ -670,11 +807,11 @@ java -jar app-launcher.jar --version
 
 | 단계 | 내용 |
 |---|---|
-| **1단계 (MVP)** | §4~§9 전부: 여러 앱 감독, 다시 붙기, liveness, **선후 관계(depends-on)**, **업데이트 없는 실행 전용 앱**, github/folder 업데이트, trial/롤백, hook, 관리 API/CLI, **앱용 API(앱 범위 토큰)**, OS 서비스 예제 · RAG-Agent 의 업데이트 카드를 런처 API 로 전환 |
+| **1단계 (MVP)** | §4~§9 전부: 여러 앱 감독, 다시 붙기, liveness, **선후 관계(depends-on)**, **업데이트 없는 실행 전용 앱**, github/folder 업데이트, 정지 확인, 데이터 백업·복원, trial/롤백, `cmd:` hook, 관리 API/CLI, **앱용 API(앱 범위 토큰)**, OS 서비스 예제 · RAG-Agent 의 업데이트 카드를 런처 API 로 전환 |
 | 2단계 | 설정 다시 읽기(앱 추가·제거·변경을 런처 재시작 없이) · 알림(webhook/메일: 크래시 한도, 업데이트 결과) · 업데이트 시간대 제한 · 외부 대기 조건(런처 밖 서비스의 URL/포트가 열릴 때까지 기다리기) · 간단한 웹 관리 화면(API 위에) |
 | 3단계 | `run.type=command`(Java 가 아닌 앱: 실행 파일, Python, llama-server 등) · zip 배포물(jar 하나가 아닌 앱) · 런처 자신의 업데이트 |
 
-확장 지점은 처음부터 인터페이스로 둔다: `RunStrategy`(java-jar → command), `UpdateSource`(github, folder → 사내 저장소), `Hook`(http, cmd, builtin), `Notifier`(2단계).
+확장 지점은 처음부터 인터페이스로 둔다: `RunStrategy`(java-jar → command), `UpdateSource`(github, folder → 사내 저장소), `Notifier`(2단계).
 
 ---
 
@@ -698,6 +835,9 @@ java -jar app-launcher.jar --version
 | API 보안 | 1단계는 루프백 바인딩 + 토큰(관리자 토큰 / 앱 범위 토큰). TLS·사용자 구분은 원격 관리가 필요해질 때 | §9.1, §9.3 |
 | 앱 선후 관계 | 1단계에 포함. `depends-on` 으로 시작·중지 순서와 대기 조건을 정한다 | §4.2, §5.6 |
 | 업데이트 없는 앱 | 1단계에 포함. `update.source=none`(기본값) + 고정 jar 경로(`jar.path`)로 실행·중지·상태 확인만 | §4.4 |
+| 데이터 백업의 주체 | 런처. 백업할 폴더/파일을 앱 설정 `backup.paths` 에 적고, 없으면 데이터 백업은 없다. 앱이 정지한 뒤 복사한다 | §7.1, §7.4 |
+| 앱의 백업 엔드포인트(`pre-update` http hook) | 없앤다. `http:`·`builtin:` hook 도 없애고 `cmd:` 만 남긴다 | §8 |
+| 정지 전 확인 | `stop-check.url` 을 10초마다 묻는다. 기본 한도 30분(`0` = 무제한), 넘기면 아무것도 바꾸지 않고 거절. 대기 중 취소 가능, 관리자만 `force` | §7.3 |
 
 ---
 
@@ -711,12 +851,14 @@ RAG-Agent 런처의 방식을 이어 간다.
   - 운영 중 health 실패 → 재시작
   - 정상 종료 URL → 시간 초과 → 트리 강제 종료
   - 업데이트 성공 / 체크섬 불일치 / pre-update hook 실패(아무것도 안 바뀜) / trial 실패 → 롤백 + rollback hook
-  - **런처를 각 job 단계에서 죽였다 다시 띄우기** → §7.4 표대로 복구
+  - stop-check: `ready:false` 동안 대기 → `ready:true` 에 진행 / 시간 초과 → `busy-timeout`(앱이 한 번도 멈추지 않음) / 대기 중 취소 / 연결 실패는 "아직 안 됨" / 앱 토큰의 `force` 400
+  - 데이터 백업: 정지 뒤 복사(파일·폴더·`absent`·짝 파일), trial 실패 시 복원 — 새 버전이 바꾼 파일·새로 만든 파일·지운 파일이 모두 백업 시점으로 돌아가고 `rejected/` 에 남는다 / 백업 공간 부족 → 정지 전 거절 / 백업 실패 → 이전 버전 재시작 / 복원 실패 → `FAILED`, 앱을 띄우지 않음 / `backup.paths` 없음 → 포인터만 롤백
+  - **런처를 각 job 단계에서 죽였다 다시 띄우기** → §7.9 표대로 복구 (`waiting-stop`, `backed-up`, `rolling-back` 포함)
   - **런처 재시작 후 다시 붙기** (pid + 시작 시각 일치/불일치)
   - 두 앱 동시: 한 앱의 업데이트·크래시 루프가 다른 앱의 상태를 바꾸지 않는다
   - 선후 관계: A→B 기동 순서, B 만 시작하면 A 도 시작, A 중지 409 / cascade 역순 중지, `on-failure` 세 값(ignore·stop·restart), 선행 앱 timeout → `FAILED`, 관계없는 앱의 동시 시작, A 업데이트 중 B 영향(기본 없음), A 가 멈춘 상태에서 B 업데이트 409
   - 업데이트 없는 앱: `jar.path` 로 실행·중지·재시작, `health.url` 없이 `ready-delay` 판정, update API 409/`source:none`, 앱 토큰 미전달
-- **설정 검증 단위**: 순환·없는 id·자기 참조가 관련 앱만 `CONFIG_ERROR` 로 만드는지, `jar.path` + `update.source≠none` 거절, 업데이트 사용인데 `health.url` 없음 거절
+- **설정 검증 단위**: 순환·없는 id·자기 참조가 관련 앱만 `CONFIG_ERROR` 로 만드는지, `jar.path` + `update.source≠none` 거절, 업데이트 사용인데 `health.url` 없음 거절, `backup.paths` 의 금지 위치·서로 포함 거절, `cmd:` 아닌 hook 거절, `${env.X}` 치환
   - 앱 범위 토큰: 자기 `/update` 만 통과, 다른 앱 경로·수명주기 조작은 403, `allow-apply=false` 면 적용 403, 앱이 요청한 적용이 202 뒤 그 앱을 멈추고 교체
 - **직접 구현 부품**: JSON 파서(정상·깨진 입력 표, 깊이·크기 상한), cron 식(경계 시각 표) — 라이브러리 대신 직접 만든 만큼 표 기반 테스트를 두껍게 둔다.
 - 소스 테스트: github 는 로컬 HTTP 서버로 API·다운로드를 흉내 낸다. folder 는 임시 폴더.
@@ -731,10 +873,10 @@ RAG-Agent 런처의 방식을 이어 간다.
 | 출처 (RAG-Agent) | 가져오는 것 |
 |---|---|
 | `launcher/Layout.java` | `versions/` + `current.txt` 배치, 버전 문자열 검증, 원자적 포인터 교체, 멱등 설치, 정리 |
-| `launcher/Launcher.java` | trial → 확정/롤백 절차, "이미 적용됨" 판정, 크래시 창 계산, 트리 강제 종료 순서, 잠금 파일, DB 복원(→ `builtin:restore-sqlite`) |
+| `launcher/Launcher.java` | trial → 확정/롤백 절차, "이미 적용됨" 판정, 크래시 창 계산, 트리 강제 종료 순서, 잠금 파일, DB 복원 시 `-wal`/`-shm` 처리(→ §7.5 데이터 복원) |
 | `launcher/Jars.java` | SHA-256, jar 안 `build.version` 읽기 |
 | `launcher/Props.java` | 이스케이프 없는 줄 단위 properties, 원자적 이동 |
 | `service/UpdateCheckService.java` · `AppVersion.java` | GitHub 릴리즈 조회·첨부 파일 고르기·주소 제한·본문 상한, 버전 비교 규칙 |
 | `test/.../launcher/StubApp`, `StubJars`, `LauncherScenariosTest` | 가짜 앱과 시나리오 테스트 틀 |
 
-가져오지 않는 것: 종료 코드 42 약속, `pending.properties` 를 앱이 쓰는 방식, `Min-Launcher-Protocol`, `LauncherWatchdog`, `RAG_*` 환경변수.
+가져오지 않는 것: 종료 코드 42 약속, `pending.properties` 를 앱이 쓰는 방식, 앱이 업데이트 전에 DB 를 백업하는 방식, `Min-Launcher-Protocol`, `LauncherWatchdog`, `RAG_*` 환경변수.
