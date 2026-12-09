@@ -16,6 +16,11 @@
 | 런처 → 앱 | 정상 종료 | 선택. 특히 Windows에서 권장 |
 | 앱 서버 → 런처 | 자기 앱의 업데이트 조회·확인·적용·취소 | 선택. 앱의 업데이트 화면에 사용 |
 
+Java 앱은 이 문서의 계약을 직접 구현하는 대신 연동 라이브러리를 쓸 수 있다 — JDK 전용 `app-launcher-client`와
+Spring Boot용 `app-launcher-spring-boot-starter`([설계 문서](DESIGN.md) §9.5). 스타터는 정지 확인·종료 엔드포인트
+(`/internal/launcher/stop-check`, `/internal/launcher/shutdown`)와 보호 규칙, 앱용 API 클라이언트를 제공하고 앱은 "지금 바쁜가"만
+`StopGuard`로 알려 준다. 다른 언어·프레임워크의 앱은 아래 계약을 직접 구현한다.
+
 앱이 구현하는 세 URL의 경로는 정해져 있지 않다. 운영자가 앱별 설정의 `health.url`,
 `stop-check.url`, `shutdown.url`에 실제 주소를 적는다. 앱은 런처 없이도 실행할 수 있어야 한다.
 
@@ -283,14 +288,14 @@ backup.paths=data
 ## 현재 구현과의 차이
 
 이 절은 저장소의 현재 작업 트리를 기준으로 한 관찰이며 배포된 런처의 동작 보증이 아니다.
-특히 설계 문서 서두에 적힌 업데이트 절차 개정은 아직 진행 중이므로 사용하는 빌드에서 검증한다.
+업데이트 절차 개정(정지 확인 · `backup.paths` 데이터 백업 · `cmd:` hook)은 현재 작업 트리에 구현되어 있다. 개정 전에 배포한
+런처는 앱의 `http:` 백업 hook과 `builtin:restore-sqlite`를 쓸 수 있으므로, 배포된 런처 버전에서 확인한다.
 
 | 항목 | 목표 설계 | 현재 작업 트리 |
 |---|---|---|
 | health 인증 | 모든 요청에 앱 토큰 헤더를 붙이며 health 인증은 선택 | health 요청에는 `X-Launcher-Token`을 보내지 않음 |
 | 종료 응답 | 응답 코드와 관계없이 프로세스 종료를 기다림 | 2xx만 정상 종료 요청으로 인정. 그 외 응답·요청 실패 시 프로세스 종료를 시도 |
 | 종료 HTTP 요청 제한 | 공통 요청 제한에 `health.timeout` 명시 | 종료 요청 자체는 5초. 프로세스 종료 대기는 별도의 `shutdown.timeout` |
-| 백업·hook | 런처가 `backup.paths`를 백업하고 hook은 `cmd:`만 사용 | 설계 개정 전 배포본은 앱의 `http:` 백업 hook과 `builtin:restore-sqlite`를 사용할 수 있음 |
 
 따라서 앱은 health에 토큰을 필수로 요구하지 말고, 종료 API는 인증 후 빠르게 `202`를 반환하는
 방식으로 구현한다. 실제 배포본의 업데이트·정지 확인 지원 여부는 해당 버전에서 확인한다.

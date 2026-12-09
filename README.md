@@ -9,10 +9,42 @@
 
 ## 빌드
 
+Maven 다중 모듈이다 — 런처 본체(`launcher`)와 앱에 넣는 연동 라이브러리 둘(`client` · `spring-boot-starter`, [DESIGN §9.5](docs/DESIGN.md)).
+
 ```
-./mvnw package          # target/app-launcher-<버전>.jar, 테스트 포함(시나리오 20개 약 45초)
+./mvnw package          # 세 모듈 모두, 테스트 포함(런처 시나리오 약 1분)
 ./mvnw package -DskipTests
+./mvnw install -DskipTests   # 라이브러리를 로컬 Maven 저장소(~/.m2)에 넣는다 — 앱이 의존성으로 쓰려면
 ```
+
+| 산출물 | 무엇 |
+|---|---|
+| `launcher/target/app-launcher-<버전>.jar` | 런처 — 실행 jar |
+| `client/target/app-launcher-client-<버전>.jar` | 앱용 라이브러리(JDK 만): 런처 앱용 API 클라이언트, 런처 요청 확인, 정지 확인 |
+| `spring-boot-starter/target/app-launcher-spring-boot-starter-<버전>.jar` | Spring Boot 앱용 자동 설정: 정지 확인·정상 종료 엔드포인트와 보안 체인 |
+
+## 앱에서 쓰기 (Spring Boot)
+
+```xml
+<dependency>
+    <groupId>com.applauncher</groupId>
+    <artifactId>app-launcher-spring-boot-starter</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+</dependency>
+```
+
+```java
+@Component
+class IndexingStopGuard implements StopGuard {          // 끊으면 안 되는 작업마다 하나
+    public Optional<String> busyReason() {
+        return indexing.running() ? Optional.of("문서 인덱싱 중") : Optional.empty();
+    }
+}
+```
+
+그러면 `GET /internal/launcher/stop-check` · `POST /internal/launcher/shutdown` 이 생기고(루프백 + 앱 토큰만), `LauncherClient` 빈으로
+업데이트 상태 조회·확인·적용·취소를 부를 수 있다. 앱 설정에 `stop-check.url` · `shutdown.url` 을 그 주소로 적는다. 설정과 규칙은
+[DESIGN §9.5](docs/DESIGN.md), 라이브러리 없이 직접 구현할 때의 계약은 [TARGET-APP-API.md](docs/TARGET-APP-API.md).
 
 ## 배치
 

@@ -3,7 +3,7 @@
 > 상태: 초안 (2026-12-09) · 대상 앱: RAG-Agent, md2docu, 이후 추가될 Java 앱
 > 이 문서는 **무엇을 왜 그렇게 하는가**를 적는다. 구현이 이 문서와 달라지면 해당 절에 「구현:」 표시를 남긴다.
 >
-> **개정 (2026-12-09)**: 업데이트 절차를 다시 정의했다 — 데이터 백업·복원을 런처가 한다(`backup.paths`), 정지 전에 앱에 묻는다(`stop-check`), hook 은 `cmd:` 만 남긴다(§7, §8). **구현은 아직 이전 설계**(앱이 `pre-update` http hook 으로 백업 → `builtin:restore-sqlite`)다 — 구현을 바꾸면 이 줄을 지운다.
+> **개정 (2026-12-09)**: 업데이트 절차를 다시 정의했다 — 데이터 백업·복원을 런처가 한다(`backup.paths`), 정지 전에 앱에 묻는다(`stop-check`), hook 은 `cmd:` 만 남긴다(§7, §8). 앱 쪽 연동은 이 저장소의 라이브러리로 제공한다(§9.5).
 
 ---
 
@@ -71,6 +71,16 @@
 
 ### 2.1 모듈
 
+저장소는 Maven 다중 모듈이다.
+
+| Maven 모듈 (artifactId) | 무엇 | 의존성 |
+|---|---|---|
+| `launcher` (`app-launcher`) | 런처 서비스 본체 — 실행 jar | 없음 (JDK) |
+| `client` (`app-launcher-client`) | 앱이 넣는 연동 라이브러리 — 런처 앱용 API 클라이언트, 정지 확인·종료 요청의 확인 규칙 (§9.5) | 없음 (JDK) |
+| `spring-boot-starter` (`app-launcher-spring-boot-starter`) | Spring Boot 앱용 자동 설정 — 엔드포인트·보안 체인·빈 등록 (§9.5) | `app-launcher-client` + Spring Boot (provided) |
+
+아래는 `launcher` 모듈 안의 패키지다.
+
 | 모듈 | 책임 |
 |---|---|
 | `config` | `launcher.properties`, `apps/*.properties` 읽기·검증. 잘못된 앱 설정은 그 앱만 등록하지 않고 사유를 남긴다(다른 앱은 뜬다) |
@@ -112,7 +122,7 @@
 | 로그 회전 | 직접 구현 (날짜별 파일 + 보존 일수) | 단순하다 |
 | (2단계) 웹 관리 화면 | 미정 — 정적 HTML + API 호출로 라이브러리 없이 가능한지 먼저 본다 | |
 
-현재 라이브러리는 **0개**다.
+런처(`launcher` 모듈)의 라이브러리는 **0개**다. 앱에 넣는 `client` 도 JDK 만 쓴다(앱의 의존성 충돌을 만들지 않게). Spring 은 `spring-boot-starter` 모듈에서 앱이 이미 가진 것을 `provided` 로 쓴다.
 
 ---
 
@@ -481,14 +491,15 @@ check ─► (새 버전 있음) ─► AVAILABLE ──apply(수동/자동)─�
 
 ### 7.4 데이터 백업
 
-**대상** — 앱 설정의 `backup.paths`(쉼표 구분). 폴더 또는 파일, `home` 기준 상대 경로 또는 절대 경로.
+**대상** — 앱 설정의 `backup.paths`. **쉼표(`,`)로 구분해 여러 경로**를 적는다. 각 경로는 폴더 또는 파일, `home` 기준 상대 경로 또는 절대 경로.
 
 ```properties
-backup.paths=data/memory.db,data/converted     # 비면(기본) 데이터 백업 없음
+backup.paths=data/memory.db, data/converted, D:/shared/rag-index     # 비면(기본) 데이터 백업 없음
 backup.keep=3                                  # 남길 백업 수 (성공한 업데이트 기준)
 backup.dir=                                    # 비면 {home}/.launcher/backups
 ```
 
+- 쓰는 법: 항목마다 앞뒤 공백은 지운다. 빈 항목(`a,,b`, 끝의 `,`)은 무시한다. 같은 경로가 두 번 나오면 한 번으로 친다. 경로 안에 쉼표를 쓸 수 없다(쉼표가 든 폴더는 그 부모를 적는다). `${home}`·`${id}`·`${env.<키>}` 치환은 항목마다 적용된다.
 - `backup.paths` 가 없으면 backup·restore 단계를 건너뛴다. 결과에 `backup=none` 이 남는다.
 - 설정 검증(§4.3): `versions/`, `.launcher/`, `logs/` 와 그 안쪽, `backup.dir` 과 겹치는 경로, 서로 포함하는 두 경로는 거절한다(`CONFIG_ERROR`).
 - 앱의 데이터 위치와 `backup.paths` 가 어긋나지 않게, 데이터 위치를 앱에 넘기는 값도 런처 설정에 두고 같은 값을 쓴다 — `env.DATA_DIR=${home}/data`, `backup.paths=${env.DATA_DIR}/memory.db` (§4.3 치환). 앱의 `.env` 에 같은 키가 있어도 `env.*` 가 이긴다(§5.2).
@@ -500,7 +511,7 @@ backup.dir=                                    # 비면 {home}/.launcher/backups
 4. `manifest.properties` 에 경로마다 원래 위치·종류(dir/file/absent)·파일 수·바이트 수를 쓴다.
 5. 다 되면 `.part` 를 떼는 이름 변경으로 확정하고 job 에 `backup=<폴더>` 를 기록한다. 이름이 확정된 백업만 복원에 쓴다.
 
-**보존** — 성공한 업데이트 뒤 최근 `backup.keep` 개만 남긴다. 롤백에 쓴 백업은 그 결과를 알아볼 수 있게 남겨 두고 개수에 넣는다. 거절된 업데이트의 부분 사본은 바로 지운다.
+**보존** — 성공한 업데이트 뒤 최근 `backup.keep` 개만 남긴다(만든 시각 순). 롤백에 쓴 백업은 그 결과를 알아볼 수 있게 남겨 두고 개수에 넣는다. 거절된 업데이트(설치 실패 등 포인터를 바꾸기 전의 실패)의 백업은 바로 지운다 — 데이터를 바꾸지 않았으니 쓸 일이 없다. 끝나지 않은 `.part` 는 다음 업데이트 때 지운다.
 
 **한계** — 백업은 롤백을 위한 것이지 정기 백업이 아니다. 앱 자체의 정기 백업(RAG-Agent 의 DB 백업 등)은 그대로 둔다. 백업하는 동안 앱이 멈춰 있으므로 다운타임이 데이터 크기만큼 늘어난다 — 큰 폴더(업로드 원본 등)는 넣을지 따져서 정한다.
 
@@ -517,7 +528,7 @@ trial 이 실패하면(시간 안에 200 이 없거나 그 사이 프로세스�
 4. (선택) `cmd:` rollback hook.
 5. 이전 버전을 시작하고 `startup-timeout` 안에 200 을 확인한다. 결과 `rolled-back`.
 
-- **데이터 복원이 실패하면 앱을 띄우지 않는다** — 반쯤 복원된 데이터나 새 버전이 바꾼 데이터(예: 앞으로만 가는 DB 마이그레이션)로 이전 버전을 띄우면 더 망가질 수 있다. 상태 `FAILED`(사유 `restore-failed`), 결과 `rolled-back` + `restore=failed`, 백업과 `rejected/` 를 그대로 남긴다. 사람이 고친 뒤 `start` 한다.
+- **데이터 복원이 실패하면 앱을 띄우지 않는다** — 반쯤 복원된 데이터나 새 버전이 바꾼 데이터(예: 앞으로만 가는 DB 마이그레이션)로 이전 버전을 띄우면 더 망가질 수 있다. 포인터는 이전 버전으로 되돌려 두고(사람이 데이터를 고친 뒤 `start` 하면 검증된 버전이 뜨게), 상태 `FAILED`(사유 `restore-failed`), 결과 `rolled-back` + `restore=failed`, 백업과 `rejected/` 를 그대로 남긴다.
 - 이전 버전이 없으면(첫 설치) 되돌릴 수 없으므로 `FAILED`(사유 `no-previous-version`).
 - 이전 버전도 시간 안에 정상이 되지 않으면 일반 크래시 규칙(§5.1)으로 넘어간다 — 다시 롤백하지 않는다.
 
@@ -620,7 +631,7 @@ Hook 은 업데이트 절차에 **앱별 추가 작업**을 끼우는 선택 기
 
 ### 8.1 형식과 시점
 
-형식은 `cmd:<명령>` 하나다. 작업 폴더는 `home`, 셸을 거치지 않는다(공백으로 나눈 인자, 따옴표로 묶을 수 있다). 스크립트가 필요하면 `cmd:scripts/x.cmd`·`cmd:sh scripts/x.sh` 처럼 적는다.
+형식은 `cmd:<명령>` 하나다. 작업 폴더는 `home`, 셸로 실행한다(Windows `cmd.exe /c`, 그 밖 `/bin/sh -c`) — 리다이렉트·`&&` 를 쓸 수 있다. 값 안의 `${version}`·`${from-version}`·`${id}`·`${home}` 은 실행 때 채운다.
 
 | hook | 언제 | 앱 | 실패하면 |
 |---|---|---|---|
@@ -632,7 +643,7 @@ Hook 은 업데이트 절차에 **앱별 추가 작업**을 끼우는 선택 기
 
 ### 8.2 입력과 판정
 
-- 입력(환경변수): `LAUNCHER_APP_ID`, `LAUNCHER_HOOK`(이름), `LAUNCHER_FROM_VERSION`, `LAUNCHER_TO_VERSION`, `LAUNCHER_BACKUP_DIR`(이번 업데이트의 백업 폴더, 없으면 빈 값). 앱의 `env.*` 는 넘기지 않는다(hook 은 앱이 아니다).
+- 입력(환경변수): 앱과 같은 환경(`env-file` → `env.*`) 위에 `LAUNCHER_APP_ID`, `LAUNCHER_HOOK`(이름), `LAUNCHER_FROM_VERSION`, `LAUNCHER_TO_VERSION`, `LAUNCHER_BACKUP_DIR`(이번 업데이트의 백업 폴더, 없으면 빈 값). 앱의 데이터 위치(`DATA_DIR` 등)를 hook 이 그대로 쓸 수 있게 앱 환경을 넘긴다.
 - 성공 판정: 종료 코드 0. `hook.timeout`(기본 120초)을 넘기면 프로세스 트리를 강제 종료하고 실패.
 - 출력은 런처 로그에 남기기만 한다(앞뒤 각 2,000자). 다음 단계로 값을 넘기는 약속은 없다.
 
@@ -744,6 +755,46 @@ java -jar app-launcher.jar --version
 
 ---
 
+### 9.5 앱 연동 라이브러리 (`app-launcher-client` · 스타터)
+
+**왜**: §7.6 의 엔드포인트(정지 확인·정상 종료)와 그 보호 규칙(루프백만, 프록시 거절, 토큰 상수 시간 비교, 토큰이 없으면 404), §9.3 앱용 API 클라이언트(루프백 확인·짧은 타임아웃·캐시·사유 읽기)는 **앱마다 똑같다**. 앱마다 직접 구현하면 보안 규칙이 앱마다 갈라지고, 약속을 바꿀 때 모든 앱을 따로 고쳐야 한다. 그래서 이 저장소에서 jar 로 만들어 앱이 의존성으로 넣는다. 앱마다 다른 것은 **"지금 바쁜가" 판정**과 **화면의 업데이트 카드**뿐이다.
+
+라이브러리는 선택이다 — 런처 쪽 약속은 여전히 §7.6 의 HTTP URL 세 개라서, 라이브러리를 안 쓰는 앱(다른 언어, 다른 프레임워크)도 같은 계약을 직접 구현하면 된다(`docs/TARGET-APP-API.md`).
+
+**`app-launcher-client`** (JDK 만, Java 17 — Spring Boot 3 앱도 쓸 수 있게)
+
+| 클래스 | 역할 |
+|---|---|
+| `LauncherSettings` | 런처가 넘긴 환경변수(`LAUNCHER_API_URL`·`LAUNCHER_APP_TOKEN`·`LAUNCHER_APP_ID`·`LAUNCHER_APP_VERSION`)와 앱 설정 값을 합친다. 설정 값이 비면 환경변수 |
+| `LauncherClient` | §9.3 앱용 API — `status()`(30초 캐시) · `refresh()` · `check()` · `apply(version)` · `cancel()`. 주소는 **루프백만**(IP 리터럴·`localhost`, 이름을 풀지 않는다 — 아니면 `CONFIG_ERROR` 로 아무 요청도 하지 않는다), 연결·읽기 3초(확인은 런처가 결과를 저장할 때까지 35초). 상태는 `Mode` 다섯(`OFF`·`UNMANAGED`·`CONFIG_ERROR`·`UNREACHABLE`·`OK`). 런처의 거절은 상태 코드와 런처가 준 `message` 를 담은 `LauncherException` |
+| `LauncherRequestGuard` | 런처가 보낸 요청인가 — 원격 주소가 루프백, `X-Forwarded-For` 없음, `X-Launcher-Token` 상수 시간 비교. 결과는 `ALLOW` / `NOT_FOUND`(앱 토큰이 없다 — 런처로 실행되지 않음) / `FORBIDDEN` |
+| `StopGuard` | 앱이 구현하는 한 가지 — "지금 멈추면 안 되면 사유, 괜찮으면 빈 값". 여러 개를 둘 수 있다 |
+| `StopCheck` | `StopGuard` 들을 물어 `{"ready":…,"reason":…}` 를 만든다. 첫 "바쁨" 의 사유를 쓴다. guard 가 예외를 던지면 **바쁨**으로 본다(판정할 수 없으면 멈추지 않는다, §7.3) |
+
+**`app-launcher-spring-boot-starter`** (Spring Boot 3·4, Spring MVC)
+
+- 자동 설정이 등록하는 것:
+  - `LauncherClient` 빈 (`@ConditionalOnMissingBean`)
+  - `GET {base-path}/stop-check` · `POST {base-path}/shutdown` (기본 `base-path=/internal/launcher`). 보호는 `LauncherRequestGuard`. 정지 확인은 앱의 모든 `StopGuard` 빈을 묻는다. 종료는 202 를 먼저 돌려주고 잠시 뒤 `SpringApplication.exit` → `System.exit`.
+  - Spring Security 가 있으면 그 경로 전용 `SecurityFilterChain`(CSRF·세션 없음, 확인은 위 보호가 한다). 앱의 체인보다 먼저 잡도록 순서가 높다(`app-launcher.security-order`, 기본 `Ordered.HIGHEST_PRECEDENCE + 100`). 앱이 같은 이름의 빈을 만들면 물러난다.
+  - 이벤트 `LauncherShutdownRequestedEvent`(종료 요청을 받았다) — 앱이 감사 기록 등에 쓴다.
+- 설정 (`app-launcher.*`):
+
+  ```properties
+  app-launcher.enabled=true               # false 면 아무것도 등록하지 않는다
+  app-launcher.url=                       # 비면 LAUNCHER_API_URL
+  app-launcher.token=                     # 비면 LAUNCHER_APP_TOKEN
+  app-launcher.app-id=                    # 비면 LAUNCHER_APP_ID, 그것도 없으면 spring.application.name
+  app-launcher.base-path=/internal/launcher
+  app-launcher.endpoints-enabled=true     # 엔드포인트·보안 체인만 끈다(클라이언트는 남는다)
+  ```
+- 앱이 할 일: 의존성 추가 · `StopGuard` 빈(바쁜 작업마다) · (선택) 업데이트 카드 — `LauncherClient` 를 주입받아 관리자 전용 엔드포인트에서 부른다. 앱 전용 필터(예: 모든 URL 에 걸린 자동 로그인 필터)가 `{base-path}/**` 를 막으면 앱이 그 필터에서 그 경로를 빼야 한다 — 스타터는 앱의 필터를 알 수 없다.
+- 하지 않는 것: 화면(카드)·관리자 권한 판정 — 앱마다 화면 기술과 권한 모델이 다르다.
+
+**배포**: 두 jar 는 이 저장소의 릴리즈에 올리고, 앱은 그 jar 를 받아 쓴다. 지금은 Maven 저장소에 올리지 않으므로 개발 PC 에서는 `./mvnw install` 로 로컬 저장소(`~/.m2`)에 넣어 앱이 `0.1.0-SNAPSHOT` 같은 버전으로 참조한다. 앱의 정식 빌드가 다른 PC·폐쇄망에서 돌게 되면 그때 GitHub Packages 나 사내 저장소를 정한다(§12).
+
+**호환**: 런처와 라이브러리의 약속은 §7.6·§9.3 의 HTTP 계약이다. 라이브러리 버전과 런처 버전은 따로 올라가도 되도록 계약은 **필드 추가만** 한다(모르는 필드는 양쪽 모두 무시한다).
+
 ## 10. 기존 앱의 전환
 
 ### 10.1 RAG-Agent
@@ -753,19 +804,19 @@ java -jar app-launcher.jar --version
 | `launcher/*` (런처 jar, `classifier=launcher`) | 삭제. 로직은 app-launcher 로 이동 (`Layout`, 체크섬, trial/롤백, 데이터 복원) |
 | `UpdateApplyService` (받기·검증·백업·pending·종료 코드 42) | 삭제. 받기·검증·업데이트 전 데이터 백업은 런처(`backup.paths`) |
 | `UpdateCheckService` / `AppVersion` (GitHub 직접 조회) | 삭제. 조회·검증 규칙은 런처의 github 소스로 이동 |
-| `/admin` 「새 버전」 카드 · 관리 메뉴 `NEW` 배지 · `UpdateController` | 유지하되 **데이터 출처를 런처 앱용 API(§9.3)로** 바꾼다. 새 `LauncherClient`(앱 서버 → `GET /apps/rag-agent/update`, `POST …/check`, `POST …/apply`) |
-| `app.update.*` 설정 (`enabled`, `cron`, `repo`, `api-base`) | `app.launcher.*` 로 대체: `enabled`, `url`(기본 `LAUNCHER_API_URL`), `token`(기본 `LAUNCHER_APP_TOKEN`), `app-id`(기본 `LAUNCHER_APP_ID`). `/settings` 보안·운영 카드에 조회 전용으로 보인다(토큰은 마스킹) |
+| `/admin` 「새 버전」 카드 · 관리 메뉴 `NEW` 배지 · `UpdateController` | 유지하되 **데이터 출처를 런처 앱용 API(§9.3)로** 바꾼다 — 스타터의 `LauncherClient`(§9.5) |
+| `app.update.*` 설정 (`enabled`, `cron`, `repo`, `api-base`) | 스타터의 `app-launcher.*`(§9.5)로 대체. `/settings` 운영 카드에 조회 전용으로 보인다(토큰은 마스킹) |
 | `LauncherWatchdog` | 삭제 (§5.4 원칙과 반대) |
 | `Min-Launcher-Protocol`, `RAG_SUPERVISED`, `RAG_LAUNCHER_*` | 삭제. 약속이 HTTP 엔드포인트로 바뀐다 |
 | `/api/v1/health` | 그대로 liveness 로 쓴다 |
-| 신규 | `GET /internal/stop-check` (§7.6 — 인덱싱·임베딩 재생성 중이면 `ready:false` + 사유), `POST /internal/shutdown` (정상 종료) — 둘 다 루프백 + 토큰으로 보호. 앱은 업데이트를 위해 백업하지 않는다 |
+| 신규 | `app-launcher-spring-boot-starter` 의존성 — `GET /internal/launcher/stop-check`, `POST /internal/launcher/shutdown`(§7.6, §9.5). 앱이 구현하는 것은 `StopGuard` 둘(문서 인덱싱 · 임베딩 재생성)과 종료 감사 기록뿐이다. 앱은 업데이트를 위해 백업하지 않는다 |
 
 - 배치(`versions/`, `current.txt`)가 같아서 기존 설치본은 앱 설정 파일만 만들면 등록된다. `jar.name=rag-agent-{version}.jar`.
 - 앱 설정 예:
   ```properties
   env.DATA_DIR=${home}/data
-  stop-check.url=http://127.0.0.1:8080/internal/stop-check
-  shutdown.url=http://127.0.0.1:8080/internal/shutdown
+  stop-check.url=http://127.0.0.1:8080/internal/launcher/stop-check
+  shutdown.url=http://127.0.0.1:8080/internal/launcher/shutdown
   backup.paths=${env.DATA_DIR}/memory.db,${env.DATA_DIR}/converted
   ```
   `memory.db` 하나에 대화·설정·문서 레지스트리·키워드 색인·(sqlite-vec 이면) 벡터가 다 있다. `converted/`(변환 MD)는 재인덱싱이 읽는 원본이라 DB 와 같은 시점으로 되돌려야 한다. 업로드 원본(`docs/`)·이미지는 크고 업데이트가 바꾸지 않으므로 넣지 않는다. Chroma 백엔드의 벡터는 런처 밖(Chroma 서버)이라 대상이 아니다.
@@ -774,6 +825,8 @@ java -jar app-launcher.jar --version
 - 런처 없이 실행하면(`LAUNCHER_API_URL` 없음) 카드는 "런처로 실행되지 않음"을 보이고 바깥으로 요청하지 않는다 — 폐쇄망 전제와 같은 동작.
 
 ### 10.1.1 앱 쪽 구현 규칙 (RAG-Agent, md2docu 공통)
+
+아래 규칙 중 앞의 둘은 `app-launcher-client`(§9.5)가 지킨다 — 라이브러리를 쓰는 앱은 화면과 권한만 맞추면 된다.
 
 - 런처 호출은 **앱 서버에서만** 한다. 앱 토큰을 템플릿·JS·로그에 내보내지 않는다.
 - 런처가 응답하지 않으면 카드에 "런처에 연결할 수 없음"을 보이고 앱 동작에는 영향을 주지 않는다(타임아웃 짧게, 3초).
@@ -786,7 +839,8 @@ java -jar app-launcher.jar --version
 - 정상 종료 엔드포인트(선택, Windows 운영이면 권장).
 - 릴리즈에 jar + `.sha256` 을 올리는 스크립트 (RAG-Agent `release.sh` 의 해당 부분을 참고).
 - DB 가 없으므로 `backup.paths` 는 비워 둔다(롤백은 jar 만). 긴 변환 작업이 있으면 `stop-check.url` 을 구현한다.
-- (선택) 설정 화면에 업데이트 카드: §10.1.1 규칙대로 런처 앱용 API 를 부른다.
+- Spring Boot 앱이면 `app-launcher-spring-boot-starter` 를 넣는다(§9.5) — 정지 확인·정상 종료가 따라온다.
+- (선택) 설정 화면에 업데이트 카드: §10.1.1 규칙대로 런처 앱용 API 를 부른다(스타터의 `LauncherClient`).
 
 ### 10.3 새 앱을 등록하는 최소 조건
 
@@ -819,7 +873,7 @@ java -jar app-launcher.jar --version
 
 결정이 필요한 것들. 결정하면 해당 절을 고치고 여기서 지운다.
 
-현재 남은 미결 사항은 없다.
+- **연동 라이브러리의 배포 저장소** (§9.5): 지금은 개발 PC 의 `./mvnw install` 로만 쓴다. 앱을 다른 PC·폐쇄망에서 빌드하게 되면 GitHub Packages(받을 때도 토큰 필요) · 사내 저장소 · 앱 저장소에 jar 동봉 중에서 정한다.
 
 참고 (우선순위 낮음): Windows 서비스 래퍼(WinSW 등)가 자식 프로세스를 Job Object 로 묶어 함께 죽이는지 — 문제가 되면 그때 확인한다.
 
@@ -838,6 +892,7 @@ java -jar app-launcher.jar --version
 | 데이터 백업의 주체 | 런처. 백업할 폴더/파일을 앱 설정 `backup.paths` 에 적고, 없으면 데이터 백업은 없다. 앱이 정지한 뒤 복사한다 | §7.1, §7.4 |
 | 앱의 백업 엔드포인트(`pre-update` http hook) | 없앤다. `http:`·`builtin:` hook 도 없애고 `cmd:` 만 남긴다 | §8 |
 | 정지 전 확인 | `stop-check.url` 을 10초마다 묻는다. 기본 한도 30분(`0` = 무제한), 넘기면 아무것도 바꾸지 않고 거절. 대기 중 취소 가능, 관리자만 `force` | §7.3 |
+| 앱 쪽 연동 | 앱마다 직접 구현하지 않고 이 저장소의 jar(`app-launcher-client` JDK 전용 + `app-launcher-spring-boot-starter`)를 넣는다. 런처 쪽 약속은 HTTP 계약 그대로라 라이브러리는 선택이다 | §2.1, §9.5 |
 
 ---
 
