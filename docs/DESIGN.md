@@ -216,7 +216,7 @@ update.github.repo=skax-sh-min/RAG-Agent
 update.github.asset=rag-agent-{version}.jar   # 체크섬은 같은 이름 + .sha256
 update.github.token-env=             # 선택. 비공개 저장소면 토큰을 담은 환경변수 이름
 update.folder.path=                  # source=folder 일 때: jar + .sha256 을 넣는 폴더
-update.check=cron:0 0 9 * * *        # cron:<식> | interval:<기간> | manual
+update.check=cron:0 9 * * *          # cron:<식> | interval:<기간> | manual
 update.apply=manual                  # manual | auto
 update.keep-versions=3
 update.verify.build-info=true        # jar 안 build-info.properties 의 build.version = 릴리즈 버전
@@ -325,6 +325,8 @@ health.url=http://127.0.0.1:28091/health          # 없으면 health.ready-delay
 3. 남아 있으면 **자손부터** `destroyForcibly()`, 그다음 본 프로세스. (RAG-Agent 런처의 `stopChild` 와 같은 순서 — 래퍼 뒤에 남은 자식이 포트·파일을 쥐지 않게)
 4. Windows 에서 `shutdown.url` 이 없으면 런처 로그에 한 번 경고한다("정상 종료 수단 없음 — 강제 종료됨").
 
+> 구현: 종료 요청에는 `X-Launcher-Token: <앱 토큰>` 헤더가 붙는다 — 앱은 이 값이 `LAUNCHER_APP_TOKEN` 과 같을 때만 종료하면 된다(아무나 앱을 끄지 못하게). 경고는 "한 번"이 아니라 그런 종료마다 남는다.
+
 런처 서비스가 멈출 때(OS 서비스 중지)는 기본적으로 **앱을 멈추지 않는다**(§5.4). 앱까지 멈추려면 `launcher ctl stop --all` 을 먼저 하거나 `launcher.properties` 의 `on-shutdown=stop-apps` (기본 `leave-running`).
 
 ### 5.4 런처가 재시작될 때 — 다시 붙기 (adopt)
@@ -336,6 +338,8 @@ health.url=http://127.0.0.1:28091/health          # 없으면 health.ready-delay
 - 붙은 프로세스는 자식이 아니라서 **종료 코드를 알 수 없다.** `ProcessHandle.onExit()` 로 종료만 감지하고, 중지 요청이 없었으면 크래시로 센다.
 - 이 방식이 가능하려면 앱 출력이 런처와 파이프로 연결돼 있으면 안 된다. 파이프였다면 런처가 죽는 순간 앱이 쓰기에서 막히거나 함께 죽는다 → §5.2 의 파일 리다이렉트가 전제다.
 - 기존 RAG-Agent 의 `LauncherWatchdog`(런처가 사라지면 앱이 스스로 종료)는 이 원칙과 반대라 **새 런처에서는 쓰지 않는다**(§10).
+
+> 구현: 붙은 프로세스의 종료는 `onExit()` 대신 감독 루프의 주기(`tick`)마다 `isAlive()` 로 본다(자식과 같은 경로). 상태 파일에는 `desired=stopped|running` 도 남긴다 — 사용자가 멈춘 앱은 런처가 재시작돼도 `start.on-launcher-start` 와 무관하게 멈춘 채로 둔다(그렇지 않으면 OS 재부팅이 일부러 끈 앱을 되살린다).
 
 ### 5.5 잠금
 
@@ -510,6 +514,8 @@ pre-update.dbBackup=C:/apps/rag-agent/data/db-backups/pre-update-0.5.7.db
 - 성공 판정: `http:` 는 2xx, `cmd:` 는 종료 코드 0. `hook.timeout` 을 넘기면 실패.
 - 실패의 의미: `pre-update` 실패 → 업데이트 중단 / `post-update` 실패 → 경고만 / `rollback` 실패 → 직전 버전은 그래도 띄우고 결과에 `rollbackHook=failed` 를 남긴다.
 
+> 구현: `http:` hook 에도 `X-Launcher-Token: <앱 토큰>` 헤더가 붙는다(앱이 준비 엔드포인트를 런처 호출로만 열 수 있게). 결과 파일의 키는 `hook.<이름>=ok|failed` 이고 hook 출력은 `hook.<이름>.<key>` 다(예: `hook.rollback.restored=true`).
+
 ### 8.3 내장 hook
 
 - `builtin:restore-sqlite db=<파일> backup=<파일>` — RAG-Agent 런처의 `restoreDatabase` 를 옮긴 것. `-wal`/`-shm` 을 먼저 지우고(남으면 SQLite 가 새 버전의 WAL 을 복원본 위에 재생한다) 백업을 복사한다. `backup` 이 비었거나 파일이 없으면 아무것도 하지 않고 "복원 안 함"으로 기록한다.
@@ -535,6 +541,10 @@ pre-update.dbBackup=C:/apps/rag-agent/data/db-backups/pre-update-0.5.7.db
 | `POST /apps/{id}/update/apply?version=X` | 적용 (진행 중이면 409, 버전 불일치면 400) |
 | `GET /apps/{id}/logs?tail=200` | 최근 stdout 파일의 끝부분 |
 | `GET /launcher` | 런처 버전, 기동 시각, 설정 오류 목록 |
+| `GET /apps/{id}/update` | 업데이트 상태(§9.3 과 같은 본문) |
+| `POST /apps/{id}/rotate-app-token` | 앱 토큰 새로 만들기 |
+
+> 구현: 수명주기 조작·적용은 기다리지 않고 `202` 를 돌려준다(결과는 `GET /apps/{id}` 로 본다). 즉시 확인은 앱마다 10초에 한 번(`429`)이고 결과가 저장될 때까지(최대 30초) 기다렸다 돌려준다. 적용은 선행 앱이 모두 `RUNNING` 이어야 한다(`409 dependency-not-running`).
 
 ### 9.2 CLI
 
@@ -544,12 +554,14 @@ java -jar app-launcher.jar ctl status [id]
 java -jar app-launcher.jar ctl start|stop|restart <id> [--cascade]
 java -jar app-launcher.jar ctl start|stop --all
 java -jar app-launcher.jar ctl update check|apply <id> [--version X]
+java -jar app-launcher.jar ctl update status <id>
 java -jar app-launcher.jar ctl logs <id> [--tail N]
+java -jar app-launcher.jar ctl rotate-app-token <id>
 java -jar app-launcher.jar validate                   # 설정만 검사하고 끝냄
 java -jar app-launcher.jar --version
 ```
 
-`ctl` 은 같은 home 의 `launcher.properties`·`launcher.token` 을 읽어 API 를 부른다. Windows 용으로 이것을 감싸는 `launcher.cmd` 를 둔다(PowerShell 스크립트는 만들지 않는다).
+`ctl` 은 같은 home 의 `launcher.properties`·`launcher.token` 을 읽어 API 를 부른다. Windows 용으로 이것을 감싸는 `launcher.cmd` 를, Linux/macOS 용으로 `launcher.sh`(POSIX sh) 를 둔다(PowerShell 스크립트는 만들지 않는다).
 
 ### 9.3 앱용 API — 앱 화면에서 업데이트 알림·적용
 
@@ -558,6 +570,8 @@ java -jar app-launcher.jar --version
 **인증 — 앱 범위 토큰**
 - 앱마다 별도 토큰을 만들어 `<앱 home>/.launcher/app.token` 에 둔다(첫 등록 때 생성, 런처가 재시작돼도 유지 — 다시 붙은 앱이 계속 쓸 수 있게).
 - 앱을 띄울 때 `LAUNCHER_API_URL`, `LAUNCHER_APP_TOKEN` 환경변수로 넘긴다(§5.2).
+
+> 구현: 토큰 교체(`rotate-app-token`)는 즉시 파일과 런처의 비교 값을 바꾼다. 실행 중인 앱은 옛 토큰을 쥐고 있으므로 **다음 기동까지 401** 이다 — 교체 뒤 앱을 재시작할 것. 앱에는 `LAUNCHER_APP_VERSION`(실행 중인 버전)도 넘어간다.
 - 이 토큰으로는 **자기 앱의 `/update` 경로만** 부를 수 있다. 다른 앱 경로나 수명주기 조작(start/stop)은 403. 관리자 토큰(`launcher.token`)과 섞이지 않는다.
 - 토큰을 바꾸려면 `launcher ctl rotate-app-token <id>` → 다음 앱 기동부터 새 값.
 
@@ -707,6 +721,8 @@ RAG-Agent 런처의 방식을 이어 간다.
 - **직접 구현 부품**: JSON 파서(정상·깨진 입력 표, 깊이·크기 상한), cron 식(경계 시각 표) — 라이브러리 대신 직접 만든 만큼 표 기반 테스트를 두껍게 둔다.
 - 소스 테스트: github 는 로컬 HTTP 서버로 API·다운로드를 흉내 낸다. folder 는 임시 폴더.
 - 시나리오 테스트는 느리므로 태그로 나눠 평소 빌드에서 빼고 릴리즈 빌드에서 돌린다(RAG-Agent 의 `long-running` 관례).
+
+> 구현: 지금 시나리오 20개가 약 45초라 평소 `mvnw test` 에 포함한다(태그 `scenario` — 빼려면 `-Dtest.excludedGroups=scenario`). 몇 분 단위로 늘면 그때 기본 제외로 바꾼다. 아직 없는 시나리오: 런처를 job 단계마다 실제로 죽이기(지금은 job 파일을 미리 써 두고 복구만 본다), 정상 종료 URL 무시 → 트리 강제 종료, 선행 앱 timeout, 두 앱 동시 업데이트.
 
 ---
 

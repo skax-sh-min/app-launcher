@@ -1,0 +1,20 @@
+@echo off
+rem app-launcher wrapper: launcher.cmd run ^| ctl status ^| validate ...
+rem Runs the newest app-launcher-*.jar next to this file, with this folder as --home unless one is given.
+setlocal
+set "HERE=%~dp0"
+set "JAR="
+for /f "delims=" %%f in ('dir /b /o:n "%HERE%app-launcher-*.jar" 2^>nul') do set "JAR=%HERE%%%f"
+if not defined JAR (
+  echo app-launcher-*.jar not found in %HERE%
+  exit /b 1
+)
+set "JAVA=java"
+if defined JAVA_HOME set "JAVA=%JAVA_HOME%\bin\java"
+echo %* | findstr /c:"--home" >nul
+if errorlevel 1 (
+  "%JAVA%" -jar "%JAR%" %* --home "%HERE:~0,-1%"
+) else (
+  "%JAVA%" -jar "%JAR%" %*
+)
+exit /b %ERRORLEVEL%

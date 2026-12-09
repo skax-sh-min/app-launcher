@@ -1,0 +1,398 @@
+package com.applauncher.supervisor;
+
+import com.applauncher.app.AppLayout;
+import com.applauncher.config.AppConfig;
+import com.applauncher.config.AppSet;
+import com.applauncher.config.LauncherSettings;
+import com.applauncher.update.Release;
+import com.applauncher.util.Log;
+import com.applauncher.util.Tokens;
+import com.applauncher.util.Version;
+import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * 등록된 앱 전체를 다룬다 — supervisor 들, 잠금, 앱 토큰, 그리고 앱 사이의 규칙(선후 관계, DESIGN §5.6). 관리 API 와 CLI 가 이 클래스를 통한다.
+ */
+public final class AppManager implements Peers {
+
+    static final Duration CHECK_GAP = Duration.ofSeconds(10);
+
+    private final LauncherSettings settings;
+    private final AppSet set;
+    private final Map<String, Supervisor> sups = new LinkedHashMap<>();
+    private final List<FileLock> locks = new ArrayList<>();
+    private final List<FileChannel> channels = new ArrayList<>();
+    private final Map<String, String> appTokens = new LinkedHashMap<>();
+    private volatile String apiUrl;
+
+    public AppManager(LauncherSettings settings, AppSet set) {
+        this.settings = settings;
+        this.set = set;
+    }
+
+    // ═════════════════════════ 기동 · 종료 ═════════════════════════
+
+    /** 앱마다 잠금을 잡고 토큰을 준비하고 supervisor 를 만든다. 잠금을 못 잡은 앱은 FAILED 로만 남는다. */
+    public void open() {
+        for (AppConfig cfg : set.apps().values()) {
+            AppLayout layout = new AppLayout(cfg);
+            String token = null;
+            String lockProblem = null;
+            try {
+                Files.createDirectories(layout.metaDir());
+                token = Tokens.readOrCreate(layout.appTokenFile());
+                FileChannel ch = FileChannel.open(layout.lockFile(), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+                FileLock lock;
+                try {
+                    lock = ch.tryLock();
+                } catch (OverlappingFileLockException e) {
+                    lock = null;
+                }
+                if (lock == null) {
+                    ch.close();
+                    lockProblem = "locked-by-other-launcher: another launcher manages " + cfg.home();
+                } else {
+                    channels.add(ch);
+                    locks.add(lock);
+                }
+            } catch (IOException e) {
+                lockProblem = "cannot prepare " + layout.metaDir() + ": " + e.getMessage();
+            }
+            Supervisor s = new Supervisor(cfg, this, settings.tick(), settings.timeZone(), token);
+            if (lockProblem != null) {
+                s.markLocked(lockProblem);
+                Log.error(cfg.id(), lockProblem);
+            }
+            if (token != null) appTokens.put(cfg.id(), token);
+            sups.put(cfg.id(), s);
+        }
+        set.errors().forEach((id, why) -> Log.error(id, "not registered — " + why));
+        set.warnings().forEach((id, ws) -> ws.forEach(w -> Log.warn(id, w)));
+    }
+
+    public void setApiUrl(String url) {
+        this.apiUrl = url;
+    }
+
+    /** 루프 시작(복구·다시 붙기 포함) 후, 설정대로 자동 시작한다. */
+    public void startAll(boolean onLauncherStart) {
+        sups.values().forEach(Supervisor::startLoop);
+        if (!onLauncherStart) return;
+        for (Supervisor s : sups.values()) {
+            AppConfig c = s.cfg;
+            if (c.enabled() && c.run().startOnLauncherStart() && !s.desiredStopped() && !s.locked() && s.state() == AppState.STOPPED) {
+                start(c.id());
+            }
+        }
+    }
+
+    /** 런처 종료 — {@code stopApps} 면 기대는 앱부터 역순으로 멈춘다. */
+    public void shutdown(boolean stopApps) {
+        if (stopApps) stopAllAndWait(Duration.ofMinutes(5));
+        List<Supervisor> reverse = new ArrayList<>(sups.values());
+        java.util.Collections.reverse(reverse);
+        for (Supervisor s : reverse) s.shutdown(stopApps, Duration.ofSeconds(60));   // 대기열에 남은 시작이 있었으면 여기서 멈춘다
+        for (FileLock l : locks) {
+            try {
+                l.release();
+            } catch (IOException ignored) {
+                // 프로세스가 끝나면 풀린다
+            }
+        }
+        for (FileChannel c : channels) {
+            try {
+                c.close();
+            } catch (IOException ignored) {
+                // 위와 같다
+            }
+        }
+    }
+
+    // ═════════════════════════ 수명주기 동작 ═════════════════════════
+
+    public OpResult start(String id) {
+        OpResult bad = check(id);
+        if (bad != null) return bad;
+        Supervisor s = sups.get(id);
+        if (!s.cfg.enabled()) return OpResult.error(409, "disabled", id + " is disabled (enabled=false)");
+        List<String> alsoStarted = new ArrayList<>();
+        for (String d : set.allDependencies(id)) {
+            Supervisor ds = sups.get(d);
+            if (ds.locked() || !ds.cfg.enabled()) continue;
+            AppState st = ds.state();
+            if (st == AppState.STOPPED || st == AppState.RESTARTING) {
+                ds.submit(ds::doStart);
+                alsoStarted.add(d);
+            }
+        }
+        s.submit(s::doStart);
+        return OpResult.accepted("starting " + id).with("alsoStarting", alsoStarted);
+    }
+
+    public OpResult stop(String id, boolean cascade) {
+        OpResult bad = check(id);
+        if (bad != null) return bad;
+        List<String> running = set.allDependents(id).stream().filter(d -> !sups.get(d).locked() && sups.get(d).state().active()).toList();
+        if (!running.isEmpty() && !cascade) {
+            return OpResult.error(409, "has-running-dependents", id + " is required by running apps " + running
+                    + " — stop them first or use cascade").with("dependents", running);
+        }
+        for (String d : running) {
+            if (sups.get(d).busy()) return OpResult.error(409, "busy", d + " is being updated");
+        }
+        List<String> order = new ArrayList<>(running);
+        java.util.Collections.reverse(order);                   // 기대는 앱부터
+        order.add(id);
+        Thread.ofVirtual().name("stop-" + id).start(() -> {
+            for (String a : order) awaitStop(a, "stopped by request");
+        });
+        return OpResult.accepted("stopping " + order).with("order", order);
+    }
+
+    public OpResult restart(String id) {
+        OpResult bad = check(id);
+        if (bad != null) return bad;
+        Supervisor s = sups.get(id);
+        s.submit(s::doRestart);
+        return OpResult.accepted("restarting " + id);
+    }
+
+    public OpResult startAllApps() {
+        List<String> started = new ArrayList<>();
+        for (Supervisor s : sups.values()) {
+            if (!s.locked() && s.cfg.enabled() && !s.busy()) {
+                s.submit(s::doStart);
+                started.add(s.cfg.id());
+            }
+        }
+        return OpResult.accepted("starting all").with("apps", started);
+    }
+
+    public OpResult stopAllApps() {
+        Thread.ofVirtual().name("stop-all").start(() -> stopAllAndWait(Duration.ofMinutes(5)));
+        return OpResult.accepted("stopping all (dependents first)");
+    }
+
+    /** 기대는 앱이 모두 멈춘 앱부터 물결처럼 멈춘다 — 같은 물결 안은 동시에. */
+    void stopAllAndWait(Duration limit) {
+        Instant deadline = Instant.now().plus(limit);
+        while (Instant.now().isBefore(deadline)) {
+            List<String> wave = new ArrayList<>();
+            for (Supervisor s : sups.values()) {
+                if (s.locked() || !(s.state().active() || s.hasProcess())) continue;
+                boolean dependentsDown = set.allDependents(s.cfg.id()).stream()
+                        .noneMatch(d -> !sups.get(d).locked() && (sups.get(d).state().active() || sups.get(d).hasProcess()));
+                if (dependentsDown) wave.add(s.cfg.id());
+            }
+            if (wave.isEmpty()) return;
+            List<Thread> ts = wave.stream().map(a -> Thread.ofVirtual().start(() -> awaitStop(a, "stopped (stop all)"))).toList();
+            for (Thread t : ts) {
+                try {
+                    t.join();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
+    }
+
+    private void awaitStop(String id, String why) {
+        Supervisor s = sups.get(id);
+        try {
+            s.call(() -> {
+                s.doStop(why);
+                return null;
+            }).get(s.cfg.shutdown().timeout().plusSeconds(30).toMillis(), TimeUnit.MILLISECONDS);
+        } catch (Exception e) {
+            Log.warn(id, "stop did not finish: " + e);
+        }
+    }
+
+    private OpResult check(String id) {
+        if (set.errors().containsKey(id)) return OpResult.error(409, "config-error", set.errors().get(id));
+        Supervisor s = sups.get(id);
+        if (s == null) return OpResult.error(404, "unknown-app", "no app named " + id);
+        if (s.locked()) return OpResult.error(409, "locked", s.state().lower() + ": locked by another launcher");
+        if (s.busy()) return OpResult.error(409, "busy", id + " is being updated");
+        return null;
+    }
+
+    // ═════════════════════════ 업데이트 동작 ═════════════════════════
+
+    /** 즉시 확인 — 10초 간격 제한. 결과가 저장될 때까지(최대 30초) 기다린다. */
+    public OpResult checkUpdate(String id) {
+        Supervisor s = sups.get(id);
+        if (s == null) return OpResult.error(404, "unknown-app", "no app named " + id);
+        if (!s.cfg.updatable()) return OpResult.error(409, "no-update-source", id + " has update.source=none");
+        if (s.locked()) return OpResult.error(409, "locked", "locked by another launcher");
+        if (Duration.between(s.lastManualCheck(), Instant.now()).compareTo(CHECK_GAP) < 0) {
+            return OpResult.error(429, "too-many-checks", "wait " + CHECK_GAP.toSeconds() + "s between manual checks");
+        }
+        try {
+            s.requestCheck(true).get(30, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            return OpResult.accepted("check is still running").with("update", s.updateStatus(false, false));
+        }
+        return OpResult.ok("checked").with("update", s.updateStatus(false, false));
+    }
+
+    /** 적용 요청 — 202 를 먼저 돌려주고 진행한다(앱이 요청했으면 진행 중에 그 앱이 멈추므로). DESIGN §7.5. */
+    public OpResult applyUpdate(String id, String version) {
+        OpResult bad = check(id);
+        if (bad != null) return bad;
+        Supervisor s = sups.get(id);
+        if (!s.cfg.updatable()) return OpResult.error(409, "no-update-source", id + " has update.source=none");
+        Optional<Version> want = Version.parse(version);
+        if (want.isEmpty()) return OpResult.error(400, "bad-version", "version is required: ?version=X.Y.Z");
+        if (!s.depsRunning()) {
+            return OpResult.error(409, "dependency-not-running", "dependencies of " + id + " are not running: " + s.cfg.deps().dependsOn());
+        }
+        Release r = s.latestRelease();
+        if (r == null || !r.version().equals(want.get())) {
+            try {
+                s.requestCheck(false).get(30, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                return OpResult.error(503, "check-failed", "could not check for updates: " + e);
+            }
+            r = s.latestRelease();
+        }
+        if (r == null || !r.version().equals(want.get())) {
+            return OpResult.error(400, "version-mismatch", "the latest version is " + (r == null ? "unknown" : r.version())
+                    + ", not " + version);
+        }
+        if (!s.available()) return OpResult.error(409, "not-newer", version + " is not newer than the running version");
+        Release rel = r;
+        s.submit(() -> s.startUpdate(rel));
+        return OpResult.accepted("updating " + id + " to " + version);
+    }
+
+    // ═════════════════════════ 조회 ═════════════════════════
+
+    public List<Map<String, Object>> list() {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Supervisor s : sups.values()) {
+            Map<String, Object> m = s.status(false);
+            m.put("requiredBy", List.copyOf(set.requiredBy(s.cfg.id())));
+            out.add(m);
+        }
+        set.errors().forEach((id, why) -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", id);
+            m.put("state", AppState.CONFIG_ERROR.lower());
+            m.put("reason", why);
+            out.add(m);
+        });
+        return out;
+    }
+
+    public Optional<Map<String, Object>> detail(String id) {
+        Supervisor s = sups.get(id);
+        if (s == null) {
+            if (!set.errors().containsKey(id)) return Optional.empty();
+            return Optional.of(Map.of("id", id, "state", AppState.CONFIG_ERROR.lower(), "reason", set.errors().get(id)));
+        }
+        Map<String, Object> m = s.status(true);
+        m.put("requiredBy", List.copyOf(set.requiredBy(id)));
+        return Optional.of(m);
+    }
+
+    /** {@code GET /apps/{id}/update}. */
+    public Optional<Map<String, Object>> updateStatus(String id) {
+        Supervisor s = sups.get(id);
+        if (s == null) return Optional.empty();
+        boolean upd = s.cfg.updatable();
+        return Optional.of(s.updateStatus(upd && s.cfg.appApi().allowCheck(), upd && s.cfg.appApi().allowApply()));
+    }
+
+    public Optional<AppConfig> config(String id) {
+        Supervisor s = sups.get(id);
+        return s == null ? Optional.empty() : Optional.of(s.cfg);
+    }
+
+    public Optional<String> logFile(String id) {
+        Supervisor s = sups.get(id);
+        if (s == null) return Optional.empty();
+        Object f = s.status(true).get("logFile");
+        return Optional.ofNullable(f == null ? null : f.toString());
+    }
+
+    public Map<String, String> configErrors() {
+        return set.errors();
+    }
+
+    /** 앱 범위 토큰이 맞는가 — 업데이트를 쓰고 app-api 가 켜진 앱만. */
+    public boolean appTokenValid(String id, String token) {
+        Supervisor s = sups.get(id);
+        if (s == null || !s.cfg.updatable() || !s.cfg.appApi().enabled()) return false;
+        String want = appTokens.get(id);
+        return want != null && Tokens.equal(want, token);
+    }
+
+    /** 앱 토큰을 새로 만든다 — 다음 앱 기동부터 앱이 새 값을 받는다. 그 전까지 앱의 호출은 401 이다. */
+    public OpResult rotateAppToken(String id) {
+        Supervisor s = sups.get(id);
+        if (s == null) return OpResult.error(404, "unknown-app", "no app named " + id);
+        try {
+            String t = Tokens.create(s.layout.appTokenFile());
+            appTokens.put(id, t);
+            return OpResult.ok("rotated — the app receives the new token on its next start");
+        } catch (IOException e) {
+            return OpResult.error(500, "io", e.getMessage());
+        }
+    }
+
+    // ═════════════════════════ Peers ═════════════════════════
+
+    @Override
+    public AppState stateOf(String id) {
+        Supervisor s = sups.get(id);
+        return s == null ? AppState.CONFIG_ERROR : s.state();
+    }
+
+    @Override
+    public boolean enabled(String id) {
+        Supervisor s = sups.get(id);
+        return s != null && s.cfg.enabled();
+    }
+
+    @Override
+    public void stateChanged(String id, AppState from, AppState to) {
+        boolean down = from == AppState.RUNNING && to != AppState.RUNNING;
+        boolean up = to == AppState.RUNNING && from != AppState.RUNNING;
+        if (!down && !up) return;
+        for (String dep : set.requiredBy(id)) {
+            Supervisor s = sups.get(dep);
+            if (s != null) s.submit(() -> s.onDependencyChanged(id, up));
+        }
+    }
+
+    @Override
+    public String apiUrl() {
+        return apiUrl;
+    }
+
+    @Override
+    public int logKeepDays() {
+        return settings.logKeepDays();
+    }
+
+    /** 테스트용. */
+    CompletableFuture<Void> requestCheck(String id) {
+        return sups.get(id).requestCheck(false);
+    }
+}

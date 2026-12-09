@@ -1,0 +1,15 @@
+#!/bin/sh
+# app-launcher wrapper: ./launcher.sh run | ctl status | validate ...
+# Runs the newest app-launcher-*.jar next to this file, with this folder as --home unless one is given.
+HERE=$(cd "$(dirname "$0")" && pwd)
+JAR=$(ls "$HERE"/app-launcher-*.jar 2>/dev/null | grep -v -- '-sources\.jar$' | sort -V | tail -n 1)
+if [ -z "$JAR" ]; then
+  echo "app-launcher-*.jar not found in $HERE" >&2
+  exit 1
+fi
+JAVA=java
+[ -n "$JAVA_HOME" ] && JAVA="$JAVA_HOME/bin/java"
+for a in "$@"; do
+  [ "$a" = "--home" ] && exec "$JAVA" -jar "$JAR" "$@"
+done
+exec "$JAVA" -jar "$JAR" "$@" --home "$HERE"

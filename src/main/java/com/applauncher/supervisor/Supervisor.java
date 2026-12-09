@@ -1,0 +1,1011 @@
+package com.applauncher.supervisor;
+
+import com.applauncher.app.AppLayout;
+import com.applauncher.config.AppConfig;
+import com.applauncher.config.AppConfig.OnDependencyFailure;
+import com.applauncher.config.AppConfig.OnHealthFailure;
+import com.applauncher.process.AppProcess;
+import com.applauncher.process.HealthChecker;
+import com.applauncher.process.ProcessControl;
+import com.applauncher.update.HookRunner;
+import com.applauncher.update.Release;
+import com.applauncher.update.UpdateSource;
+import com.applauncher.update.Verifier;
+import com.applauncher.util.ConfFile;
+import com.applauncher.util.Cron;
+import com.applauncher.util.Durations;
+import com.applauncher.util.Log;
+import com.applauncher.util.Version;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+/**
+ * 앱 하나의 감독자 — 상태기계(DESIGN §5.1), 크래시 재시작, liveness(§6), 선후 관계 반응(§5.6), 업데이트 절차(§7), 다시 붙기(§5.4).
+ *
+ * <p><b>스레드 규칙</b>: 상태를 바꾸는 일은 전부 이 앱의 루프 스레드 하나에서 한다. 바깥은 {@link #submit}/{@link #call} 로 일을 넣고,
+ * 읽기는 volatile 필드의 스냅샷({@link #status()})으로 한다. 업데이트의 받기·검증·pre-update hook 만 별도 가상 스레드에서 돌고, 결과는
+ * 다시 루프로 넣는다 — 그동안에도 health 확인이 계속 돈다.
+ */
+public final class Supervisor {
+
+    private static final Pattern VERSION_IN_NAME = Pattern.compile("[0-9A-Za-z.-]+");
+
+    final AppConfig cfg;
+    final AppLayout layout;
+    private final Peers peers;
+    private final Duration tick;
+    private final ZoneId zone;
+    private final String appToken;
+    private final LinkedBlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
+    private final Deque<Instant> crashes = new ArrayDeque<>();
+    private final Set<String> bouncedDeps = new HashSet<>();
+    private Thread loopThread;
+
+    // ── 루프 스레드만 쓰는 값 (읽기는 스냅샷) ──
+    private volatile AppState state = AppState.STOPPED;
+    private volatile String reason = "";
+    private volatile Instant phaseSince = Instant.now();
+    private volatile AppProcess proc;
+    private volatile Instant startedAt;
+    private volatile HealthChecker.Result lastHealth;
+    private volatile int consecutiveFailures;
+    private volatile Instant restartAt;
+    private volatile List<String> waitingFor = List.of();
+    private volatile boolean dependencyHold;
+    private volatile boolean desiredStopped;
+    private volatile String lockProblem;
+    private Instant nextHealthAt = Instant.EPOCH;
+    private Instant nextCheckAt;
+    private volatile boolean exitLoop;
+    private volatile boolean shuttingDown;
+
+    // ── 업데이트 ──
+    private volatile boolean busy;
+    private volatile boolean checking;
+    private volatile Release latest;
+    private volatile Instant checkedAt;
+    private volatile String checkError;
+    private volatile Map<String, String> job;
+    private volatile Map<String, String> lastResult = Map.of();
+    private volatile Instant lastManualCheck = Instant.EPOCH;
+    private final List<CompletableFuture<Void>> checkWaiters = new ArrayList<>();
+
+    Supervisor(AppConfig cfg, Peers peers, Duration tick, ZoneId zone, String appToken) {
+        this.cfg = cfg;
+        this.layout = new AppLayout(cfg);
+        this.peers = peers;
+        this.tick = tick;
+        this.zone = zone;
+        this.appToken = appToken;
+    }
+
+    // ═════════════════════════ 바깥에서 부르는 것 ═════════════════════════
+
+    /** 다른 런처가 이 앱을 잡고 있다 — 루프를 돌리지 않고 FAILED 로만 보인다. */
+    void markLocked(String problem) {
+        this.lockProblem = problem;
+        this.state = AppState.FAILED;
+        this.reason = problem;
+    }
+
+    boolean locked() {
+        return lockProblem != null;
+    }
+
+    /** 복구·다시 붙기를 하고 루프를 시작한다. */
+    void startLoop() {
+        if (locked()) return;
+        init();
+        loopThread = Thread.ofVirtual().name("supervisor-" + cfg.id()).start(this::loop);
+    }
+
+    void submit(Runnable r) {
+        if (!locked()) queue.add(r);
+    }
+
+    <T> CompletableFuture<T> call(Supplier<T> s) {
+        CompletableFuture<T> f = new CompletableFuture<>();
+        if (locked()) {
+            f.completeExceptionally(new IllegalStateException(lockProblem));
+            return f;
+        }
+        queue.add(() -> {
+            try {
+                f.complete(s.get());
+            } catch (RuntimeException e) {
+                f.completeExceptionally(e);
+            }
+        });
+        return f;
+    }
+
+    /** 루프를 멈춘다. {@code stopApp} 이면 앱도 멈춘다. 돌아오면 루프가 끝난 뒤다. */
+    void shutdown(boolean stopApp, Duration wait) {
+        shuttingDown = true;
+        if (locked() || loopThread == null) return;
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        queue.add(() -> {
+            if (stopApp && proc != null) {
+                ProcessControl.stop(cfg, proc, appToken);
+                proc = null;
+                writeState();
+            }
+            exitLoop = true;
+            done.complete(null);
+        });
+        try {
+            done.get(wait.toMillis(), TimeUnit.MILLISECONDS);
+            loopThread.join(Duration.ofSeconds(5));
+        } catch (Exception e) {
+            Log.warn(cfg.id(), "supervisor did not stop in time: " + e);
+        }
+    }
+
+    AppState state() {
+        return state;
+    }
+
+    boolean busy() {
+        return busy;
+    }
+
+    boolean desiredStopped() {
+        return desiredStopped;
+    }
+
+    boolean hasProcess() {
+        AppProcess p = proc;
+        return p != null && p.alive();
+    }
+
+    Release latestRelease() {
+        return latest;
+    }
+
+    Instant lastManualCheck() {
+        return lastManualCheck;
+    }
+
+    // ═════════════════════════ 루프 ═════════════════════════
+
+    private void loop() {
+        Instant nextTick = Instant.now();
+        while (!exitLoop) {
+            try {
+                long wait = Math.max(1, Duration.between(Instant.now(), nextTick).toMillis());
+                Runnable r = queue.poll(wait, TimeUnit.MILLISECONDS);
+                if (r != null) r.run();
+                if (!exitLoop && !Instant.now().isBefore(nextTick)) {
+                    tickOnce();
+                    nextTick = Instant.now().plus(tick);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (RuntimeException e) {
+                Log.error(cfg.id(), "supervisor error: " + e);
+            }
+        }
+    }
+
+    // ═════════════════════════ 초기화 · 복구 · 다시 붙기 ═════════════════════════
+
+    private void init() {
+        Map<String, String> st;
+        try {
+            st = layout.readState();
+            lastResult = ConfFile.readState(layout.resultFile());
+        } catch (IOException e) {
+            st = Map.of();
+            Log.warn(cfg.id(), "cannot read state: " + e.getMessage());
+        }
+        desiredStopped = "stopped".equals(st.get("desired"));
+        long pid = parseLong(st.get("pid"));
+        Path log = st.containsKey("log") && !st.get("log").isBlank() ? Path.of(st.get("log")) : null;
+        Optional<AppProcess> adopted = ProcessControl.adopt(pid, st.get("startInstant"), log);
+        if (adopted.isPresent()) {
+            proc = adopted.get();
+            startedAt = Instant.now();
+            nextHealthAt = Instant.now();
+            state = AppState.STARTING;
+            reason = "adopted running process " + pid;
+            Log.info(cfg.id(), "adopted the running process (pid " + pid + ")");
+        } else if (pid > 0) {
+            Log.info(cfg.id(), "process " + pid + " from the last run is gone");
+        }
+        recoverJob();
+        if (cfg.updatable() && !"manual".equals(cfg.update().check().kind())) {
+            nextCheckAt = Instant.now().plusSeconds(10);              // 기동 직후 한 번
+        }
+        writeState();
+    }
+
+    /** DESIGN §7.4 — 진행 중이던 업데이트를 단계에 따라 이어서 하거나 버린다. */
+    private void recoverJob() {
+        Map<String, String> j;
+        try {
+            j = ConfFile.readState(layout.jobFile());
+        } catch (IOException e) {
+            return;
+        }
+        if (j.isEmpty()) {
+            AppLayout.deleteTree(layout.stagingDir());
+            return;
+        }
+        String version = j.getOrDefault("version", "");
+        String stage = j.getOrDefault("stage", "");
+        String current;
+        try {
+            current = layout.current().orElse("");
+        } catch (IOException e) {
+            current = "";
+        }
+        if (stage.equals("switched") || stage.equals("trial") || (!version.isEmpty() && version.equals(current)
+                && (stage.equals("stopped") || stage.equals("installed")))) {
+            Log.info(cfg.id(), "resuming the trial of " + version + " (interrupted at stage " + stage + ")");
+            job = new LinkedHashMap<>(j);
+            busy = true;
+            queue.add(() -> trial(job, proc != null));
+            return;
+        }
+        Log.info(cfg.id(), "discarding the update to " + version + " interrupted at stage " + stage + " (nothing was switched)");
+        writeResult("interrupted", version, j.getOrDefault("previous", ""), "launcher stopped at stage " + stage, Map.of());
+        deleteJob();
+        AppLayout.deleteTree(layout.stagingDir());
+    }
+
+    // ═════════════════════════ 수명주기 명령 (루프에서) ═════════════════════════
+
+    /** 시작 — 선행 앱이 있으면 WAITING 을 거친다. */
+    void doStart() {
+        if (shuttingDown || busy || state.active() && state != AppState.RESTARTING) return;
+        if (!cfg.enabled()) {
+            setState(AppState.STOPPED, "disabled (enabled=false)");
+            return;
+        }
+        desiredStopped = false;
+        if (state == AppState.FAILED || state == AppState.STOPPED) crashes.clear();
+        dependencyHold = false;
+        proceedStart();
+        writeState();
+    }
+
+    private void proceedStart() {
+        if (cfg.deps().dependsOn().isEmpty()) spawn();
+        else {
+            setState(AppState.WAITING, "waiting for dependencies");
+            tickWaiting(Instant.now());
+        }
+    }
+
+    /** 중지 — 정상 종료 → 시간 초과면 강제 종료. */
+    void doStop(String why) {
+        if (busy) return;
+        desiredStopped = true;
+        dependencyHold = false;
+        bouncedDeps.clear();
+        if (proc != null) {
+            ProcessControl.stop(cfg, proc, appToken);
+            proc = null;
+        }
+        setState(AppState.STOPPED, why);
+        writeState();
+    }
+
+    void doRestart() {
+        if (busy) return;
+        if (proc != null) {
+            ProcessControl.stop(cfg, proc, appToken);
+            proc = null;
+        }
+        setState(AppState.STOPPED, "restarting by request");
+        doStart();
+    }
+
+    /** 선행 앱의 상태 변화 — {@code depends-on.on-failure}. */
+    void onDependencyChanged(String dep, boolean up) {
+        OnDependencyFailure policy = cfg.deps().onFailure();
+        if (busy) return;
+        if (!up) {
+            if (policy == OnDependencyFailure.STOP && proc != null) {
+                Log.info(cfg.id(), "dependency " + dep + " is down — stopping (depends-on.on-failure=stop)");
+                ProcessControl.stop(cfg, proc, appToken);
+                proc = null;
+                dependencyHold = true;
+                setState(AppState.WAITING, "dependency " + dep + " is down");
+                writeState();
+            } else if (policy == OnDependencyFailure.RESTART && (state == AppState.RUNNING || state == AppState.UNHEALTHY
+                    || state == AppState.STARTING)) {
+                bouncedDeps.add(dep);
+            }
+            return;
+        }
+        if (policy == OnDependencyFailure.RESTART && bouncedDeps.remove(dep) && proc != null
+                && (state == AppState.RUNNING || state == AppState.UNHEALTHY)) {
+            Log.info(cfg.id(), "dependency " + dep + " is back — restarting (depends-on.on-failure=restart)");
+            ProcessControl.stop(cfg, proc, appToken);
+            proc = null;
+            spawn();
+        }
+        if (state == AppState.WAITING) tickWaiting(Instant.now());
+    }
+
+    // ═════════════════════════ 주기 작업 ═════════════════════════
+
+    private void tickOnce() {
+        Instant now = Instant.now();
+        switch (state) {
+            case WAITING -> tickWaiting(now);
+            case STARTING -> tickStarting(now);
+            case RUNNING, UNHEALTHY -> tickRunning(now);
+            case RESTARTING -> {
+                if (restartAt != null && !now.isBefore(restartAt)) proceedStart();
+            }
+            default -> {
+            }
+        }
+        if (cfg.updatable() && !busy && !checking && nextCheckAt != null && !now.isBefore(nextCheckAt)) {
+            startCheck();
+        }
+    }
+
+    private void tickWaiting(Instant now) {
+        List<String> missing = new ArrayList<>();
+        for (String d : cfg.deps().dependsOn()) {
+            if (peers.stateOf(d) != AppState.RUNNING) missing.add(d);
+        }
+        waitingFor = List.copyOf(missing);
+        if (missing.isEmpty()) {
+            dependencyHold = false;
+            spawn();
+            return;
+        }
+        if (!dependencyHold && Duration.between(phaseSince, now).compareTo(cfg.deps().timeout()) > 0) {
+            List<String> disabled = missing.stream().filter(d -> !peers.enabled(d)).toList();
+            setState(AppState.FAILED, (disabled.isEmpty() ? "dependency-timeout: waiting for " : "dependency-disabled: ")
+                    + String.join(", ", disabled.isEmpty() ? missing : disabled));
+        }
+    }
+
+    private void tickStarting(Instant now) {
+        if (!proc.alive()) {
+            processExited();
+            return;
+        }
+        if (cfg.health().url() != null) {
+            if (!now.isBefore(nextHealthAt)) {
+                lastHealth = HealthChecker.check(cfg.health().url(), cfg.health().timeout());
+                nextHealthAt = Instant.now().plus(min(cfg.health().interval(), Duration.ofSeconds(1)));
+                if (lastHealth.ok()) {
+                    becomeRunning();
+                    return;
+                }
+            }
+        } else if (Duration.between(startedAt, now).compareTo(cfg.health().readyDelay()) >= 0) {
+            becomeRunning();
+            return;
+        }
+        if (Duration.between(startedAt, now).compareTo(cfg.health().startupTimeout()) > 0) {
+            Log.warn(cfg.id(), "not healthy within health.startup-timeout (" + Durations.format(cfg.health().startupTimeout()) + ")");
+            ProcessControl.kill(proc);
+            proc = null;
+            crash("startup-timeout");
+        }
+    }
+
+    private void becomeRunning() {
+        consecutiveFailures = 0;
+        nextHealthAt = Instant.now().plus(cfg.health().interval());
+        setState(AppState.RUNNING, "healthy");
+    }
+
+    private void tickRunning(Instant now) {
+        if (!proc.alive()) {
+            processExited();
+            return;
+        }
+        if (cfg.health().url() == null || now.isBefore(nextHealthAt)) return;
+        lastHealth = HealthChecker.check(cfg.health().url(), cfg.health().timeout());
+        nextHealthAt = Instant.now().plus(cfg.health().interval());
+        if (lastHealth.ok()) {
+            consecutiveFailures = 0;
+            if (state == AppState.UNHEALTHY) setState(AppState.RUNNING, "healthy again");
+            return;
+        }
+        consecutiveFailures++;
+        if (consecutiveFailures < cfg.health().failureThreshold()) return;
+        String why = "health failed " + consecutiveFailures + " times (" + lastHealth.error() + ")";
+        if (cfg.health().onFailure() == OnHealthFailure.RESTART) {
+            Log.warn(cfg.id(), why + " — restarting");
+            ProcessControl.stop(cfg, proc, appToken);
+            proc = null;
+            crash("health-failed");
+        } else if (state != AppState.UNHEALTHY) {
+            setState(AppState.UNHEALTHY, why);
+        }
+    }
+
+    private void processExited() {
+        AppProcess p = proc;
+        proc = null;
+        var code = p.exitCode();
+        if (code.isPresent() && code.getAsInt() == 0 && !cfg.restart().onCleanExit()) {
+            desiredStopped = true;
+            setState(AppState.STOPPED, "exited normally (code 0)");
+            writeState();
+            return;
+        }
+        crash(code.isPresent() ? "exited with code " + code.getAsInt() : "exited (exit code unknown — adopted process)");
+    }
+
+    private void crash(String why) {
+        Instant now = Instant.now();
+        crashes.addLast(now);
+        while (!crashes.isEmpty() && Duration.between(crashes.peekFirst(), now).compareTo(cfg.restart().crashWindow()) >= 0) {
+            crashes.pollFirst();
+        }
+        if (crashes.size() >= cfg.restart().crashLimit()) {
+            setState(AppState.FAILED, "crashed " + crashes.size() + " times within " + Durations.format(cfg.restart().crashWindow())
+                    + " (last: " + why + ") — start it manually");
+        } else {
+            restartAt = now.plus(cfg.restart().delay());
+            setState(AppState.RESTARTING, why + " — restarting in " + Durations.format(cfg.restart().delay()));
+        }
+        writeState();
+    }
+
+    // ═════════════════════════ 프로세스 띄우기 ═════════════════════════
+
+    private void spawn() {
+        if (shuttingDown) return;
+        try {
+            Optional<Path> jar = ensureJar();
+            if (jar.isEmpty()) return;
+            proc = ProcessControl.start(cfg, jar.get(), layout.logsDir(), launcherEnv(), peers.logKeepDays());
+            startedAt = Instant.now();
+            nextHealthAt = startedAt;
+            consecutiveFailures = 0;
+            setState(AppState.STARTING, "started (pid " + proc.pid() + ")");
+            writeState();
+        } catch (IOException e) {
+            setState(AppState.FAILED, "cannot start: " + e.getMessage());
+        }
+    }
+
+    /** 실행할 jar. 업데이트 앱인데 아직 설치된 버전이 없으면 home 의 {@code jar.name} 모양 파일을 첫 버전으로 설치한다. */
+    private Optional<Path> ensureJar() throws IOException {
+        Optional<Path> jar = layout.runJar();
+        if (jar.isPresent() && Files.isRegularFile(jar.get())) return jar;
+        if (cfg.fixedJar()) {
+            setState(AppState.FAILED, "jar.path does not exist: " + cfg.run().jarPath());
+            return Optional.empty();
+        }
+        if (jar.isPresent()) {
+            setState(AppState.FAILED, "current.txt points to a missing jar: " + jar.get());
+            return Optional.empty();
+        }
+        Optional<Path> found = findBootstrapJar();
+        if (found.isEmpty()) {
+            setState(AppState.FAILED, "no version installed — put " + cfg.run().jarName() + " in " + layout.home() + " or apply an update");
+            return Optional.empty();
+        }
+        String v = versionFromName(found.get().getFileName().toString());
+        layout.install(v, found.get(), true);
+        layout.setCurrent(v);
+        Log.info(cfg.id(), "installed " + v + " from " + found.get() + " as the first version");
+        return layout.runJar();
+    }
+
+    private Optional<Path> findBootstrapJar() throws IOException {
+        if (!Files.isDirectory(layout.home())) return Optional.empty();
+        try (Stream<Path> files = Files.list(layout.home())) {
+            return files.filter(Files::isRegularFile)
+                    .filter(f -> versionFromName(f.getFileName().toString()) != null)
+                    .max((a, b) -> Version.parse(versionFromName(a.getFileName().toString())).orElseThrow()
+                            .compareTo(Version.parse(versionFromName(b.getFileName().toString())).orElseThrow()));
+        }
+    }
+
+    private String versionFromName(String name) {
+        String t = cfg.run().jarName();
+        int i = t.indexOf("{version}");
+        String pre = t.substring(0, i);
+        String post = t.substring(i + "{version}".length());
+        if (!name.startsWith(pre) || !name.endsWith(post) || name.length() <= pre.length() + post.length()) return null;
+        String v = name.substring(pre.length(), name.length() - post.length());
+        Matcher m = VERSION_IN_NAME.matcher(v);
+        return m.matches() && Version.isSafeFolderName(v) ? v : null;
+    }
+
+    private Map<String, String> launcherEnv() throws IOException {
+        Map<String, String> env = new LinkedHashMap<>();
+        env.put("LAUNCHER_APP_ID", cfg.id());
+        env.put("LAUNCHER_APP_VERSION", layout.runVersion());
+        if (appToken != null && ((cfg.updatable() && cfg.appApi().enabled()) || cfg.shutdown().url() != null
+                || cfg.hooks().preUpdate() != null || cfg.hooks().postUpdate() != null)) {
+            env.put("LAUNCHER_APP_TOKEN", appToken);
+        }
+        if (cfg.updatable() && cfg.appApi().enabled() && peers.apiUrl() != null) env.put("LAUNCHER_API_URL", peers.apiUrl());
+        return env;
+    }
+
+    // ═════════════════════════ 업데이트 확인 ═════════════════════════
+
+    /** 확인을 시작한다(이미 진행 중이면 그 결과를 함께 기다린다). 돌아온 future 는 결과가 저장되면 끝난다. */
+    CompletableFuture<Void> requestCheck(boolean manual) {
+        CompletableFuture<Void> f = new CompletableFuture<>();
+        submit(() -> {
+            if (manual) lastManualCheck = Instant.now();
+            checkWaiters.add(f);
+            if (!checking) startCheck();
+        });
+        return f;
+    }
+
+    private void startCheck() {
+        checking = true;
+        scheduleNextCheck();
+        Thread.ofVirtual().name("check-" + cfg.id()).start(() -> {
+            Release found = null;
+            String error = null;
+            try {
+                found = UpdateSource.of(cfg).latest().orElse(null);
+            } catch (IOException | RuntimeException e) {
+                error = e.getMessage() == null ? e.toString() : e.getMessage();
+            }
+            Release r = found;
+            String err = error;
+            submit(() -> finishCheck(r, err));
+        });
+    }
+
+    private void finishCheck(Release found, String error) {
+        checking = false;
+        checkedAt = Instant.now();
+        checkError = error;
+        if (error == null) latest = found;
+        if (error != null) Log.warn(cfg.id(), "update check failed: " + error);
+        else if (available()) Log.info(cfg.id(), "update available: " + found.version() + " (running " + currentVersionText() + ")");
+        checkWaiters.forEach(w -> w.complete(null));
+        checkWaiters.clear();
+        if (error == null && cfg.update().autoApply() && available() && !busy && depsRunning()) {
+            Log.info(cfg.id(), "update.apply=auto — applying " + found.version());
+            startUpdate(found);
+        }
+    }
+
+    private void scheduleNextCheck() {
+        AppConfig.Schedule s = cfg.update().check();
+        Instant now = Instant.now();
+        nextCheckAt = switch (s.kind()) {
+            case "interval" -> now.plus(s.interval());
+            case "cron" -> Cron.parse(s.cron()).next(ZonedDateTime.now(zone)).toInstant();
+            default -> null;
+        };
+    }
+
+    boolean available() {
+        Release r = latest;
+        if (r == null) return false;
+        Optional<Version> cur = Version.parse(currentVersionText());
+        return cur.isEmpty() || r.version().compareTo(cur.get()) > 0;
+    }
+
+    private String currentVersionText() {
+        try {
+            return layout.current().orElse("");
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    boolean depsRunning() {
+        return cfg.deps().dependsOn().stream().allMatch(d -> peers.stateOf(d) == AppState.RUNNING);
+    }
+
+    // ═════════════════════════ 업데이트 적용 (DESIGN §7) ═════════════════════════
+
+    /** 루프에서 — 받기·검증·pre-update hook 을 별도 스레드로 시작한다. */
+    void startUpdate(Release rel) {
+        if (busy) return;
+        busy = true;
+        String previous = currentVersionText();
+        Map<String, String> j = new LinkedHashMap<>();
+        j.put("version", rel.version().toString());
+        j.put("previous", previous);
+        j.put("stage", "downloading");
+        j.put("wasRunning", String.valueOf(proc != null || state.active()));
+        j.put("startedAt", Instant.now().toString());
+        job = j;
+        writeJob();
+        Log.info(cfg.id(), "updating " + (previous.isEmpty() ? "(none)" : previous) + " -> " + rel.version());
+        Thread.ofVirtual().name("update-" + cfg.id()).start(() -> prepare(rel, j));
+    }
+
+    /** 작업 스레드 — 앱은 아직 그대로 돈다. */
+    private void prepare(Release rel, Map<String, String> j) {
+        Path jar = layout.stagingDir().resolve(rel.jarName());
+        Path sha = layout.stagingDir().resolve(rel.jarName() + ".sha256");
+        try {
+            Files.createDirectories(layout.stagingDir());
+            UpdateSource.of(cfg).download(rel, jar, sha, cfg.update().maxBytes());
+            stage(j, "downloaded");
+            String bad = Verifier.verify(cfg, rel, jar, sha);
+            if (bad != null) {
+                submit(() -> finishRejected(j, bad, false));
+                return;
+            }
+            stage(j, "verified");
+            HookRunner.Result hook = HookRunner.run(cfg, "pre-update", cfg.hooks().preUpdate(), vars(j), appToken);
+            if (cfg.hooks().preUpdate() != null) HookRunner.log(cfg, "pre-update", hook);
+            if (!hook.ok()) {
+                submit(() -> finishRejected(j, "pre-update-hook-failed: " + hook.message(), false));
+                return;
+            }
+            hook.outputs().forEach((k, v) -> j.put("pre-update." + k, v));
+            j.put("hook.pre-update", cfg.hooks().preUpdate() == null ? "none" : "ok");
+            stage(j, "prepared");
+            submit(() -> switchOver(rel, j, jar));
+        } catch (IOException | RuntimeException e) {
+            submit(() -> finishRejected(j, "download-failed: " + (e.getMessage() == null ? e : e.getMessage()), false));
+        }
+    }
+
+    /** 루프 — 멈추고, 설치하고, 포인터를 바꾸고, 시험한다. */
+    private void switchOver(Release rel, Map<String, String> j, Path stagedJar) {
+        if (shuttingDown) {
+            busy = false;          // 단계 prepared 로 남는다 — 다음 기동에 버려진다
+            return;
+        }
+        setState(AppState.UPDATING, "updating to " + rel.version());
+        stage(j, "stopping");
+        if (proc != null) {
+            ProcessControl.stop(cfg, proc, appToken);
+            proc = null;
+            writeState();
+        }
+        stage(j, "stopped");
+        String v = rel.version().toString();
+        try {
+            layout.install(v, stagedJar, false);
+        } catch (IOException e) {
+            finishRejected(j, "install-failed: " + e.getMessage(), true);
+            return;
+        }
+        stage(j, "installed");
+        try {
+            layout.setCurrent(v);                 // 이 순간부터 새 버전
+        } catch (IOException e) {
+            finishRejected(j, "switch-failed: " + e.getMessage(), true);
+            return;
+        }
+        stage(j, "switched");
+        trial(j, false);
+    }
+
+    /** 새 버전을 띄워 {@code health.startup-timeout} 안에 200 이 나오는지 본다. {@code reuse} 면 다시 붙은 프로세스를 그대로 시험한다. */
+    private void trial(Map<String, String> j, boolean reuse) {
+        busy = true;
+        setState(AppState.UPDATING, "trial of " + j.get("version"));
+        stage(j, "trial");
+        try {
+            if (!reuse || proc == null || !proc.alive()) {
+                Optional<Path> jar = layout.runJar();
+                if (jar.isEmpty() || !Files.isRegularFile(jar.get())) {
+                    rollback(j, "jar-missing");
+                    return;
+                }
+                proc = ProcessControl.start(cfg, jar.get(), layout.logsDir(), launcherEnv(), peers.logKeepDays());
+                startedAt = Instant.now();
+                writeState();
+            }
+        } catch (IOException e) {
+            rollback(j, "cannot-start: " + e.getMessage());
+            return;
+        }
+        Instant deadline = Instant.now().plus(cfg.health().startupTimeout());
+        while (Instant.now().isBefore(deadline)) {
+            if (shuttingDown) return;            // job 은 trial 로 남는다 — 다음 기동이 다시 시험한다
+            if (!proc.alive()) {
+                proc = null;
+                rollback(j, "exited-early");
+                return;
+            }
+            HealthChecker.Result r = HealthChecker.check(cfg.health().url(), cfg.health().timeout());
+            lastHealth = r;
+            if (r.ok()) {
+                commit(j);
+                return;
+            }
+            sleep(min(cfg.health().interval(), Duration.ofMillis(500)));
+        }
+        rollback(j, "unhealthy-timeout");
+    }
+
+    private void commit(Map<String, String> j) {
+        String v = j.get("version");
+        String prev = j.getOrDefault("previous", "");
+        Map<String, String> hooks = new LinkedHashMap<>();
+        hooks.put("pre-update", j.getOrDefault("hook.pre-update", "none"));
+        if (cfg.hooks().postUpdate() != null) {
+            HookRunner.Result r = HookRunner.run(cfg, "post-update", cfg.hooks().postUpdate(), vars(j), appToken);
+            HookRunner.log(cfg, "post-update", r);
+            hooks.put("post-update", r.ok() ? "ok" : "failed");
+        }
+        try {
+            List<String> removed = layout.prune(cfg.update().keepVersions(), Set.of(v, prev));
+            if (!removed.isEmpty()) Log.info(cfg.id(), "removed old versions " + removed);
+        } catch (IOException e) {
+            Log.warn(cfg.id(), "could not prune old versions: " + e.getMessage());
+        }
+        writeResult("ok", v, prev, "", hooks);
+        deleteJob();
+        busy = false;
+        crashes.clear();
+        Log.info(cfg.id(), "version " + v + " is healthy — update complete");
+        if (!Boolean.parseBoolean(j.getOrDefault("wasRunning", "true"))) {
+            ProcessControl.stop(cfg, proc, appToken);
+            proc = null;
+            setState(AppState.STOPPED, "updated to " + v + " (left stopped, as before)");
+        } else {
+            becomeRunning();
+        }
+        writeState();
+    }
+
+    private void rollback(Map<String, String> j, String why) {
+        String v = j.get("version");
+        String prev = j.getOrDefault("previous", "");
+        Log.warn(cfg.id(), "version " + v + " did not become healthy (" + why + ") — rolling back");
+        if (proc != null) {
+            ProcessControl.kill(proc);
+            proc = null;
+        }
+        Map<String, String> hooks = new LinkedHashMap<>();
+        hooks.put("pre-update", j.getOrDefault("hook.pre-update", "none"));
+        boolean canGoBack = Version.isSafeFolderName(prev) && Files.isRegularFile(layout.jarOf(prev));
+        if (canGoBack) {
+            try {
+                layout.setCurrent(prev);
+            } catch (IOException e) {
+                canGoBack = false;
+            }
+        }
+        if (cfg.hooks().rollback() != null) {
+            HookRunner.Result r = HookRunner.run(cfg, "rollback", cfg.hooks().rollback(), vars(j), appToken);
+            HookRunner.log(cfg, "rollback", r);
+            hooks.put("rollback", r.ok() ? "ok" : "failed");
+            r.outputs().forEach((k, val) -> hooks.put("rollback." + k, val));
+        }
+        writeResult("rolled-back", v, prev, why, hooks);
+        deleteJob();
+        busy = false;
+        if (!canGoBack) {
+            setState(AppState.FAILED, "update to " + v + " failed (" + why + ") and there is no previous version to run");
+            writeState();
+            return;
+        }
+        setState(AppState.STOPPED, "rolled back to " + prev);
+        if (Boolean.parseBoolean(j.getOrDefault("wasRunning", "true"))) proceedStart();
+        writeState();
+    }
+
+    /** 바꾼 것이 없거나(앱은 그대로 돈다) 설치 단계에서 실패했다. {@code afterStop} 이면 이전 버전을 다시 띄운다. */
+    private void finishRejected(Map<String, String> j, String why, boolean afterStop) {
+        String v = j.getOrDefault("version", "?");
+        Log.warn(cfg.id(), "update to " + v + " rejected: " + why + " (still on " + j.getOrDefault("previous", "?") + ")");
+        writeResult("rejected", v, j.getOrDefault("previous", ""), why, Map.of());
+        deleteJob();
+        AppLayout.deleteTree(layout.stagingDir());
+        busy = false;
+        if (afterStop) {
+            setState(AppState.STOPPED, "update rejected: " + why);
+            if (Boolean.parseBoolean(j.getOrDefault("wasRunning", "true"))) proceedStart();
+            writeState();
+        }
+    }
+
+    private Map<String, String> vars(Map<String, String> j) {
+        Map<String, String> vars = new LinkedHashMap<>();
+        vars.put("id", cfg.id());
+        vars.put("home", layout.home().toString().replace('\\', '/'));
+        vars.put("version", j.getOrDefault("version", ""));
+        vars.put("from-version", j.getOrDefault("previous", ""));
+        j.forEach((k, v) -> {
+            if (k.startsWith("pre-update.")) vars.put(k, v);
+        });
+        return vars;
+    }
+
+    // ═════════════════════════ 기록 ═════════════════════════
+
+    private void setState(AppState next, String why) {
+        AppState prev = state;
+        state = next;
+        reason = why;
+        phaseSince = Instant.now();
+        if (prev != next) {
+            Log.info(cfg.id(), prev.lower() + " -> " + next.lower() + (why == null || why.isEmpty() ? "" : " (" + why + ")"));
+            peers.stateChanged(cfg.id(), prev, next);
+        }
+    }
+
+    private void stage(Map<String, String> j, String stage) {
+        j.put("stage", stage);
+        writeJob();
+    }
+
+    private synchronized void writeJob() {
+        Map<String, String> j = job;
+        if (j == null) return;
+        try {
+            ConfFile.write(layout.jobFile(), new LinkedHashMap<>(j));
+        } catch (IOException e) {
+            Log.warn(cfg.id(), "cannot write the update job: " + e.getMessage());
+        }
+    }
+
+    private synchronized void deleteJob() {
+        job = null;
+        try {
+            Files.deleteIfExists(layout.jobFile());
+        } catch (IOException e) {
+            Log.warn(cfg.id(), "cannot delete the update job: " + e.getMessage());
+        }
+    }
+
+    private void writeResult(String status, String version, String from, String why, Map<String, String> hooks) {
+        Map<String, String> r = new LinkedHashMap<>();
+        r.put("status", status);
+        r.put("version", version);
+        r.put("from", from);
+        r.put("reason", why);
+        r.put("at", Instant.now().toString());
+        hooks.forEach((k, v) -> r.put("hook." + k, v));
+        lastResult = r;
+        try {
+            ConfFile.write(layout.resultFile(), r);
+        } catch (IOException e) {
+            Log.warn(cfg.id(), "cannot write the update result: " + e.getMessage());
+        }
+    }
+
+    private void writeState() {
+        Map<String, String> s = new LinkedHashMap<>();
+        AppProcess p = proc;
+        s.put("pid", p == null ? "" : String.valueOf(p.pid()));
+        s.put("startInstant", p == null ? "" : p.startInstant().toString());
+        s.put("log", p == null || p.logFile() == null ? "" : p.logFile().toString());
+        s.put("desired", desiredStopped ? "stopped" : "running");
+        s.put("state", state.lower());
+        try {
+            s.put("version", layout.runVersion());
+            layout.writeState(s);
+        } catch (IOException e) {
+            Log.warn(cfg.id(), "cannot write state: " + e.getMessage());
+        }
+    }
+
+    // ═════════════════════════ 스냅샷 ═════════════════════════
+
+    /** API 용 상태 — 어느 스레드에서나. */
+    Map<String, Object> status(boolean detail) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", cfg.id());
+        m.put("state", state.lower());
+        m.put("reason", reason);
+        m.put("since", phaseSince.toString());
+        AppProcess p = proc;
+        m.put("pid", p == null ? null : p.pid());
+        String version;
+        try {
+            version = layout.runVersion();
+        } catch (IOException e) {
+            version = "unknown";
+        }
+        m.put("version", version);
+        m.put("enabled", cfg.enabled());
+        HealthChecker.Result h = lastHealth;
+        Map<String, Object> health = new LinkedHashMap<>();
+        health.put("url", cfg.health().url() == null ? null : cfg.health().url().toString());
+        health.put("lastAt", h == null ? null : h.at().toString());
+        health.put("lastOk", h == null ? null : h.ok());
+        health.put("lastMillis", h == null ? null : h.millis());
+        health.put("lastError", h == null ? null : h.error());
+        health.put("consecutiveFailures", consecutiveFailures);
+        m.put("health", health);
+        m.put("dependsOn", cfg.deps().dependsOn());
+        m.put("waitingFor", state == AppState.WAITING ? waitingFor : List.of());
+        m.put("updateSource", cfg.update().source().name().toLowerCase());
+        m.put("updateAvailable", cfg.updatable() && available());
+        m.put("updating", busy);
+        if (detail) {
+            m.put("home", layout.home().toString());
+            m.put("crashesInWindow", crashes.size());
+            m.put("restartAt", state == AppState.RESTARTING && restartAt != null ? restartAt.toString() : null);
+            m.put("logFile", p == null || p.logFile() == null ? latestLogFile() : p.logFile().toString());
+            m.put("update", updateStatus(false, false));
+        }
+        return m;
+    }
+
+    /** 앱용 API 의 {@code GET /apps/{id}/update} 본문 — DESIGN §9.3. */
+    Map<String, Object> updateStatus(boolean canCheck, boolean canApply) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("appId", cfg.id());
+        m.put("source", cfg.update().source().name().toLowerCase());
+        String cur = cfg.updatable() ? currentVersionText() : null;
+        if (!cfg.updatable()) {
+            try {
+                cur = layout.runVersion();
+            } catch (IOException e) {
+                cur = "unknown";
+            }
+        }
+        m.put("current", cur);
+        Release r = latest;
+        m.put("latest", r == null ? null : r.version().toString());
+        m.put("available", cfg.updatable() && available());
+        m.put("notes", r == null ? null : r.notes());
+        m.put("checkedAt", checkedAt == null ? null : checkedAt.toString());
+        m.put("checkError", checkError);
+        Map<String, String> j = job;
+        m.put("job", j == null ? null : Map.of("version", j.getOrDefault("version", ""), "stage", j.getOrDefault("stage", "")));
+        m.put("lastResult", lastResult.isEmpty() ? null : lastResult);
+        m.put("canCheck", canCheck);
+        m.put("canApply", canApply);
+        return m;
+    }
+
+    private String latestLogFile() {
+        try (Stream<Path> files = Files.list(layout.logsDir())) {
+            return files.filter(f -> f.getFileName().toString().startsWith("stdout-")).max(Path::compareTo)
+                    .map(Path::toString).orElse(null);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    // ═════════════════════════ 작은 도우미 ═════════════════════════
+
+    private static long parseLong(String s) {
+        try {
+            return s == null || s.isBlank() ? 0 : Long.parseLong(s.strip());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private static Duration min(Duration a, Duration b) {
+        return a.compareTo(b) <= 0 ? a : b;
+    }
+
+    private static void sleep(Duration d) {
+        try {
+            Thread.sleep(Math.max(10, d.toMillis()));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+}

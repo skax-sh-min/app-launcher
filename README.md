@@ -1,2 +1,84 @@
 # app-launcher
-app launcher
+
+설정 파일로 등록한 앱(실행 jar)을 **띄우고 · 멈추고 · 주기적으로 살아 있는지 확인하고 · 업데이트**하는 런처 서비스.
+앱과 런처는 별개의 프로세스다 — 런처가 재시작돼도 앱은 계속 돌고, 다시 뜬 런처가 그 앱에 다시 붙는다.
+
+- Java 21, **런타임 의존성 없음**(JDK 만 — HTTP 서버·JSON·cron 까지 직접 구현, 테스트에만 JUnit)
+- 설계와 결정 근거: [docs/DESIGN.md](docs/DESIGN.md)
+
+## 빌드
+
+```
+./mvnw package          # target/app-launcher-<버전>.jar, 테스트 포함(시나리오 20개 약 45초)
+./mvnw package -DskipTests
+```
+
+## 배치
+
+```
+<런처 home>/
+  app-launcher-<버전>.jar
+  launcher.cmd · launcher.sh   Windows · Linux 용 감싸기 (선택)
+  launcher.properties       런처 설정 (없으면 기본값)
+  apps/<id>.properties      앱 하나당 파일 하나
+  launcher.token            관리 API 토큰 (첫 기동 때 생성)
+  logs/launcher-<날짜>.log
+
+<앱 home>/                  앱마다 (설정의 home)
+  versions/<버전>/<jar>     업데이트하는 앱
+  current.txt               지금 실행할 버전
+  logs/stdout-<시각>.log    앱 출력
+  .launcher/                상태·잠금·앱 토큰·업데이트 진행 기록
+```
+
+예제는 [examples/](examples/) — 런처 설정, 업데이트하는 앱(GitHub · 폴더), 실행만 하는 앱, systemd 유닛, WinSW 설정.
+
+## 실행
+
+```
+java -jar app-launcher.jar validate --home DIR    # 설정만 검사
+java -jar app-launcher.jar run --home DIR         # 서비스 본체 (OS 서비스가 띄운다)
+java -jar app-launcher.jar ctl --home DIR status
+java -jar app-launcher.jar ctl --home DIR start|stop|restart <id> [--cascade]
+java -jar app-launcher.jar ctl --home DIR start|stop --all
+java -jar app-launcher.jar ctl --home DIR update check|status <id>
+java -jar app-launcher.jar ctl --home DIR update apply <id> --version X.Y.Z
+java -jar app-launcher.jar ctl --home DIR logs <id> [--tail N]
+```
+
+감싸기 스크립트: Windows 는 `launcher.cmd run`, Linux/macOS 는 `./launcher.sh run` (`ctl status` 등도 같다). `--home` 을 안 주면 스크립트가 있는 폴더가 home 이다.
+
+## 앱 등록 — 최소 설정
+
+실행만 하는 앱:
+
+```properties
+id=my-tool
+home=C:/services/my-tool
+jar.path=my-tool.jar                     # 또는 home 에 my-tool-1.0.0.jar 를 두면 첫 버전으로 설치
+health.url=http://127.0.0.1:9000/health  # 없으면 health.ready-delay(기본 5s) 뒤 RUNNING
+```
+
+업데이트하는 앱은 `update.source=github|folder` 와 `health.url`(새 버전 시험용)이 필요하다. 다른 앱보다 늦게 떠야 하면 `depends-on=<id>`.
+키 전체와 기본값은 DESIGN §4.2.
+
+## 업데이트 흐름
+
+확인 → 받기 → 검증(SHA-256 · jar 안 `build.version` · 시작 클래스) → `pre-update` hook → 앱 중지 → 설치 → `current.txt` 교체 →
+새 버전이 `health.startup-timeout` 안에 200 이면 완료, 아니면 이전 버전으로 되돌리고 `rollback` hook(예: `builtin:restore-sqlite`).
+진행 단계는 `.launcher/update-job.properties` 에 남아, 중간에 런처가 죽어도 다음 기동이 이어서 하거나 버린다.
+
+## 앱 쪽에서 쓰는 API
+
+런처는 앱을 띄울 때 `LAUNCHER_API_URL` · `LAUNCHER_APP_TOKEN` · `LAUNCHER_APP_VERSION` 을 넘긴다. 앱 서버는 그 토큰으로
+
+- `GET  /apps/{id}/update` — 현재·최신 버전, 노트, 마지막 결과, `canCheck`/`canApply`
+- `POST /apps/{id}/update/check`
+- `POST /apps/{id}/update/apply?version=X` (`app-api.allow-apply=true` 일 때만)
+
+를 불러 자기 설정 화면에 업데이트 카드를 그린다. 앱 토큰은 자기 앱의 `/update` 경로만 통과한다.
+런처가 보내는 종료 요청(`shutdown.url`)과 `http:` hook 에는 `X-Launcher-Token` 헤더가 붙는다 — 앱은 이 값을 확인하고 받아들일 것.
+
+## 라이선스
+
+[LICENSE](LICENSE)

@@ -1,0 +1,111 @@
+package com.applauncher;
+
+import com.applauncher.cli.Ctl;
+import com.applauncher.config.AppSet;
+import com.applauncher.config.ConfigException;
+import com.applauncher.config.LauncherSettings;
+import java.io.PrintStream;
+import java.nio.file.Path;
+import java.util.Arrays;
+
+/** 진입점 — {@code run} · {@code ctl ...} · {@code validate} · {@code --version}. DESIGN §9.2. */
+public final class Main {
+
+    static final String USAGE = String.join("\n",
+            "app-launcher - runs registered apps, checks their liveness and applies updates.",
+            "",
+            "  java -jar app-launcher.jar run [--home DIR]          run the launcher service",
+            "  java -jar app-launcher.jar validate [--home DIR]     check the configuration and exit",
+            "  java -jar app-launcher.jar ctl [--home DIR] status [id]",
+            "  java -jar app-launcher.jar ctl [--home DIR] start|stop|restart <id> [--cascade]",
+            "  java -jar app-launcher.jar ctl [--home DIR] start|stop --all",
+            "  java -jar app-launcher.jar ctl [--home DIR] update check|apply <id> [--version X]",
+            "  java -jar app-launcher.jar ctl [--home DIR] update status <id>",
+            "  java -jar app-launcher.jar ctl [--home DIR] logs <id> [--tail N]",
+            "  java -jar app-launcher.jar ctl [--home DIR] rotate-app-token <id>",
+            "  java -jar app-launcher.jar --version",
+            "",
+            "DIR defaults to the current directory. It holds launcher.properties, apps/*.properties and logs/.");
+
+    private Main() {
+    }
+
+    public static String version() {
+        String v = Main.class.getPackage() == null ? null : Main.class.getPackage().getImplementationVersion();
+        return v == null || v.isBlank() ? "dev" : v;
+    }
+
+    public static void main(String[] args) {
+        System.exit(run(args, System.out));
+    }
+
+    static int run(String[] args, PrintStream out) {
+        if (args.length == 0 || args[0].equals("-h") || args[0].equals("--help")) {
+            out.println(USAGE);
+            return args.length == 0 ? 2 : 0;
+        }
+        String[] rest = Arrays.copyOfRange(args, 1, args.length);
+        return switch (args[0]) {
+            case "-v", "--version" -> {
+                out.println("app-launcher " + version());
+                yield 0;
+            }
+            case "run" -> runService(rest, out);
+            case "validate" -> validate(rest, out);
+            case "ctl" -> Ctl.run(rest, out);
+            default -> {
+                out.println("unknown command: " + args[0]);
+                out.println(USAGE);
+                yield 2;
+            }
+        };
+    }
+
+    /** {@code --home DIR} 을 뽑는다. 없으면 현재 폴더. */
+    public static Path home(String[] args) {
+        for (int i = 0; i < args.length - 1; i++) {
+            if (args[i].equals("--home")) return Path.of(args[i + 1]).toAbsolutePath().normalize();
+        }
+        return Path.of("").toAbsolutePath();
+    }
+
+    private static int runService(String[] args, PrintStream out) {
+        LauncherService svc = new LauncherService(home(args), out);
+        try {
+            svc.start();
+        } catch (ConfigException e) {
+            out.println("[launcher] configuration error: " + e.getMessage());
+            return 1;
+        } catch (Exception e) {
+            out.println("[launcher] cannot start: " + e.getMessage());
+            return 1;
+        }
+        Runtime.getRuntime().addShutdownHook(new Thread(svc::stop, "launcher-shutdown"));
+        try {
+            svc.awaitStop();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return 0;
+    }
+
+    private static int validate(String[] args, PrintStream out) {
+        Path home = home(args);
+        try {
+            LauncherSettings s = LauncherSettings.load(home);
+            AppSet set = AppSet.load(s.appsDir(), home);
+            out.println("launcher.properties: ok (api " + s.apiBind() + ":" + s.apiPort() + ")");
+            set.apps().keySet().forEach(id -> out.println("  ok      " + id));
+            set.warnings().forEach((id, ws) -> ws.forEach(w -> out.println("  warning " + id + ": " + w)));
+            set.errors().forEach((id, why) -> out.println("  ERROR   " + id + ": " + why));
+            out.println("start order: " + String.join(" -> ", set.apps().keySet()));
+            return set.errors().isEmpty() ? 0 : 1;
+        } catch (ConfigException e) {
+            out.println("launcher.properties: ERROR " + e.getMessage());
+            return 1;
+        } catch (Exception e) {
+            out.println("ERROR " + e);
+            return 1;
+        }
+    }
+}

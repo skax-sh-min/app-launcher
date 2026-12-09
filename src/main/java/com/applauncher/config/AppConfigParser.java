@@ -1,0 +1,355 @@
+package com.applauncher.config;
+
+import com.applauncher.config.AppConfig.AppApi;
+import com.applauncher.config.AppConfig.Deps;
+import com.applauncher.config.AppConfig.Health;
+import com.applauncher.config.AppConfig.Hooks;
+import com.applauncher.config.AppConfig.OnDependencyFailure;
+import com.applauncher.config.AppConfig.OnHealthFailure;
+import com.applauncher.config.AppConfig.Restart;
+import com.applauncher.config.AppConfig.Run;
+import com.applauncher.config.AppConfig.Schedule;
+import com.applauncher.config.AppConfig.Shutdown;
+import com.applauncher.config.AppConfig.Update;
+import com.applauncher.config.AppConfig.UpdateSource;
+import com.applauncher.util.Cron;
+import com.applauncher.util.Durations;
+import java.net.InetAddress;
+import java.net.URI;
+import java.net.UnknownHostException;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * {@code apps/<id>.properties} 의 키-값을 {@link AppConfig} 로 — 형식·범위·조합을 모두 검증한다(DESIGN §4.3). 오류는 하나로 모아
+ * {@link ConfigException} 으로 던지고, 모르는 키는 경고 목록으로 돌려준다(오타가 조용히 무시되지 않게).
+ */
+public final class AppConfigParser {
+
+    public static final Pattern ID = Pattern.compile("[a-z0-9][a-z0-9-]{0,39}");
+    private static final Pattern REPO = Pattern.compile("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+");
+
+    private static final Set<String> KNOWN = Set.of(
+            "id", "enabled", "home",
+            "run.type", "java.bin", "java.opts", "args", "jar.name", "jar.path", "env-file", "start.on-launcher-start",
+            "depends-on", "depends-on.timeout", "depends-on.on-failure",
+            "health.url", "health.ready-delay", "health.startup-timeout", "health.interval", "health.timeout",
+            "health.failure-threshold", "health.on-failure",
+            "shutdown.url", "shutdown.timeout",
+            "restart.delay", "restart.crash-limit", "restart.crash-window", "restart.on-clean-exit",
+            "update.source", "update.github.repo", "update.github.asset", "update.github.token-env", "update.github.api-base",
+            "update.folder.path", "update.folder.asset", "update.check", "update.apply", "update.keep-versions",
+            "update.verify.build-info", "update.max-size-mb",
+            "app-api.enabled", "app-api.allow-check", "app-api.allow-apply",
+            "hook.pre-update", "hook.post-update", "hook.rollback", "hook.timeout");
+
+    private final Map<String, String> raw;
+    private final String fileId;
+    private final Path launcherHome;
+    private final List<String> errors = new ArrayList<>();
+    private final List<String> warnings = new ArrayList<>();
+
+    private AppConfigParser(Map<String, String> raw, String fileId, Path launcherHome) {
+        this.raw = raw;
+        this.fileId = fileId;
+        this.launcherHome = launcherHome;
+    }
+
+    public record Parsed(AppConfig config, List<String> warnings) {
+    }
+
+    /**
+     * @param fileId      파일 이름에서 {@code .properties} 를 뗀 값 — {@code id} 와 같아야 한다
+     * @param launcherHome 상대 경로 {@code home} 의 기준
+     */
+    public static Parsed parse(Map<String, String> raw, String fileId, Path launcherHome) {
+        AppConfigParser p = new AppConfigParser(raw, fileId, launcherHome);
+        AppConfig c = p.build();
+        if (!p.errors.isEmpty()) throw new ConfigException(p.errors);
+        return new Parsed(c, List.copyOf(p.warnings));
+    }
+
+    private AppConfig build() {
+        for (String k : raw.keySet()) {
+            if (!KNOWN.contains(k) && !k.startsWith("env.")) warnings.add("unknown key '" + k + "' (ignored)");
+        }
+        String id = raw.getOrDefault("id", "").strip();
+        if (!ID.matcher(id).matches()) errors.add("id must match [a-z0-9][a-z0-9-]{0,39}: '" + id + "'");
+        else if (!id.equals(fileId)) errors.add("id '" + id + "' must equal the file name '" + fileId + ".properties'");
+
+        String homeText = raw.getOrDefault("home", "").strip();
+        Path home = null;
+        if (homeText.isEmpty()) errors.add("home is required");
+        else home = launcherHome.resolve(sub(homeText, id, null)).toAbsolutePath().normalize();
+        Path h = home == null ? launcherHome : home;
+
+        boolean enabled = bool("enabled", true);
+
+        // ── 실행 ──
+        String runType = str("run.type", "java-jar");
+        if (!runType.equals("java-jar")) errors.add("run.type '" + runType + "' is not supported yet (java-jar)");
+        String javaBinText = str("java.bin", "");
+        Path javaBin = javaBinText.isEmpty() ? null : Path.of(sub(javaBinText, id, h));
+        String jarName = str("jar.name", "{id}-{version}.jar").replace("{id}", id);
+        if (!jarName.contains("{version}")) errors.add("jar.name must contain {version}: '" + jarName + "'");
+        if (jarName.contains("/") || jarName.contains("\\") || jarName.contains("..")) {
+            errors.add("jar.name must be a file name, not a path: '" + jarName + "'");
+        }
+        String jarPathText = str("jar.path", "");
+        Path jarPath = jarPathText.isEmpty() ? null : h.resolve(sub(jarPathText, id, h)).normalize();
+        Map<String, String> env = new LinkedHashMap<>();
+        raw.forEach((k, v) -> {
+            if (k.startsWith("env.") && k.length() > 4) env.put(k.substring(4), sub(v, id, h));
+        });
+        String envFileText = str("env-file", "");
+        Path envFile = envFileText.isEmpty() ? null : h.resolve(sub(envFileText, id, h)).normalize();
+        Run run = new Run(javaBin, split(sub(str("java.opts", ""), id, h)), split(sub(str("args", ""), id, h)), jarName,
+                jarPath, Map.copyOf(env), envFile, bool("start.on-launcher-start", true));
+
+        // ── 선후 관계 ──
+        List<String> deps = new ArrayList<>(new LinkedHashSet<>(list("depends-on")));
+        for (String d : deps) {
+            if (!ID.matcher(d).matches()) errors.add("depends-on has an invalid app id: '" + d + "'");
+            if (d.equals(id)) errors.add("an app cannot depend on itself");
+        }
+        Deps dependsOn = new Deps(List.copyOf(deps), dur("depends-on.timeout", "300s"),
+                enumOf("depends-on.on-failure", "ignore", OnDependencyFailure.class));
+
+        // ── 상태 확인 ──
+        URI healthUrl = httpUrl("health.url", id, h);
+        Health health = new Health(healthUrl, dur("health.ready-delay", "5s"), dur("health.startup-timeout", "180s"),
+                positive("health.interval", "10s"), positive("health.timeout", "3s"), intIn("health.failure-threshold", 3, 1, 100),
+                enumOf("health.on-failure", "restart", OnHealthFailure.class));
+
+        Shutdown shutdown = new Shutdown(httpUrl("shutdown.url", id, h), dur("shutdown.timeout", "30s"));
+        Restart restart = new Restart(dur("restart.delay", "5s"), intIn("restart.crash-limit", 5, 1, 1000),
+                positive("restart.crash-window", "300s"), bool("restart.on-clean-exit", false));
+
+        // ── 업데이트 ──
+        UpdateSource source = enumOf("update.source", "none", UpdateSource.class);
+        String repo = str("update.github.repo", "");
+        String ghAsset = str("update.github.asset", jarName).replace("{id}", id);
+        String folderAsset = str("update.folder.asset", jarName).replace("{id}", id);
+        URI apiBase = null;
+        Path folder = null;
+        if (source == UpdateSource.GITHUB) {
+            if (!REPO.matcher(repo).matches()) errors.add("update.github.repo must be owner/name: '" + repo + "'");
+            if (!ghAsset.contains("{version}")) errors.add("update.github.asset must contain {version}");
+            apiBase = apiBase(str("update.github.api-base", "https://api.github.com"));
+        }
+        if (source == UpdateSource.FOLDER) {
+            String f = str("update.folder.path", "");
+            if (f.isEmpty()) errors.add("update.folder.path is required when update.source=folder");
+            else folder = h.resolve(sub(f, id, h)).normalize();
+            if (!folderAsset.contains("{version}")) errors.add("update.folder.asset must contain {version}");
+        }
+        Schedule check = schedule(source == UpdateSource.NONE ? "manual" : str("update.check", "cron:0 9 * * *"));
+        String apply = str("update.apply", "manual");
+        if (!apply.equals("manual") && !apply.equals("auto")) errors.add("update.apply must be manual or auto: '" + apply + "'");
+        Update update = new Update(source, repo, ghAsset, str("update.github.token-env", ""), apiBase, folder, folderAsset,
+                check, apply.equals("auto"), intIn("update.keep-versions", 3, 1, 100), bool("update.verify.build-info", true),
+                intIn("update.max-size-mb", 1024, 1, 16384) * 1024L * 1024L);
+
+        AppApi appApi = new AppApi(bool("app-api.enabled", true), bool("app-api.allow-check", true),
+                bool("app-api.allow-apply", false));
+
+        Hooks hooks = new Hooks(hook("hook.pre-update", id, h), hook("hook.post-update", id, h), hook("hook.rollback", id, h),
+                positive("hook.timeout", "120s"));
+
+        // ── 조합 규칙 ──
+        if (source != UpdateSource.NONE) {
+            if (jarPath != null) errors.add("jar.path cannot be used with update.source=" + source.name().toLowerCase(Locale.ROOT)
+                    + " — updates install into versions/ (remove jar.path or set update.source=none)");
+            if (healthUrl == null) errors.add("health.url is required when updates are enabled (the new version is trialled with it)");
+        }
+        if (hooks.rollback() != null && hooks.rollback().kind() == HookSpec.Kind.HTTP) {
+            errors.add("hook.rollback cannot be http: — the app is stopped while it runs (use cmd: or builtin:)");
+        }
+        if (source == UpdateSource.NONE && (hooks.preUpdate() != null || hooks.postUpdate() != null || hooks.rollback() != null)) {
+            warnings.add("hooks are ignored because update.source=none");
+        }
+        return new AppConfig(id, enabled, home, run, health, shutdown, restart, dependsOn, update, appApi, hooks);
+    }
+
+    // ── 값 읽기 ──
+
+    private String str(String key, String def) {
+        String v = raw.get(key);
+        return v == null || v.isBlank() ? def : v.strip();
+    }
+
+    private boolean bool(String key, boolean def) {
+        String v = raw.get(key);
+        if (v == null || v.isBlank()) return def;
+        return switch (v.strip().toLowerCase(Locale.ROOT)) {
+            case "true", "yes", "on" -> true;
+            case "false", "no", "off" -> false;
+            default -> {
+                errors.add(key + " must be true or false: '" + v + "'");
+                yield def;
+            }
+        };
+    }
+
+    private Duration dur(String key, String def) {
+        try {
+            return Durations.parse(str(key, def));
+        } catch (IllegalArgumentException e) {
+            errors.add(key + ": " + e.getMessage());
+            return Durations.parse(def);
+        }
+    }
+
+    private Duration positive(String key, String def) {
+        Duration d = dur(key, def);
+        if (d.isZero()) {
+            errors.add(key + " must be greater than 0");
+            return Durations.parse(def);
+        }
+        return d;
+    }
+
+    private int intIn(String key, int def, int min, int max) {
+        String v = raw.get(key);
+        if (v == null || v.isBlank()) return def;
+        try {
+            int n = Integer.parseInt(v.strip());
+            if (n < min || n > max) throw new NumberFormatException();
+            return n;
+        } catch (NumberFormatException e) {
+            errors.add(key + " must be a whole number " + min + "-" + max + ": '" + v + "'");
+            return def;
+        }
+    }
+
+    private <E extends Enum<E>> E enumOf(String key, String def, Class<E> type) {
+        String v = str(key, def);
+        try {
+            return Enum.valueOf(type, v.toUpperCase(Locale.ROOT).replace('-', '_'));
+        } catch (IllegalArgumentException e) {
+            List<String> names = new ArrayList<>();
+            for (E c : type.getEnumConstants()) names.add(c.name().toLowerCase(Locale.ROOT));
+            errors.add(key + " must be one of " + names + ": '" + v + "'");
+            return Enum.valueOf(type, def.toUpperCase(Locale.ROOT));
+        }
+    }
+
+    private List<String> list(String key) {
+        List<String> out = new ArrayList<>();
+        for (String s : str(key, "").split(",")) {
+            if (!s.isBlank()) out.add(s.strip());
+        }
+        return out;
+    }
+
+    private URI httpUrl(String key, String id, Path home) {
+        String v = str(key, "");
+        if (v.isEmpty()) return null;
+        try {
+            URI u = URI.create(sub(v, id, home));
+            if (u.getHost() == null || (!"http".equals(u.getScheme()) && !"https".equals(u.getScheme()))) {
+                throw new IllegalArgumentException();
+            }
+            return u;
+        } catch (IllegalArgumentException e) {
+            errors.add(key + " must be an http(s) URL: '" + v + "'");
+            return null;
+        }
+    }
+
+    private URI apiBase(String v) {
+        try {
+            URI u = URI.create(v.endsWith("/") ? v.substring(0, v.length() - 1) : v);
+            if ("https".equals(u.getScheme()) && u.getHost() != null) return u;
+            if ("http".equals(u.getScheme()) && isLoopback(u.getHost())) return u;   // 테스트용 로컬 서버
+            errors.add("update.github.api-base must be https (http only for loopback): '" + v + "'");
+        } catch (IllegalArgumentException e) {
+            errors.add("update.github.api-base is not a URL: '" + v + "'");
+        }
+        return null;
+    }
+
+    static boolean isLoopback(String host) {
+        if (host == null) return false;
+        if (host.equals("localhost")) return true;
+        try {
+            return InetAddress.getByName(host).isLoopbackAddress() && host.matches("[0-9.:\\[\\]]+");
+        } catch (UnknownHostException e) {
+            return false;
+        }
+    }
+
+    private Schedule schedule(String v) {
+        if (v.equals("manual")) return Schedule.MANUAL;
+        if (v.startsWith("interval:")) {
+            try {
+                Duration d = Durations.parse(v.substring(9));
+                if (d.compareTo(Duration.ofMinutes(1)) < 0) throw new IllegalArgumentException("at least 1m");
+                return new Schedule("interval", d, null);
+            } catch (IllegalArgumentException e) {
+                errors.add("update.check interval: " + e.getMessage());
+                return Schedule.MANUAL;
+            }
+        }
+        if (v.startsWith("cron:")) {
+            try {
+                Cron.parse(v.substring(5));
+                return new Schedule("cron", null, v.substring(5).strip());
+            } catch (IllegalArgumentException e) {
+                errors.add("update.check cron: " + e.getMessage());
+                return Schedule.MANUAL;
+            }
+        }
+        errors.add("update.check must be manual, interval:<duration> or cron:<5 fields>: '" + v + "'");
+        return Schedule.MANUAL;
+    }
+
+    private HookSpec hook(String key, String id, Path home) {
+        try {
+            String v = raw.get(key);
+            return HookSpec.parse(v == null ? null : sub(v, id, home));
+        } catch (IllegalArgumentException e) {
+            errors.add(key + ": " + e.getMessage());
+            return null;
+        }
+    }
+
+    /** 설정 시점에 정해지는 치환 — {@code ${id}}, {@code ${home}}. 나머지는 실행 때(hook). */
+    private static String sub(String v, String id, Path home) {
+        String out = v.replace("${id}", id);
+        if (home != null) out = out.replace("${home}", home.toString().replace('\\', '/'));
+        return out;
+    }
+
+    /** 공백으로 나누되 큰따옴표 안은 한 덩어리 — {@code java.opts} · {@code args} · builtin 매개변수. */
+    public static List<String> split(String s) {
+        List<String> out = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        boolean quoted = false;
+        boolean any = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '"') {
+                quoted = !quoted;
+                any = true;
+            } else if (Character.isWhitespace(c) && !quoted) {
+                if (any) out.add(cur.toString());
+                cur.setLength(0);
+                any = false;
+            } else {
+                cur.append(c);
+                any = true;
+            }
+        }
+        if (any) out.add(cur.toString());
+        return out;
+    }
+}

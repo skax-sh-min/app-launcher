@@ -1,0 +1,262 @@
+package com.applauncher.api;
+
+import com.applauncher.config.AppConfig;
+import com.applauncher.supervisor.AppManager;
+import com.applauncher.supervisor.OpResult;
+import com.applauncher.util.Json;
+import com.applauncher.util.Log;
+import com.applauncher.util.Tokens;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.Executors;
+import java.util.function.Supplier;
+
+/**
+ * 로컬 관리 API — DESIGN §9.1 · §9.3. JDK {@code com.sun.net.httpserver} 위에, 모든 요청에 {@code Authorization: Bearer <토큰>}.
+ *
+ * <ul>
+ *   <li>관리자 토큰({@code launcher.token}) — 모든 경로.</li>
+ *   <li>앱 범위 토큰({@code <앱 home>/.launcher/app.token}) — 자기 앱의 {@code /apps/{id}/update} 경로만. check·apply 는 앱 설정의
+ *       {@code app-api.allow-check}/{@code allow-apply} 가 켜져 있어야 한다.</li>
+ * </ul>
+ */
+public final class ApiServer {
+
+    private final AppManager manager;
+    private final String adminToken;
+    private final String version;
+    private final Instant startedAt = Instant.now();
+    private HttpServer server;
+
+    public ApiServer(AppManager manager, String adminToken, String version) {
+        this.manager = manager;
+        this.adminToken = adminToken;
+        this.version = version;
+    }
+
+    public int start(String bind, int port) throws IOException {
+        server = HttpServer.create(new InetSocketAddress(bind, port), 32);
+        server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        server.createContext("/", this::handle);
+        server.start();
+        return server.getAddress().getPort();
+    }
+
+    public void stop() {
+        if (server != null) server.stop(1);
+    }
+
+    private enum Caller { ADMIN, APP, NONE }
+
+    private void handle(HttpExchange ex) throws IOException {
+        try (ex) {
+            String method = ex.getRequestMethod();
+            String path = ex.getRequestURI().getPath();
+            Map<String, String> query = query(ex.getRequestURI().getRawQuery());
+            List<String> seg = new ArrayList<>(Arrays.asList(path.replaceAll("^/+|/+$", "").split("/")));
+            if (seg.size() == 1 && seg.get(0).isEmpty()) seg.clear();
+            String token = bearer(ex);
+            String appId = seg.size() >= 2 && seg.get(0).equals("apps") ? seg.get(1) : null;
+            Caller caller = Tokens.equal(adminToken, token) ? Caller.ADMIN
+                    : appId != null && manager.appTokenValid(appId, token) ? Caller.APP : Caller.NONE;
+            if (caller == Caller.NONE) {
+                send(ex, 401, Map.of("code", "unauthorized", "message", "missing or wrong bearer token"));
+                return;
+            }
+            route(ex, method, seg, query, caller);
+        } catch (RuntimeException e) {
+            Log.error(null, "api error: " + e);
+            try {
+                send(ex, 500, Map.of("code", "internal", "message", String.valueOf(e.getMessage())));
+            } catch (IOException ignored) {
+                // 연결이 이미 닫혔다
+            }
+        }
+    }
+
+    private void route(HttpExchange ex, String method, List<String> seg, Map<String, String> q, Caller caller) throws IOException {
+        // 앱 토큰은 /apps/{own}/update 만
+        boolean updatePath = seg.size() >= 3 && seg.get(0).equals("apps") && seg.get(2).equals("update");
+        if (caller == Caller.APP && !updatePath) {
+            send(ex, 403, Map.of("code", "forbidden", "message", "an app token may only use /apps/{its id}/update"));
+            return;
+        }
+        String key = method + " /" + String.join("/", seg.stream().map(s -> s.isEmpty() ? s : "*").toList());
+        String id = seg.size() >= 2 ? seg.get(1) : null;
+        switch (seg.size()) {
+            case 1 -> {
+                if (method.equals("GET") && seg.get(0).equals("launcher")) {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("version", version);
+                    m.put("startedAt", startedAt.toString());
+                    m.put("configErrors", manager.configErrors());
+                    send(ex, 200, m);
+                    return;
+                }
+                if (method.equals("GET") && seg.get(0).equals("apps")) {
+                    send(ex, 200, Map.of("apps", manager.list()));
+                    return;
+                }
+            }
+            case 2 -> {
+                if (seg.get(0).equals("apps") && method.equals("POST") && id.equals("start-all")) {
+                    op(ex, manager::startAllApps);
+                    return;
+                }
+                if (seg.get(0).equals("apps") && method.equals("POST") && id.equals("stop-all")) {
+                    op(ex, manager::stopAllApps);
+                    return;
+                }
+                if (seg.get(0).equals("apps") && method.equals("GET")) {
+                    Optional<Map<String, Object>> d = manager.detail(id);
+                    if (d.isEmpty()) send(ex, 404, Map.of("code", "unknown-app", "message", "no app named " + id));
+                    else send(ex, 200, d.get());
+                    return;
+                }
+            }
+            case 3 -> {
+                if (seg.get(0).equals("apps") && method.equals("POST")) {
+                    switch (seg.get(2)) {
+                        case "start" -> {
+                            op(ex, () -> manager.start(id));
+                            return;
+                        }
+                        case "stop" -> {
+                            op(ex, () -> manager.stop(id, "true".equals(q.get("cascade"))));
+                            return;
+                        }
+                        case "restart" -> {
+                            op(ex, () -> manager.restart(id));
+                            return;
+                        }
+                        case "rotate-app-token" -> {
+                            op(ex, () -> manager.rotateAppToken(id));
+                            return;
+                        }
+                        default -> {
+                        }
+                    }
+                }
+                if (seg.get(0).equals("apps") && method.equals("GET") && seg.get(2).equals("update")) {
+                    Optional<Map<String, Object>> u = manager.updateStatus(id);
+                    if (u.isEmpty()) send(ex, 404, Map.of("code", "unknown-app", "message", "no app named " + id));
+                    else send(ex, 200, u.get());
+                    return;
+                }
+                if (seg.get(0).equals("apps") && method.equals("GET") && seg.get(2).equals("logs")) {
+                    logs(ex, id, q);
+                    return;
+                }
+            }
+            case 4 -> {
+                if (seg.get(0).equals("apps") && seg.get(2).equals("update") && method.equals("POST")) {
+                    Optional<AppConfig> cfg = manager.config(id);
+                    if (cfg.isEmpty()) {
+                        send(ex, 404, Map.of("code", "unknown-app", "message", "no app named " + id));
+                        return;
+                    }
+                    if (seg.get(3).equals("check")) {
+                        if (caller == Caller.APP && !cfg.get().appApi().allowCheck()) {
+                            send(ex, 403, Map.of("code", "forbidden", "message", "app-api.allow-check is off"));
+                            return;
+                        }
+                        op(ex, () -> manager.checkUpdate(id));
+                        return;
+                    }
+                    if (seg.get(3).equals("apply")) {
+                        if (caller == Caller.APP && !cfg.get().appApi().allowApply()) {
+                            send(ex, 403, Map.of("code", "forbidden", "message", "app-api.allow-apply is off"));
+                            return;
+                        }
+                        op(ex, () -> manager.applyUpdate(id, q.get("version")));
+                        return;
+                    }
+                }
+            }
+            default -> {
+            }
+        }
+        send(ex, 404, Map.of("code", "not-found", "message", "no such endpoint: " + key));
+    }
+
+    private void op(HttpExchange ex, Supplier<OpResult> action) throws IOException {
+        OpResult r = action.get();
+        send(ex, r.status(), r.body());
+    }
+
+    private void logs(HttpExchange ex, String id, Map<String, String> q) throws IOException {
+        Optional<String> f = manager.logFile(id);
+        if (manager.config(id).isEmpty()) {
+            send(ex, 404, Map.of("code", "unknown-app", "message", "no app named " + id));
+            return;
+        }
+        int tail = 200;
+        try {
+            tail = Math.max(1, Math.min(5000, Integer.parseInt(q.getOrDefault("tail", "200"))));
+        } catch (NumberFormatException ignored) {
+            // 기본값
+        }
+        List<String> lines = f.isPresent() && Files.isRegularFile(Path.of(f.get())) ? tail(Path.of(f.get()), tail) : List.of();
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("file", f.orElse(null));
+        m.put("lines", lines);
+        send(ex, 200, m);
+    }
+
+    /** 파일 끝의 줄 몇 개 — 끝에서 최대 1MB 만 읽는다. */
+    static List<String> tail(Path file, int n) throws IOException {
+        try (RandomAccessFile raf = new RandomAccessFile(file.toFile(), "r")) {
+            long len = raf.length();
+            long start = Math.max(0, len - 1_048_576);
+            byte[] buf = new byte[(int) (len - start)];
+            raf.seek(start);
+            raf.readFully(buf);
+            String[] all = new String(buf, StandardCharsets.UTF_8).split("\\R");
+            int from = Math.max(start > 0 ? 1 : 0, all.length - n);
+            return List.of(all).subList(Math.min(from, all.length), all.length);
+        }
+    }
+
+    private static String bearer(HttpExchange ex) {
+        String h = ex.getRequestHeaders().getFirst("Authorization");
+        if (h == null || !h.startsWith("Bearer ")) return null;
+        return h.substring(7).strip();
+    }
+
+    private static Map<String, String> query(String raw) {
+        Map<String, String> m = new LinkedHashMap<>();
+        if (raw == null || raw.isEmpty()) return m;
+        for (String part : raw.split("&")) {
+            int eq = part.indexOf('=');
+            String k = URLDecoder.decode(eq < 0 ? part : part.substring(0, eq), StandardCharsets.UTF_8);
+            String v = eq < 0 ? "" : URLDecoder.decode(part.substring(eq + 1), StandardCharsets.UTF_8);
+            m.put(k, v);
+        }
+        return m;
+    }
+
+    private static void send(HttpExchange ex, int status, Object body) throws IOException {
+        byte[] bytes = Json.write(body).getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        ex.getResponseHeaders().set("Cache-Control", "no-store");
+        ex.sendResponseHeaders(status, bytes.length);
+        try (OutputStream out = ex.getResponseBody()) {
+            out.write(bytes);
+        }
+    }
+}
