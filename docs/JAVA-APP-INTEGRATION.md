@@ -41,9 +41,15 @@ com.applauncher:app-launcher-integration:0.1.0
 mvn install -DskipTests
 ```
 
+`mvn package`는 `integration/target/`에 jar를 생성하지만 별도의 버전이 붙은 pom 파일은
+생성하지 않는다. pom 원본은 `integration/pom.xml`이다. `mvn install`을 실행하면 jar와 pom이
+기본적으로 `~/.m2/repository/com/applauncher/app-launcher-integration/0.1.0/`에 설치된다.
+로컬 Maven 저장소 경로를 변경했다면 해당 경로를 확인한다.
+
 다른 개발 PC나 앱 빌드 환경에서는 `integration/target/app-launcher-integration-0.1.0.jar`와
-`integration/pom.xml`을 앱 저장소에 함께 둔다. 예를 들어 파일 기반 저장소를 쓸 경우 파일을
-아래 구조로 배치한다.
+`integration/pom.xml`을 앱 저장소에 함께 둔다. 예를 들어 파일 기반 Maven 저장소를 쓸 경우
+pom 원본을 `app-launcher-integration-0.1.0.pom`으로 이름을 바꿔 복사하고, 파일을 아래 구조로
+배치한다. 버전이 달라지면 디렉터리와 두 파일의 버전도 함께 바꾼다.
 
 ```text
 libs/maven/
