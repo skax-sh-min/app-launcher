@@ -18,7 +18,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
-/** {@code ctl ...} — 같은 home 의 {@code launcher.properties} · {@code launcher.token} 으로 관리 API 를 부른다. DESIGN §9.2. */
+/** {@code --ctl ...} — 같은 home 의 {@code launcher.properties} · {@code launcher.token} 으로 관리 API 를 부른다. DESIGN §9.2. */
 public final class Ctl {
 
     private Ctl() {
@@ -44,7 +44,7 @@ public final class Ctl {
             }
         }
         if (a.isEmpty()) {
-            out.println("ctl needs a command (status, start, stop, restart, update, logs, rotate-app-token)");
+            out.println("--ctl needs a command (status, start, stop, restart, update, logs, rotate-app-token)");
             return 2;
         }
         String method;
@@ -138,7 +138,7 @@ public final class Ctl {
     }
 
     private static int need(PrintStream out, String usage) {
-        out.println("usage: ctl " + usage);
+        out.println("usage: --ctl " + usage);
         return 2;
     }
 

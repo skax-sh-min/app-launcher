@@ -17,7 +17,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.concurrent.CountDownLatch;
 
 /**
- * 런처 서비스 본체 — 설정을 읽고, 앱마다 supervisor 를 띄우고, 관리 API 를 연다. {@code java -jar app-launcher.jar run} 이 이것을 돈다.
+ * 런처 서비스 본체 — 설정을 읽고, 앱마다 supervisor 를 띄우고, 관리 API 를 연다. {@code java -jar app-launcher.jar --run} 이 이것을 돈다.
  * 테스트는 이 클래스를 직접 만들어 {@link #start()} · {@link #stop()} 한다.
  */
 public final class LauncherService {

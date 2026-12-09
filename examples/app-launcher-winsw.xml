@@ -4,7 +4,7 @@
   <name>app-launcher</name>
   <description>Runs registered apps, checks liveness, applies updates.</description>
   <executable>java</executable>
-  <arguments>-jar "%BASE%\app-launcher.jar" run --home "%BASE%"</arguments>
+  <arguments>-jar "%BASE%\app-launcher.jar" --run --home "%BASE%"</arguments>
   <workingdirectory>%BASE%</workingdirectory>
   <onfailure action="restart" delay="10 sec"/>
   <log mode="roll-by-size"><sizeThreshold>10240</sizeThreshold><keepFiles>5</keepFiles></log>

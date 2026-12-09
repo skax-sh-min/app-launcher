@@ -6,7 +6,7 @@ After=network-online.target
 [Service]
 User=applauncher
 WorkingDirectory=/opt/app-launcher
-ExecStart=/usr/bin/java -jar /opt/app-launcher/app-launcher.jar run --home /opt/app-launcher
+ExecStart=/usr/bin/java -jar /opt/app-launcher/app-launcher.jar --run --home /opt/app-launcher
 Restart=on-failure
 # Only the launcher is stopped with the service; apps are separate processes (DESIGN §5.4, §9.4)
 KillMode=process
