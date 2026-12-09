@@ -6,13 +6,14 @@
 - Java 21, **런타임 의존성 없음**(JDK 만 — HTTP 서버·JSON·cron 까지 직접 구현, 테스트에만 JUnit)
 - 설계와 결정 근거: [docs/DESIGN.md](docs/DESIGN.md)
 - 타깃 앱 개발자를 위한 API 계약: [docs/TARGET-APP-API.md](docs/TARGET-APP-API.md)
+- 타 Java 앱의 연동 절차: [docs/JAVA-APP-INTEGRATION.md](docs/JAVA-APP-INTEGRATION.md)
 
 ## 빌드
 
-Maven 다중 모듈이다 — 런처 본체(`launcher`)와 앱에 넣는 연동 라이브러리 둘(`client` · `spring-boot-starter`, [DESIGN §9.5](docs/DESIGN.md)).
+Maven 다중 모듈이다 — 런처 본체(`launcher`)와 앱에 넣는 연동 라이브러리 하나(`integration`, [DESIGN §9.5](docs/DESIGN.md)).
 
 ```
-./mvnw package          # 세 모듈 모두, 테스트 포함(런처 시나리오 약 1분)
+./mvnw package          # 두 모듈 모두, 테스트 포함(런처 시나리오 약 1분)
 ./mvnw package -DskipTests
 ./mvnw install -DskipTests   # 라이브러리를 로컬 Maven 저장소(~/.m2)에 넣는다 — 앱이 의존성으로 쓰려면
 ```
@@ -20,16 +21,15 @@ Maven 다중 모듈이다 — 런처 본체(`launcher`)와 앱에 넣는 연동 
 | 산출물 | 무엇 |
 |---|---|
 | `launcher/target/app-launcher-<버전>.jar` | 런처 — 실행 jar |
-| `client/target/app-launcher-client-<버전>.jar` | 앱용 라이브러리(JDK 만): 런처 앱용 API 클라이언트, 런처 요청 확인, 정지 확인 |
-| `spring-boot-starter/target/app-launcher-spring-boot-starter-<버전>.jar` | Spring Boot 앱용 자동 설정: 정지 확인·정상 종료 엔드포인트와 보안 체인 |
+| `integration/target/app-launcher-integration-<버전>.jar` | 앱용 라이브러리(jar 하나, 실행 의존성 없음): 런처 앱용 API 클라이언트·런처 요청 확인·정지 확인(JDK 만) + Spring Boot 자동 설정(정지 확인·정상 종료 엔드포인트와 보안 체인). 앱에 동봉할 때는 `integration/pom.xml` 과 두 파일만 옮기면 된다 — 부모 pom 이 없다 |
 
 ## 앱에서 쓰기 (Spring Boot)
 
 ```xml
 <dependency>
     <groupId>com.applauncher</groupId>
-    <artifactId>app-launcher-spring-boot-starter</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <artifactId>app-launcher-integration</artifactId>
+    <version>0.1.0</version>
 </dependency>
 ```
 

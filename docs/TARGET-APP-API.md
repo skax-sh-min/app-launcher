@@ -17,8 +17,8 @@
 | 런처 → 앱 | 정상 종료 | 선택. 특히 Windows에서 권장 |
 | 앱 서버 → 런처 | 자기 앱의 업데이트 조회·확인·적용·취소 | 선택. 앱의 업데이트 화면에 사용 |
 
-Java 앱은 이 문서의 계약을 직접 구현하는 대신 연동 라이브러리를 쓸 수 있다 — JDK 전용 `app-launcher-client`와
-Spring Boot용 `app-launcher-spring-boot-starter`([설계 문서](DESIGN.md) §9.5). 스타터는 정지 확인·종료 엔드포인트
+Java 앱은 이 문서의 계약을 직접 구현하는 대신 연동 라이브러리 `app-launcher-integration`을 쓸 수 있다 — jar 하나에
+JDK 전용 클라이언트와 Spring Boot 자동 설정(스타터)이 함께 들어 있다([Java 앱 연동 가이드](JAVA-APP-INTEGRATION.md), [설계 문서](DESIGN.md) §9.5). 스타터는 정지 확인·종료 엔드포인트
 (`/internal/launcher/stop-check`, `/internal/launcher/shutdown`)와 보호 규칙, 앱용 API 클라이언트를 제공하고 앱은 "지금 바쁜가"만
 `StopGuard`로 알려 준다. 다른 언어·프레임워크의 앱은 아래 계약을 직접 구현한다.
 
@@ -32,18 +32,18 @@ Java 앱은 아래 라이브러리로 HTTP 계약을 직접 구현하지 않아�
 
 | Maven artifact | 용도 |
 |---|---|
-| `com.applauncher:app-launcher-client` | JDK 전용 앱용 API 클라이언트, 런처 요청 인증, `StopGuard` |
-| `com.applauncher:app-launcher-spring-boot-starter` | Spring Boot 3·4 MVC 자동 설정. 위 client를 포함하며 정지 확인·종료 엔드포인트와 보안을 구성 |
+| `com.applauncher:app-launcher-integration` | `com.applauncher.client` — JDK 전용 앱용 API 클라이언트, 런처 요청 인증, `StopGuard`. `com.applauncher.spring` — Spring Boot 3·4 MVC 자동 설정(정지 확인·종료 엔드포인트와 보안). 실행 의존성 없음 |
 
-저장소를 통한 배포 전에는 프로젝트 루트에서 `mvn install -DskipTests`로 두 모듈을 로컬
-Maven 저장소에 설치한 뒤 앱의 `pom.xml`에 의존성을 추가한다. 현재 버전은 `0.1.0-SNAPSHOT`이다.
-아래는 Spring Boot 앱의 의존성 예다.
+공개 Maven 저장소에는 아직 없다. `mvn package -DskipTests` 로 만든 jar 와 `integration/pom.xml` 두 파일을 앱 저장소의
+파일 기반 Maven 저장소(`libs/maven/com/applauncher/app-launcher-integration/<버전>/` — pom 의 `<repositories>` 에
+`file://${project.basedir}/libs/maven`)에 넣거나, 개발 중이면 `mvn install` 로 로컬 저장소에 넣는다. pom 에 부모·BOM 가져오기가 없어
+두 파일 외에 받을 것이 없다. 현재 버전은 `0.1.0`이다. 아래는 의존성 예다.
 
 ```xml
 <dependency>
     <groupId>com.applauncher</groupId>
-    <artifactId>app-launcher-spring-boot-starter</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <artifactId>app-launcher-integration</artifactId>
+    <version>0.1.0</version>
 </dependency>
 ```
 

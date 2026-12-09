@@ -76,8 +76,7 @@
 | Maven 모듈 (artifactId) | 무엇 | 의존성 |
 |---|---|---|
 | `launcher` (`app-launcher`) | 런처 서비스 본체 — 실행 jar | 없음 (JDK) |
-| `client` (`app-launcher-client`) | 앱이 넣는 연동 라이브러리 — 런처 앱용 API 클라이언트, 정지 확인·종료 요청의 확인 규칙 (§9.5) | 없음 (JDK) |
-| `spring-boot-starter` (`app-launcher-spring-boot-starter`) | Spring Boot 앱용 자동 설정 — 엔드포인트·보안 체인·빈 등록 (§9.5) | `app-launcher-client` + Spring Boot (provided) |
+| `integration` (`app-launcher-integration`) | 앱이 넣는 연동 라이브러리 — jar 하나에 JDK 전용 클라이언트(`com.applauncher.client`: 런처 앱용 API, 정지 확인·종료 요청의 확인 규칙)와 Spring Boot 자동 설정(`com.applauncher.spring`: 엔드포인트·보안 체인·빈 등록) (§9.5). **부모 pom 을 상속하지 않는다** — 루트는 묶어서 빌드할 뿐이다 | 실행 의존성 없음 (Spring Boot 는 provided) |
 
 아래는 `launcher` 모듈 안의 패키지다.
 
@@ -122,7 +121,7 @@
 | 로그 회전 | 직접 구현 (날짜별 파일 + 보존 일수) | 단순하다 |
 | (2단계) 웹 관리 화면 | 미정 — 정적 HTML + API 호출로 라이브러리 없이 가능한지 먼저 본다 | |
 
-런처(`launcher` 모듈)의 라이브러리는 **0개**다. 앱에 넣는 `client` 도 JDK 만 쓴다(앱의 의존성 충돌을 만들지 않게). Spring 은 `spring-boot-starter` 모듈에서 앱이 이미 가진 것을 `provided` 로 쓴다.
+런처(`launcher` 모듈)의 라이브러리는 **0개**다. 앱에 넣는 `integration` 의 클라이언트 쪽도 JDK 만 쓴다(앱의 의존성 충돌을 만들지 않게). 자동 설정 쪽의 Spring 은 앱이 이미 가진 것을 `provided` 로 쓴다.
 
 ---
 
@@ -755,13 +754,15 @@ java -jar app-launcher.jar --version
 
 ---
 
-### 9.5 앱 연동 라이브러리 (`app-launcher-client` · 스타터)
+### 9.5 앱 연동 라이브러리 (`app-launcher-integration`)
 
 **왜**: §7.6 의 엔드포인트(정지 확인·정상 종료)와 그 보호 규칙(루프백만, 프록시 거절, 토큰 상수 시간 비교, 토큰이 없으면 404), §9.3 앱용 API 클라이언트(루프백 확인·짧은 타임아웃·캐시·사유 읽기)는 **앱마다 똑같다**. 앱마다 직접 구현하면 보안 규칙이 앱마다 갈라지고, 약속을 바꿀 때 모든 앱을 따로 고쳐야 한다. 그래서 이 저장소에서 jar 로 만들어 앱이 의존성으로 넣는다. 앱마다 다른 것은 **"지금 바쁜가" 판정**과 **화면의 업데이트 카드**뿐이다.
 
 라이브러리는 선택이다 — 런처 쪽 약속은 여전히 §7.6 의 HTTP URL 세 개라서, 라이브러리를 안 쓰는 앱(다른 언어, 다른 프레임워크)도 같은 계약을 직접 구현하면 된다(`docs/TARGET-APP-API.md`).
 
-**`app-launcher-client`** (JDK 만, Java 17 — Spring Boot 3 앱도 쓸 수 있게)
+jar 하나(`com.applauncher:app-launcher-integration`, Java 17 — Spring Boot 3 앱도 쓸 수 있게)에 두 패키지가 있다. Spring 이 없는 앱은 클라이언트 패키지만 쓰면 된다 — 자동 설정 클래스는 Spring Boot 가 `AutoConfiguration.imports` 를 읽을 때만 로드된다.
+
+**클라이언트** (`com.applauncher.client` — JDK 만)
 
 | 클래스 | 역할 |
 |---|---|
@@ -771,7 +772,7 @@ java -jar app-launcher.jar --version
 | `StopGuard` | 앱이 구현하는 한 가지 — "지금 멈추면 안 되면 사유, 괜찮으면 빈 값". 여러 개를 둘 수 있다 |
 | `StopCheck` | `StopGuard` 들을 물어 `{"ready":…,"reason":…}` 를 만든다. 첫 "바쁨" 의 사유를 쓴다. guard 가 예외를 던지면 **바쁨**으로 본다(판정할 수 없으면 멈추지 않는다, §7.3) |
 
-**`app-launcher-spring-boot-starter`** (Spring Boot 3·4, Spring MVC)
+**자동 설정** (`com.applauncher.spring` — Spring Boot 3·4, Spring MVC. 이하 "스타터")
 
 - 자동 설정이 등록하는 것:
   - `LauncherClient` 빈 (`@ConditionalOnMissingBean`)
@@ -791,7 +792,11 @@ java -jar app-launcher.jar --version
 - 앱이 할 일: 의존성 추가 · `StopGuard` 빈(바쁜 작업마다) · (선택) 업데이트 카드 — `LauncherClient` 를 주입받아 관리자 전용 엔드포인트에서 부른다. 앱 전용 필터(예: 모든 URL 에 걸린 자동 로그인 필터)가 `{base-path}/**` 를 막으면 앱이 그 필터에서 그 경로를 빼야 한다 — 스타터는 앱의 필터를 알 수 없다.
 - 하지 않는 것: 화면(카드)·관리자 권한 판정 — 앱마다 화면 기술과 권한 모델이 다르다.
 
-**배포**: 두 jar 는 이 저장소의 릴리즈에 올리고, 앱은 그 jar 를 받아 쓴다. 지금은 Maven 저장소에 올리지 않으므로 개발 PC 에서는 `./mvnw install` 로 로컬 저장소(`~/.m2`)에 넣어 앱이 `0.1.0-SNAPSHOT` 같은 버전으로 참조한다. 앱의 정식 빌드가 다른 PC·폐쇄망에서 돌게 되면 그때 GitHub Packages 나 사내 저장소를 정한다(§12).
+**배포 — jar 하나 · pom 하나**: 처음엔 `client`·`spring-boot-starter`·부모 pom 의 다섯 파일이었다. Maven 은 의존성의 pom 을 읽을 때 그 **부모 pom 과 `<scope>import</scope>` BOM 까지** 받으려 하므로, 공개 저장소에 없는 이 라이브러리를 앱 저장소에 동봉하거나 폐쇄망으로 옮길 때 파일이 늘고 하나만 빠져도 앱 빌드가 멈춘다. 그래서 한 모듈로 합치고 그 pom 은 **부모도 BOM 가져오기도 두지 않으며** Spring 버전을 직접 적는다(전부 `provided` — 앱에 전이되는 의존성 0). 결과는 `integration/target/app-launcher-integration-<버전>.jar` 와 `integration/pom.xml`(→ `app-launcher-integration-<버전>.pom`) 두 파일이다.
+
+- 공개 Maven 저장소에는 아직 올리지 않는다(§12). 앱은 두 파일을 **파일 기반 Maven 저장소**(`libs/maven/com/applauncher/app-launcher-integration/<버전>/`)로 동봉하고 pom `<repositories>` 에 `file://${project.basedir}/libs/maven` 을 둔다 — RAG-Agent 가 그렇게 한다. 사내 미러를 쓰는 폐쇄망은 `settings.xml` 의 `<mirrorOf>*</mirrorOf>` 가 그 파일 저장소까지 가로채므로 `*,!<그 저장소 id>` 로 뺀다.
+- **릴리즈 버전만 내보낸다**(SNAPSHOT 금지) — 같은 이름으로 내용이 바뀌면 각 PC 의 `~/.m2` 사본이 남고, 앱 릴리즈가 어느 라이브러리로 빌드됐는지 알 수 없다.
+- 개발 중에는 `./mvnw install` 로 `~/.m2` 에 넣어 앱에서 시험해도 된다.
 
 **호환**: 런처와 라이브러리의 약속은 §7.6·§9.3 의 HTTP 계약이다. 라이브러리 버전과 런처 버전은 따로 올라가도 되도록 계약은 **필드 추가만** 한다(모르는 필드는 양쪽 모두 무시한다).
 
@@ -809,7 +814,7 @@ java -jar app-launcher.jar --version
 | `LauncherWatchdog` | 삭제 (§5.4 원칙과 반대) |
 | `Min-Launcher-Protocol`, `RAG_SUPERVISED`, `RAG_LAUNCHER_*` | 삭제. 약속이 HTTP 엔드포인트로 바뀐다 |
 | `/api/v1/health` | 그대로 liveness 로 쓴다 |
-| 신규 | `app-launcher-spring-boot-starter` 의존성 — `GET /internal/launcher/stop-check`, `POST /internal/launcher/shutdown`(§7.6, §9.5). 앱이 구현하는 것은 `StopGuard` 둘(문서 인덱싱 · 임베딩 재생성)과 종료 감사 기록뿐이다. 앱은 업데이트를 위해 백업하지 않는다 |
+| 신규 | `app-launcher-integration` 의존성 — `GET /internal/launcher/stop-check`, `POST /internal/launcher/shutdown`(§7.6, §9.5). 앱이 구현하는 것은 `StopGuard` 둘(문서 인덱싱 · 임베딩 재생성)과 종료 감사 기록뿐이다. 앱은 업데이트를 위해 백업하지 않는다 |
 
 - 배치(`versions/`, `current.txt`)가 같아서 기존 설치본은 앱 설정 파일만 만들면 등록된다. `jar.name=rag-agent-{version}.jar`.
 - 앱 설정 예:
@@ -826,7 +831,7 @@ java -jar app-launcher.jar --version
 
 ### 10.1.1 앱 쪽 구현 규칙 (RAG-Agent, md2docu 공통)
 
-아래 규칙 중 앞의 둘은 `app-launcher-client`(§9.5)가 지킨다 — 라이브러리를 쓰는 앱은 화면과 권한만 맞추면 된다.
+아래 규칙 중 앞의 둘은 연동 라이브러리의 클라이언트(§9.5)가 지킨다 — 라이브러리를 쓰는 앱은 화면과 권한만 맞추면 된다.
 
 - 런처 호출은 **앱 서버에서만** 한다. 앱 토큰을 템플릿·JS·로그에 내보내지 않는다.
 - 런처가 응답하지 않으면 카드에 "런처에 연결할 수 없음"을 보이고 앱 동작에는 영향을 주지 않는다(타임아웃 짧게, 3초).
@@ -839,7 +844,7 @@ java -jar app-launcher.jar --version
 - 정상 종료 엔드포인트(선택, Windows 운영이면 권장).
 - 릴리즈에 jar + `.sha256` 을 올리는 스크립트 (RAG-Agent `release.sh` 의 해당 부분을 참고).
 - DB 가 없으므로 `backup.paths` 는 비워 둔다(롤백은 jar 만). 긴 변환 작업이 있으면 `stop-check.url` 을 구현한다.
-- Spring Boot 앱이면 `app-launcher-spring-boot-starter` 를 넣는다(§9.5) — 정지 확인·정상 종료가 따라온다.
+- Spring Boot 앱이면 `app-launcher-integration` 을 넣는다(§9.5) — 정지 확인·정상 종료가 따라온다.
 - (선택) 설정 화면에 업데이트 카드: §10.1.1 규칙대로 런처 앱용 API 를 부른다(스타터의 `LauncherClient`).
 
 ### 10.3 새 앱을 등록하는 최소 조건
@@ -873,7 +878,7 @@ java -jar app-launcher.jar --version
 
 결정이 필요한 것들. 결정하면 해당 절을 고치고 여기서 지운다.
 
-- **연동 라이브러리의 배포 저장소** (§9.5): 지금은 개발 PC 의 `./mvnw install` 로만 쓴다. 앱을 다른 PC·폐쇄망에서 빌드하게 되면 GitHub Packages(받을 때도 토큰 필요) · 사내 저장소 · 앱 저장소에 jar 동봉 중에서 정한다.
+- **연동 라이브러리의 배포 저장소** (§9.5): 지금은 앱 저장소에 jar·pom 두 파일을 동봉한다. 앱이 늘면 Maven Central(받는 쪽 인증 없음, 사내 미러가 보통 이미 프록시한다)에 올리고 동봉을 지우는 것이 다음 단계다. GitHub Packages 는 받을 때도 토큰이 필요해 고르지 않는다.
 
 참고 (우선순위 낮음): Windows 서비스 래퍼(WinSW 등)가 자식 프로세스를 Job Object 로 묶어 함께 죽이는지 — 문제가 되면 그때 확인한다.
 
@@ -892,7 +897,7 @@ java -jar app-launcher.jar --version
 | 데이터 백업의 주체 | 런처. 백업할 폴더/파일을 앱 설정 `backup.paths` 에 적고, 없으면 데이터 백업은 없다. 앱이 정지한 뒤 복사한다 | §7.1, §7.4 |
 | 앱의 백업 엔드포인트(`pre-update` http hook) | 없앤다. `http:`·`builtin:` hook 도 없애고 `cmd:` 만 남긴다 | §8 |
 | 정지 전 확인 | `stop-check.url` 을 10초마다 묻는다. 기본 한도 30분(`0` = 무제한), 넘기면 아무것도 바꾸지 않고 거절. 대기 중 취소 가능, 관리자만 `force` | §7.3 |
-| 앱 쪽 연동 | 앱마다 직접 구현하지 않고 이 저장소의 jar(`app-launcher-client` JDK 전용 + `app-launcher-spring-boot-starter`)를 넣는다. 런처 쪽 약속은 HTTP 계약 그대로라 라이브러리는 선택이다 | §2.1, §9.5 |
+| 앱 쪽 연동 | 앱마다 직접 구현하지 않고 이 저장소의 jar 하나(`app-launcher-integration` — JDK 전용 클라이언트 + Spring Boot 자동 설정)를 넣는다. 런처 쪽 약속은 HTTP 계약 그대로라 라이브러리는 선택이다 | §2.1, §9.5 |
 
 ---
 

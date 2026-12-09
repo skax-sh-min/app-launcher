@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <!--
+      앱에 넣는 연동 라이브러리 — jar 하나, pom 하나 (DESIGN §9.5).
+
+      일부러 부모(<parent>)도 BOM 가져오기(<scope>import</scope>)도 두지 않는다. 앱이 이 jar 를 쓸 때 Maven 은 이 pom 을
+      읽으면서 부모 pom 과 가져온 BOM 까지 받으려 한다 — 그러면 앱이 함께 받아야 할 파일이 늘고, 폐쇄망·동봉 저장소에서는
+      그 하나가 없어서 빌드가 멈춘다. 그래서 버전은 모두 이 파일에 직접 적는다.
+
+      Spring 은 앱이 이미 가진 것을 쓴다 — 전부 provided 라 앱에 전이되지 않는다(실행 의존성 0).
+      Spring 이 없는 앱은 com.applauncher.client 만 쓰면 된다: 자동 설정(com.applauncher.spring)은 Spring Boot 가
+      AutoConfiguration.imports 를 읽을 때만 로드된다.
+    -->
+    <groupId>com.applauncher</groupId>
+    <artifactId>app-launcher-integration</artifactId>
+    <version>0.1.0</version>
+    <packaging>jar</packaging>
+
+    <name>app-launcher-integration</name>
+    <description>Library for apps run by app-launcher: the JDK-only app API client and request checks, plus Spring Boot auto-configuration for the stop-check and shutdown endpoints and their security chain.</description>
+
+    <licenses>
+        <license>
+            <name>Apache License, Version 2.0</name>
+            <url>https://www.apache.org/licenses/LICENSE-2.0</url>
+        </license>
+    </licenses>
+
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
+        <!-- Spring Boot 3 (Java 17) 앱도 쓸 수 있게 17 -->
+        <maven.compiler.release>17</maven.compiler.release>
+
+        <!-- 컴파일·시험에 쓰는 Spring 버전 (Spring Boot 4.2.0 이 관리하는 값). 앱에는 전이되지 않는다 -->
+        <spring-boot.version>4.2.0</spring-boot.version>
+        <spring-framework.version>7.1.0</spring-framework.version>
+        <spring-security.version>7.2.0</spring-security.version>
+        <jakarta-servlet.version>6.1.0</jakarta-servlet.version>
+        <junit.version>5.12.2</junit.version>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-autoconfigure</artifactId>
+            <version>${spring-boot.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-webmvc</artifactId>
+            <version>${spring-framework.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>jakarta.servlet</groupId>
+            <artifactId>jakarta.servlet-api</artifactId>
+            <version>${jakarta-servlet.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-config</artifactId>
+            <version>${spring-security.version}</version>
+            <scope>provided</scope>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-web</artifactId>
+            <version>${spring-security.version}</version>
+            <scope>provided</scope>
+            <optional>true</optional>
+        </dependency>
+
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>${junit.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <version>${spring-boot.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-test</artifactId>
+            <version>${spring-security.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.14.1</version>
+                <configuration>
+                    <compilerArgs>
+                        <arg>-Xlint:all,-serial,-processing,-options</arg>
+                    </compilerArgs>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.5.4</version>
+                <configuration>
+                    <redirectTestOutputToFile>true</redirectTestOutputToFile>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <version>3.4.2</version>
+                <configuration>
+                    <archive>
+                        <manifest>
+                            <addDefaultImplementationEntries>true</addDefaultImplementationEntries>
+                        </manifest>
+                    </archive>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

@@ -6,7 +6,7 @@
 
     <groupId>com.applauncher</groupId>
     <artifactId>app-launcher-parent</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>0.1.0</version>
     <packaging>pom</packaging>
 
     <name>app-launcher (parent)</name>
@@ -15,27 +15,20 @@
     <!-- DESIGN §2.1 · §9.5 -->
     <modules>
         <module>launcher</module>
-        <module>client</module>
-        <module>spring-boot-starter</module>
+        <!-- 앱에 넣는 연동 라이브러리. 부모를 상속하지 않는다(앱이 이 pom 하나만 받으면 되게) — 묶어서 빌드할 뿐이다 -->
+        <module>integration</module>
     </modules>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <junit.version>5.12.2</junit.version>
-        <!-- 앱에 들어가는 라이브러리(client · starter)를 컴파일하고 시험하는 Spring Boot 버전. 스타터는 provided 로만 쓴다 -->
-        <spring-boot.version>4.2.0</spring-boot.version>
         <!-- 시나리오 테스트(진짜 자식 프로세스)는 기본 실행에 포함한다. 빼려면 -Dtest.excludedGroups=scenario -->
         <test.excludedGroups></test.excludedGroups>
     </properties>
 
     <dependencyManagement>
         <dependencies>
-            <dependency>
-                <groupId>com.applauncher</groupId>
-                <artifactId>app-launcher-client</artifactId>
-                <version>${project.version}</version>
-            </dependency>
             <dependency>
                 <groupId>org.junit.jupiter</groupId>
                 <artifactId>junit-jupiter</artifactId>
