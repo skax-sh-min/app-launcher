@@ -20,7 +20,34 @@ java -version
 
 ## 2. 런처 파일 설치
 
-### 배포 jar 사용
+### 설치 ZIP 사용 (권장)
+
+`launcher/target/app-launcher-<버전>-install.zip` 또는 배포된 설치 ZIP을 원하는 설치 디렉터리에
+푼다. ZIP에는 `launcher.cmd`, `launcher.sh`, `app-launcher-<버전>.jar`만 들어 있다. Windows와
+Linux/macOS에서 각 파일의 실행 스크립트를 사용한다.
+
+```text
+Windows: C:\services\app-launcher\
+Linux:   /opt/app-launcher/
+```
+
+압축을 푼 뒤 설치 디렉터리에서 기본 구조를 만든다.
+
+```powershell
+.\launcher.cmd --install
+```
+
+Linux/macOS:
+
+```sh
+./launcher.sh --install
+```
+
+`--install`은 기본 `launcher.properties`가 없을 때만 생성하고 `apps/`, `logs/` 디렉터리를
+만든다. 기존 설정과 앱 파일은 덮어쓰지 않는다. `launcher.token`은 설치 시 만들지 않고
+런처를 처음 실행할 때 생성한다.
+
+### 배포 jar만 사용
 
 배포된 `app-launcher-<버전>.jar`를 받아 설치 디렉터리에 둔다. 예를 들어:
 
@@ -44,6 +71,7 @@ mvn package
 런처 jar 산출물은 `launcher/target/app-launcher-<버전>.jar`다. `integration` 산출물은 타깃 앱에
 넣는 라이브러리이며 런처 서비스 실행 파일이 아니다. 앱 쪽 라이브러리 배포는
 [Java 앱 연동 가이드](JAVA-APP-INTEGRATION.md)를 참고한다.
+패키징이 끝나면 바로 설치할 수 있는 `launcher/target/app-launcher-<버전>-install.zip`도 생성된다.
 
 ### 런처 home 구조
 
@@ -85,7 +113,7 @@ on-shutdown=leave-running
 
 상대 경로는 런처 home 기준이다. `on-shutdown=leave-running`이면 런처 서비스가 종료되어도 앱은
 계속 실행된다. 서비스 중지와 함께 앱도 중지하려면 `stop-apps`로 설정하거나 서비스 중지 전에
-`ctl stop --all`을 실행한다.
+`--ctl stop --all`을 실행한다.
 
 기본 API 주소와 보안 주의:
 
@@ -140,44 +168,128 @@ backup.paths=data
 바꾼다.
 
 ```powershell
-java -jar C:\services\app-launcher\app-launcher-0.1.0.jar validate --home C:\services\app-launcher
+java -jar C:\services\app-launcher\app-launcher-0.1.0.jar --validate --home C:\services\app-launcher
 ```
 
 검사 결과에 각 앱의 `ok`, 경고 또는 `ERROR`가 표시된다. 오류가 있으면 해당 앱 설정을 수정한 뒤
-다시 검사한다.
+다시 검사한다. 기존 `validate`, `run`, `ctl`, `add-app` 명령도 호환성을 위해 사용할 수 있다.
 
 런처를 포그라운드에서 시험 실행한다.
 
 ```powershell
-java -jar C:\services\app-launcher\app-launcher-0.1.0.jar run --home C:\services\app-launcher
+java -jar C:\services\app-launcher\app-launcher-0.1.0.jar --run --home C:\services\app-launcher
 ```
 
 다른 터미널에서 상태를 조회한다.
 
 ```powershell
-java -jar C:\services\app-launcher\app-launcher-0.1.0.jar ctl --home C:\services\app-launcher status
+java -jar C:\services\app-launcher\app-launcher-0.1.0.jar --ctl --home C:\services\app-launcher status
 ```
 
 서비스로 등록하기 전 상태와 로그를 확인하고, 이상이 없으면 `Ctrl+C`로 시험 실행을 종료한다.
 기본 `on-shutdown=leave-running`에서는 이때 앱 프로세스가 계속 살아 있을 수 있다. 다시 시험할
-때 앱도 내리려면 종료 전에 `ctl stop --all`을 실행한다. 그렇지 않으면 다음 런처 기동 때 기존 앱에
+때 앱도 내리려면 종료 전에 `--ctl stop --all`을 실행한다. 그렇지 않으면 다음 런처 기동 때 기존 앱에
 다시 붙는다.
 
 설치 디렉터리의 wrapper를 이용할 수도 있다.
 
 ```powershell
-.\launcher.cmd validate
-.\launcher.cmd run
-.\launcher.cmd ctl status
+.\launcher.cmd --validate
+.\launcher.cmd --run
+.\launcher.cmd --ctl status
 ```
 
-Linux/macOS에서는 실행 권한을 준 뒤 `./launcher.sh validate`, `./launcher.sh run`,
-`./launcher.sh ctl status`를 사용한다.
+Linux/macOS에서는 실행 권한을 준 뒤 `./launcher.sh --validate`, `./launcher.sh --run`,
+`./launcher.sh --ctl status`를 사용한다.
+버전은 `launcher.cmd --version` 또는 `launcher.cmd -v`로 확인한다. Linux/macOS에서도
+`./launcher.sh --version` 또는 `./launcher.sh -v`를 사용할 수 있다.
 
-## 6. OS 서비스 등록
+## 6. 앱 설정 초안 생성
 
-서비스는 런처만 실행한다. 앱 프로세스는 런처가 별도로 관리한다. 서비스 계정에 런처 home,
+설치 디렉터리에서 다음 명령을 실행하면 앱 ID와 포트를 차례로 묻는다.
+
+```powershell
+.\launcher.cmd --add-app
+```
+
+Linux/macOS:
+
+```sh
+./launcher.sh --add-app
+```
+
+앱 ID는 `[a-z0-9][a-z0-9-]{0,39}` 형식이어야 하며 포트는 `1`부터 `65535`까지 입력한다.
+명령은 설정 파일을 `apps.dir`(기본 `apps/`) 아래 `<app-id>.properties`로 생성하고 그 위치를
+출력한다. 같은 이름의 파일이 있으면 덮어쓰지 않고 종료한다.
+
+생성 파일에는 `id`, 기본 앱 home, jar 경로, `env.SERVER_PORT`, 입력 포트의
+`health.url=http://127.0.0.1:<port>/health`가 들어간다. 이 값은 시작점일 뿐이다. 출력된 경로의
+파일을 열어 실제 jar 이름, 앱이 읽는 환경변수, health 경로, 업데이트·백업 설정 등을 사용자가
+직접 수정한 뒤 `--validate`를 다시 실행한다.
+
+## 7. OS 서비스 등록
+
+서비스는 런처만 실행한다. 앱 프로세스는 런처가 별도로 관리한다. 서비스 실행 계정에 런처 home,
 앱 home, 설정 파일 및 데이터 경로의 필요한 권한만 부여한다.
+
+### 현재 사용자 계정으로 실행
+
+전용 서비스 계정을 만들지 않으려면 아래 방법을 사용한다. 런처 home과 앱 파일은 현재 사용자가
+읽고 쓸 수 있는 경로에 둔다.
+
+#### Linux: systemd 사용자 서비스
+
+`systemd --user` 서비스는 로그인한 사용자 권한으로 실행되며 시스템 유닛의 `User=` 설정은 필요 없다.
+런처를 사용자의 home 아래 `app-launcher/`에 설치한 예시는 다음과 같다.
+
+사용자 유닛 디렉터리를 만든다.
+
+```sh
+mkdir -p ~/.config/systemd/user
+```
+
+`~/.config/systemd/user/app-launcher.service` 파일에 다음 내용을 저장한다.
+
+```ini
+[Unit]
+Description=app-launcher
+
+[Service]
+WorkingDirectory=%h/app-launcher
+ExecStart=%h/app-launcher/launcher.sh --run
+Restart=on-failure
+KillMode=process
+
+[Install]
+WantedBy=default.target
+```
+
+현재 사용자로 서비스를 활성화하고 시작한다.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now app-launcher
+systemctl --user status app-launcher
+journalctl --user -u app-launcher -f
+```
+
+이 방식은 기본적으로 사용자 세션이 시작된 뒤 실행된다. 로그아웃 상태에서도 부팅 시 자동 시작해야
+하면 관리자 권한으로 linger를 활성화한다.
+
+```sh
+sudo loginctl enable-linger "$USER"
+```
+
+#### Windows: WinSW를 현재 사용자로 실행
+
+WinSW 서비스는 기본적으로 `LocalSystem` 계정으로 실행된다. 현재 사용자로 실행하려면 WinSW 서비스를
+설치한 뒤 `services.msc`에서 `app-launcher` 서비스의 **속성 → 로그온**을 열고 **다음 계정으로 로그온**
+을 선택한다. 로컬 계정은 `.\사용자이름`, 도메인 계정은 `도메인\사용자이름`을 입력하고 해당 계정의
+암호를 지정한 다음 서비스를 다시 시작한다. 암호를 XML 설정 파일에 저장하지 않는다.
+
+서비스 계정은 런처 home과 앱 경로에 필요한 권한이 있어야 하며, Windows에서 해당 계정에
+**서비스로 로그온** 권한이 필요할 수 있다. 서비스는 대화형 사용자 세션과 분리되어 실행되므로
+매핑된 네트워크 드라이브 대신 절대 경로를 사용한다.
 
 ### Linux: systemd
 
@@ -199,7 +311,7 @@ sudo chown -R applauncher:applauncher /opt/app-launcher
 ```ini
 User=applauncher
 WorkingDirectory=/opt/app-launcher
-ExecStart=/usr/bin/java -jar /opt/app-launcher/app-launcher.jar run --home /opt/app-launcher
+ExecStart=/usr/bin/java -jar /opt/app-launcher/app-launcher.jar --run --home /opt/app-launcher
 Restart=on-failure
 KillMode=process
 ```
@@ -244,13 +356,13 @@ WinSW가 서비스 중지 때 자식 프로세스를 함께 종료하는지는 �
 한다. `on-shutdown=leave-running`은 런처가 앱에 중지를 요청하지 않는다는 뜻이지, OS 서비스
 래퍼가 앱 프로세스에 영향을 주지 않는다는 보장은 아니다.
 
-## 7. 운영 점검 및 변경
+## 8. 운영 점검 및 변경
 
 서비스 기동 뒤 설치 경로의 wrapper 또는 jar로 앱 상태를 확인한다.
 
 ```text
-launcher.cmd ctl status                 # Windows
-./launcher.sh ctl status                # Linux/macOS
+launcher.cmd --ctl status                 # Windows
+./launcher.sh --ctl status                # Linux/macOS
 ```
 
 상태가 `CONFIG_ERROR` 또는 `FAILED`이면 런처 로그, 앱 설정, 앱 stdout 파일을 확인한다.
@@ -258,7 +370,7 @@ launcher.cmd ctl status                 # Windows
 현재 1단계에서는 런처 재시작 후 반영된다.
 
 런처 자체는 자동 업데이트되지 않는다. 새 런처 버전으로 교체할 때는 서비스를 중지하고 jar를
-교체한 뒤 서비스를 다시 시작한다. 이와 별개로 `ctl update`는 등록된 **타깃 앱**을 업데이트한다.
+교체한 뒤 서비스를 다시 시작한다. 이와 별개로 `--ctl update`는 등록된 **타깃 앱**을 업데이트한다.
 
 ## 관련 문서
 

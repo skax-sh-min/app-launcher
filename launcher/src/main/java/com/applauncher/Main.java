@@ -1,29 +1,35 @@
 package com.applauncher;
 
 import com.applauncher.cli.Ctl;
+import com.applauncher.cli.LauncherInstall;
 import com.applauncher.config.AppSet;
 import com.applauncher.config.ConfigException;
 import com.applauncher.config.LauncherSettings;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Arrays;
 
-/** 진입점 — {@code run} · {@code ctl ...} · {@code validate} · {@code --version}. DESIGN §9.2. */
+/** 진입점 — {@code --run} · {@code --install} · {@code --add-app} · {@code --ctl ...} · {@code --validate} · {@code --version}. */
 public final class Main {
 
     static final String USAGE = String.join("\n",
             "app-launcher - runs registered apps, checks their liveness and applies updates.",
             "",
-            "  java -jar app-launcher.jar run [--home DIR]          run the launcher service",
-            "  java -jar app-launcher.jar validate [--home DIR]     check the configuration and exit",
-            "  java -jar app-launcher.jar ctl [--home DIR] status [id]",
-            "  java -jar app-launcher.jar ctl [--home DIR] start|stop|restart <id> [--cascade]",
-            "  java -jar app-launcher.jar ctl [--home DIR] start|stop --all",
-            "  java -jar app-launcher.jar ctl [--home DIR] update check|apply|cancel <id> [--version X] [--force]",
-            "  java -jar app-launcher.jar ctl [--home DIR] update status <id>",
-            "  java -jar app-launcher.jar ctl [--home DIR] logs <id> [--tail N]",
-            "  java -jar app-launcher.jar ctl [--home DIR] rotate-app-token <id>",
-            "  java -jar app-launcher.jar --version",
+            "  java -jar app-launcher.jar --run [--home DIR]        run the launcher service",
+            "  java -jar app-launcher.jar --install [--home DIR]    create the launcher-home layout",
+            "  java -jar app-launcher.jar --add-app [--home DIR]    create an app configuration interactively",
+            "  java -jar app-launcher.jar --validate [--home DIR]   check the configuration and exit",
+            "  java -jar app-launcher.jar --ctl [--home DIR] status [id]",
+            "  java -jar app-launcher.jar --ctl [--home DIR] start|stop|restart <id> [--cascade]",
+            "  java -jar app-launcher.jar --ctl [--home DIR] start|stop --all",
+            "  java -jar app-launcher.jar --ctl [--home DIR] update check|apply|cancel <id> [--version X] [--force]",
+            "  java -jar app-launcher.jar --ctl [--home DIR] update status <id>",
+            "  java -jar app-launcher.jar --ctl [--home DIR] logs <id> [--tail N]",
+            "  java -jar app-launcher.jar --ctl [--home DIR] rotate-app-token <id>",
+            "  java -jar app-launcher.jar --version | -v",
             "",
             "DIR defaults to the current directory. It holds launcher.properties, apps/*.properties and logs/.");
 
@@ -50,9 +56,13 @@ public final class Main {
                 out.println("app-launcher " + version());
                 yield 0;
             }
-            case "run" -> runService(rest, out);
-            case "validate" -> validate(rest, out);
-            case "ctl" -> Ctl.run(rest, out);
+            case "--run", "run" -> runService(rest, out);
+            case "--install" -> onlyHomeOption(rest) ? LauncherInstall.install(home(rest), out) : usageError(out, "--install [--home DIR]");
+            case "--add-app", "add-app" -> onlyHomeOption(rest)
+                    ? LauncherInstall.addApp(home(rest), new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8)), out)
+                    : usageError(out, "--add-app [--home DIR]");
+            case "--validate", "validate" -> validate(rest, out);
+            case "--ctl", "ctl" -> Ctl.run(rest, out);
             default -> {
                 out.println("unknown command: " + args[0]);
                 out.println(USAGE);
@@ -67,6 +77,21 @@ public final class Main {
             if (args[i].equals("--home")) return Path.of(args[i + 1]).toAbsolutePath().normalize();
         }
         return Path.of("").toAbsolutePath();
+    }
+
+    private static boolean onlyHomeOption(String[] args) {
+        boolean found = false;
+        for (int i = 0; i < args.length; i++) {
+            if (!args[i].equals("--home") || found || i + 1 >= args.length) return false;
+            found = true;
+            i++;
+        }
+        return true;
+    }
+
+    private static int usageError(PrintStream out, String usage) {
+        out.println("usage: " + usage);
+        return 2;
     }
 
     private static int runService(String[] args, PrintStream out) {

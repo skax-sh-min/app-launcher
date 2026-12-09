@@ -1,5 +1,5 @@
 @echo off
-rem app-launcher wrapper: launcher.cmd run ^| ctl status ^| validate ...
+rem app-launcher wrapper: launcher.cmd --run ^| --ctl status ^| --validate ...
 rem Runs the newest app-launcher-<version>.jar next to this file, with this folder as --home unless one is given.
 rem (app-launcher-integration-*.jar is the library for apps, not the launcher.)
 setlocal

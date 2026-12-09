@@ -1,5 +1,5 @@
 #!/bin/sh
-# app-launcher wrapper: ./launcher.sh run | ctl status | validate ...
+# app-launcher wrapper: ./launcher.sh --run | --ctl status | --validate ...
 # Runs the newest app-launcher-<version>.jar next to this file, with this folder as --home unless one is given.
 # (app-launcher-integration-*.jar is the library for apps, not the launcher.)
 HERE=$(cd "$(dirname "$0")" && pwd)

@@ -22,6 +22,7 @@ Maven 다중 모듈이다 — 런처 본체(`launcher`)와 앱에 넣는 연동 
 | 산출물 | 무엇 |
 |---|---|
 | `launcher/target/app-launcher-<버전>.jar` | 런처 — 실행 jar |
+| `launcher/target/app-launcher-<버전>-install.zip` | 설치 묶음 — `launcher.cmd`, `launcher.sh`, 런처 jar만 포함 |
 | `integration/target/app-launcher-integration-<버전>.jar` | 앱용 라이브러리(jar 하나, 실행 의존성 없음): 런처 앱용 API 클라이언트·런처 요청 확인·정지 확인(JDK 만) + Spring Boot 자동 설정(정지 확인·정상 종료 엔드포인트와 보안 체인). 앱에 동봉할 때는 `integration/pom.xml` 과 두 파일만 옮기면 된다 — 부모 pom 이 없다 |
 
 ## 앱에서 쓰기 (Spring Boot)
@@ -71,17 +72,20 @@ class IndexingStopGuard implements StopGuard {          // 끊으면 안 되는 
 ## 실행
 
 ```
-java -jar app-launcher.jar validate --home DIR    # 설정만 검사
-java -jar app-launcher.jar run --home DIR         # 서비스 본체 (OS 서비스가 띄운다)
-java -jar app-launcher.jar ctl --home DIR status
-java -jar app-launcher.jar ctl --home DIR start|stop|restart <id> [--cascade]
-java -jar app-launcher.jar ctl --home DIR start|stop --all
-java -jar app-launcher.jar ctl --home DIR update check|status <id>
-java -jar app-launcher.jar ctl --home DIR update apply <id> --version X.Y.Z
-java -jar app-launcher.jar ctl --home DIR logs <id> [--tail N]
+java -jar app-launcher.jar --validate --home DIR  # 설정만 검사
+java -jar app-launcher.jar --run --home DIR       # 서비스 본체 (OS 서비스가 띄운다)
+java -jar app-launcher.jar --ctl --home DIR status
+java -jar app-launcher.jar --ctl --home DIR start|stop|restart <id> [--cascade]
+java -jar app-launcher.jar --ctl --home DIR start|stop --all
+java -jar app-launcher.jar --ctl --home DIR update check|status <id>
+java -jar app-launcher.jar --ctl --home DIR update apply <id> --version X.Y.Z
+java -jar app-launcher.jar --ctl --home DIR logs <id> [--tail N]
+java -jar app-launcher.jar --add-app --home DIR   # 대화형 앱 설정 생성
 ```
 
-감싸기 스크립트: Windows 는 `launcher.cmd run`, Linux/macOS 는 `./launcher.sh run` (`ctl status` 등도 같다). `--home` 을 안 주면 스크립트가 있는 폴더가 home 이다.
+감싸기 스크립트: Windows 는 `launcher.cmd --run`, Linux/macOS 는 `./launcher.sh --run` (`--ctl status` 등도 같다). `--home` 을 안 주면 스크립트가 있는 폴더가 home 이다.
+설치 ZIP을 푼 뒤 `launcher.cmd --install` 또는 `./launcher.sh --install`로 기본 디렉터리 구조를 만들고, `--add-app`으로 앱 설정 초안을 생성할 수 있다. 자세한 내용은 [설치 가이드](docs/INSTALLATION.md).
+기존 `run`, `ctl`, `add-app`, `validate` 명령도 호환성을 위해 계속 사용할 수 있다.
 
 ## 앱 등록 — 최소 설정
 

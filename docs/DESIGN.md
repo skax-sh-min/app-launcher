@@ -62,7 +62,7 @@
                 │      │  └──── HealthMonitor ── GET liveness URL                   │
                 │      └─────── ProcessControl ── start / stop / kill tree / adopt  │
                 │                                                                  │
-                │   ControlApi (127.0.0.1, 토큰) ◄── CLI `launcher ctl ...`        │
+                │   ControlApi (127.0.0.1, 토큰) ◄── CLI `launcher --ctl ...`      │
                 └──────────────────────────────────────────────────────────────────┘
                           │ 자식 프로세스 (stdout/stderr 는 파일로 직접)
                           ▼
@@ -91,7 +91,7 @@
 | `hooks` | `cmd:` hook 실행 |
 | `layout` | 앱 home 의 `versions/`, `current.txt`, 오래된 버전 정리 |
 | `api` | 로컬 관리 HTTP API (JDK `com.sun.net.httpserver`) |
-| `cli` | `launcher run` (서비스 본체), `launcher ctl ...` (API 호출) |
+| `cli` | `launcher --run` (서비스 본체), `launcher --ctl ...` (API 호출) |
 | `state` | 앱별 상태 파일 읽기·쓰기 (pid, 시작 시각, 버전, 마지막 결과) |
 
 ### 2.2 기술 선택
@@ -357,7 +357,7 @@ health.url=http://127.0.0.1:28091/health          # 없으면 health.ready-delay
 
 > 구현: 종료 요청에는 `X-Launcher-Token: <앱 토큰>` 헤더가 붙는다 — 앱은 이 값이 `LAUNCHER_APP_TOKEN` 과 같을 때만 종료하면 된다(아무나 앱을 끄지 못하게). 경고는 "한 번"이 아니라 그런 종료마다 남는다.
 
-런처 서비스가 멈출 때(OS 서비스 중지)는 기본적으로 **앱을 멈추지 않는다**(§5.4). 앱까지 멈추려면 `launcher ctl stop --all` 을 먼저 하거나 `launcher.properties` 의 `on-shutdown=stop-apps` (기본 `leave-running`).
+런처 서비스가 멈출 때(OS 서비스 중지)는 기본적으로 **앱을 멈추지 않는다**(§5.4). 앱까지 멈추려면 `launcher --ctl stop --all` 을 먼저 하거나 `launcher.properties` 의 `on-shutdown=stop-apps` (기본 `leave-running`).
 
 ### 5.4 런처가 재시작될 때 — 다시 붙기 (adopt)
 
@@ -393,7 +393,7 @@ health.url=http://127.0.0.1:28091/health          # 없으면 health.ready-delay
 - 다시 붙기(§5.4): 이미 돌고 있는 앱은 순서와 관계없이 그대로 붙는다. 순서는 **새로 띄울 때만** 적용한다.
 
 **중지**
-- 런처의 "모두 중지"(`ctl stop --all`, `on-shutdown=stop-apps`)는 **역순**으로 멈춘다 — 기대는 앱부터.
+- 런처의 "모두 중지"(`--ctl stop --all`, `on-shutdown=stop-apps`)는 **역순**으로 멈춘다 — 기대는 앱부터.
 - 선행 앱 A 하나를 멈추려는데 A 에 기대는 앱이 돌고 있으면 **거절한다**(409, 기대는 앱 목록과 함께). `--cascade`(API `?cascade=true`)를 주면 기대는 앱들을 역순으로 먼저 멈춘 뒤 A 를 멈춘다.
 - B 를 멈춰도 A 는 그대로 둔다.
 
@@ -414,7 +414,7 @@ health.url=http://127.0.0.1:28091/health          # 없으면 health.ready-delay
 
 **보이기**
 - `GET /apps`·`/apps/{id}` 에 `dependsOn`, `requiredBy`, 그리고 `WAITING` 이면 무엇을 기다리는지(`waitingFor`) 를 싣는다.
-- `ctl status` 는 시작 순서대로 정렬해 보인다.
+- `--ctl status` 는 시작 순서대로 정렬해 보인다.
 
 ---
 
@@ -675,20 +675,20 @@ Hook 은 업데이트 절차에 **앱별 추가 작업**을 끼우는 선택 기
 ### 9.2 CLI
 
 ```
-java -jar app-launcher.jar run [--home DIR]           # 서비스 본체 (OS 서비스가 이걸 띄운다)
-java -jar app-launcher.jar ctl status [id]
-java -jar app-launcher.jar ctl start|stop|restart <id> [--cascade]
-java -jar app-launcher.jar ctl start|stop --all
-java -jar app-launcher.jar ctl update check|apply <id> [--version X] [--force]
-java -jar app-launcher.jar ctl update cancel <id>
-java -jar app-launcher.jar ctl update status <id>
-java -jar app-launcher.jar ctl logs <id> [--tail N]
-java -jar app-launcher.jar ctl rotate-app-token <id>
-java -jar app-launcher.jar validate                   # 설정만 검사하고 끝냄
+java -jar app-launcher.jar --run [--home DIR]         # 서비스 본체 (OS 서비스가 이걸 띄운다)
+java -jar app-launcher.jar --ctl status [id]
+java -jar app-launcher.jar --ctl start|stop|restart <id> [--cascade]
+java -jar app-launcher.jar --ctl start|stop --all
+java -jar app-launcher.jar --ctl update check|apply <id> [--version X] [--force]
+java -jar app-launcher.jar --ctl update cancel <id>
+java -jar app-launcher.jar --ctl update status <id>
+java -jar app-launcher.jar --ctl logs <id> [--tail N]
+java -jar app-launcher.jar --ctl rotate-app-token <id>
+java -jar app-launcher.jar --validate                 # 설정만 검사하고 끝냄
 java -jar app-launcher.jar --version
 ```
 
-`ctl` 은 같은 home 의 `launcher.properties`·`launcher.token` 을 읽어 API 를 부른다. Windows 용으로 이것을 감싸는 `launcher.cmd` 를, Linux/macOS 용으로 `launcher.sh`(POSIX sh) 를 둔다(PowerShell 스크립트는 만들지 않는다).
+`--ctl` 은 같은 home 의 `launcher.properties`·`launcher.token` 을 읽어 API 를 부른다. Windows 용으로 이것을 감싸는 `launcher.cmd` 를, Linux/macOS 용으로 `launcher.sh`(POSIX sh) 를 둔다(PowerShell 스크립트는 만들지 않는다).
 
 ### 9.3 앱용 API — 앱 화면에서 업데이트 알림·적용
 
@@ -700,7 +700,7 @@ java -jar app-launcher.jar --version
 
 > 구현: 토큰 교체(`rotate-app-token`)는 즉시 파일과 런처의 비교 값을 바꾼다. 실행 중인 앱은 옛 토큰을 쥐고 있으므로 **다음 기동까지 401** 이다 — 교체 뒤 앱을 재시작할 것. 앱에는 `LAUNCHER_APP_VERSION`(실행 중인 버전)도 넘어간다.
 - 이 토큰으로는 **자기 앱의 `/update` 경로만** 부를 수 있다. 다른 앱 경로나 수명주기 조작(start/stop)은 403. 관리자 토큰(`launcher.token`)과 섞이지 않는다.
-- 토큰을 바꾸려면 `launcher ctl rotate-app-token <id>` → 다음 앱 기동부터 새 값.
+- 토큰을 바꾸려면 `launcher --ctl rotate-app-token <id>` → 다음 앱 기동부터 새 값.
 
 **엔드포인트** (앱 토큰 또는 관리자 토큰)
 
@@ -748,7 +748,7 @@ java -jar app-launcher.jar --version
 ### 9.4 OS 서비스로 띄우기
 
 - 런처 자신의 재시작은 OS 가 맡는다. 런처는 앱만 맡는다.
-- Windows: WinSW 같은 서비스 래퍼로 `run` 을 등록하는 예제 설정을 제공한다.
+- Windows: WinSW 같은 서비스 래퍼로 `--run` 을 등록하는 예제 설정을 제공한다.
 - Linux: systemd 유닛 예제를 제공한다. `KillMode=process` 로 둬야 런처 서비스를 멈출 때 앱(자식)까지 함께 죽지 않는다 — §5.4 원칙과 맞춘다.
 - Windows 서비스 래퍼가 자식 프로세스를 함께 죽이는지(Job Object)는 우선순위가 낮다 — 문제가 되면 그때 래퍼 설정이나 `on-shutdown` 으로 맞춘다. (§12 참고 항목)
 
