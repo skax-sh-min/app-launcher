@@ -1,0 +1,8 @@
+# Windows batch files keep CRLF in every checkout: with LF-only line endings cmd.exe can miss
+# labels (goto / call :label), and scripts/*.cmd jump between labels.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Shell scripts keep LF: sh fails on the CR of CRLF line endings.
+*.sh text eol=lf
+mvnw text eol=lf

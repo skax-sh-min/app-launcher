@@ -8,6 +8,7 @@
 - 설치·서비스 등록 절차: [docs/INSTALLATION.md](docs/INSTALLATION.md)
 - 타깃 앱 개발자를 위한 API 계약: [docs/TARGET-APP-API.md](docs/TARGET-APP-API.md)
 - 타 Java 앱의 연동 절차: [docs/JAVA-APP-INTEGRATION.md](docs/JAVA-APP-INTEGRATION.md)
+- 릴리즈 절차와 로컬 실행 스크립트(`scripts/`): [docs/RELEASE.md](docs/RELEASE.md)
 
 ## 빌드
 
