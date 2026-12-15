@@ -581,7 +581,8 @@ record Release(String version, URI jar, URI sha256, long size, String notes) {}
 **github**
 - `GET https://api.github.com/repos/{repo}/releases/latest` (초안·사전 릴리즈 제외).
 - 받을 파일: `update.github.asset` 패턴에 맞는 jar 와 같은 이름 `.sha256`. 업로드가 끝난(`state=uploaded`) 것만.
-- 내려받기 주소는 `https://github.com/{repo}/releases/download/` 아래만 허용한다(리다이렉트 대상 CDN 은 허용 목록으로).
+- 내려받기 주소: 토큰(`update.github.token-env`)이 없으면 첨부 파일의 `browser_download_url`(`https://github.com/{repo}/releases/download/` 아래만), 있으면 비공개 저장소도 받을 수 있는 API 주소(`{api-base}/repos/{repo}/releases/assets/{id}`, `Accept: application/octet-stream`). 저장소 이름은 대소문자를 가리지 않는다.
+- 두 주소 모두 파일 저장소(CDN)로 리다이렉트된다. 런처는 리다이렉트를 직접 따라가며 https 로만 가고, **토큰은 API 호스트에만** 싣는다 — CDN 으로 넘기면 토큰이 새고, 서명된 주소는 두 번째 인증을 거절한다. CDN 의 호스트 이름은 정해 두지 않는다; 받은 파일이 맞는지는 같은 릴리즈의 `.sha256` 으로 확인한다.
 - 응답 본문 1MB, 릴리즈 노트 4,000자 상한. 비인증 한도(시간당 60회)를 고려해 수동 확인은 10초 간격 제한.
 
 **folder** (폐쇄망용)

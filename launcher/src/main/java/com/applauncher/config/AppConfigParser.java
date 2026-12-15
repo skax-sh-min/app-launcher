@@ -351,7 +351,7 @@ public final class AppConfigParser {
      * IP 리터럴의 루프백이거나 {@code localhost}. 이름은 해석하지 않는다 — DNS 가 무엇을 돌려주든 이름은 루프백이 아니다. 리터럴인지부터 보고 나서
      * 풀므로 이름으로 DNS 를 묻지 않는다(IPv4 는 숫자와 점, IPv6 는 콜론이 있는 16진수).
      */
-    static boolean isLoopback(String host) {
+    public static boolean isLoopback(String host) {
         if (host == null) return false;
         if (host.equalsIgnoreCase("localhost")) return true;
         boolean literal = host.matches("[0-9.]+") || (host.contains(":") && host.matches("[0-9a-fA-F.:\\[\\]]+"));
