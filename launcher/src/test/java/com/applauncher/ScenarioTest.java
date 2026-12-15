@@ -183,10 +183,13 @@ class ScenarioTest {
             StubJars.write(db.resolve("db-1.0.0.jar"), "1.0.0");
             StubJars.write(web.resolve("web-1.0.0.jar"), "1.0.0");
             h.start();
-            h.awaitState("web", "running", T);
+            long pid = ((Number) h.awaitState("web", "running", T).get("pid")).longValue();
             assertEquals(202, h.post("/apps/db/restart").status());
-            h.awaitState("web", "waiting", T);
-            h.awaitState("web", "running", T);
+            // web 은 db 가 내려간 동안 멈췄다(WAITING) 다시 뜬다. db 가 web 의 정지보다 먼저 돌아오면 WAITING 은 수십 ms 뿐이라
+            // 그 상태를 폴링으로 잡지 않고, 새 pid 와 기록된 전이로 본다
+            h.await("web", m -> "running".equals(m.get("state")) && m.get("pid") != null && ((Number) m.get("pid")).longValue() != pid,
+                    T, "to run again with a new pid");
+            assertTrue(h.consoleText().contains("[web] running -> waiting (dependency db is down)"), h.consoleText());
         }
     }
 
