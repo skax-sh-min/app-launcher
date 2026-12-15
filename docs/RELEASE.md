@@ -197,10 +197,10 @@ Get-FileHash app-launcher-0.1.1-install.zip, app-launcher-0.1.1.jar, app-launche
 | 누가 | 무엇을 | 방법 |
 |---|---|---|
 | 운영자 — 새 설치 | `app-launcher-X.Y.Z-install.zip` | 설치 폴더에 풀고 `launcher.cmd --install` / `./launcher.sh --install` — [INSTALLATION.md §2](INSTALLATION.md) |
-| 운영자 — 업그레이드 | `app-launcher-X.Y.Z.jar` | 런처 서비스를 멈추고 → 설치 폴더의 옛 `app-launcher-*.jar` 를 지운 뒤 새 jar 를 두고 → 서비스를 시작합니다. 기본 `on-shutdown=leave-running` 이면 앱은 그동안 계속 돌고, 새 런처가 다시 붙습니다([DESIGN §5.4](DESIGN.md)) |
+| 운영자 — 업그레이드 | `app-launcher-X.Y.Z.jar` | 런처 서비스를 멈추고 → 새 jar 를 설치 폴더에 두고(옛 jar 는 지워도 되고 남겨도 됩니다 — 아래) → 서비스를 시작합니다. 기본 `on-shutdown=leave-running` 이면 앱은 그동안 계속 돌고, 새 런처가 다시 붙습니다([DESIGN §5.4](DESIGN.md)) |
 | 앱 개발자 | `app-launcher-integration-X.Y.Z.jar` + `.pom` | 앱 저장소의 `libs/maven/com/applauncher/app-launcher-integration/X.Y.Z/` 에 두 파일을 넣고 의존성 버전을 올립니다 — [JAVA-APP-INTEGRATION.md §2](JAVA-APP-INTEGRATION.md) |
 
-- 업그레이드 때 **옛 jar 를 남기지 마세요.** `launcher.cmd` 는 폴더의 `app-launcher-*.jar` 를 이름순으로 골라, `0.9.x` 와 `0.10.x` 가 함께 있으면 옛 것을 실행할 수 있습니다(`launcher.sh` 는 버전순).
+- `launcher.cmd`·`launcher.sh` 는 폴더의 `app-launcher-*.jar` 중 **버전이 가장 높은 것**을 실행합니다(`0.10.0` > `0.9.0`, `1.2.0` > `1.2.0-SNAPSHOT`). 옛 jar 를 남겨 두면 새 jar 를 지우는 것만으로 되돌릴 수 있지만, 무엇이 도는지 헷갈리지 않게 정리해 두는 편이 낫습니다.
 - WinSW · systemd 예제처럼 서비스가 `app-launcher.jar` 라는 고정 이름을 쓰면, 새 jar 를 그 이름으로 바꿔 덮어씁니다.
 - 런처 설정(`launcher.properties`, `apps/*.properties`)과 토큰은 업그레이드로 바뀌지 않습니다. 새 버전에서 설정 키가 바뀌었으면 릴리즈 노트에 적고, 교체 뒤 `--validate` 로 확인합니다.
 
