@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -40,7 +41,7 @@ public final class AppManager implements Peers {
     private final Map<String, Supervisor> sups = new LinkedHashMap<>();
     private final List<FileLock> locks = new ArrayList<>();
     private final List<FileChannel> channels = new ArrayList<>();
-    private final Map<String, String> appTokens = new LinkedHashMap<>();
+    private final Map<String, String> appTokens = new ConcurrentHashMap<>();   // API 스레드가 읽고 rotate 가 쓴다
     private final Map<String, Instant> lastAppRestart = new LinkedHashMap<>();
     private volatile String apiUrl;
 
@@ -404,14 +405,19 @@ public final class AppManager implements Peers {
         return want != null && Tokens.equal(want, token);
     }
 
-    /** 앱 토큰을 새로 만든다 — 다음 앱 기동부터 앱이 새 값을 받는다. 그 전까지 앱의 호출은 401 이다. */
+    /**
+     * 앱 토큰을 새로 만든다 — 옛 토큰은 바로 거절되고(401), 다음 앱 기동부터 앱이 새 값을 받는다. 런처는 앱이 다시 뜰 때까지 옛 값으로 앱에
+     * 말한다(정상 종료 · 정지 확인). 다른 런처가 잡은 앱의 토큰 파일은 건드리지 않는다.
+     */
     public OpResult rotateAppToken(String id) {
         Supervisor s = sups.get(id);
         if (s == null) return OpResult.error(404, "unknown-app", "no app named " + id);
+        if (s.locked()) return OpResult.error(409, "locked", "locked by another launcher — its token belongs to that launcher");
         try {
             String t = Tokens.create(s.layout.appTokenFile());
             appTokens.put(id, t);
-            return OpResult.ok("rotated — the app receives the new token on its next start");
+            s.rotateAppToken(t);
+            return OpResult.ok("rotated — the app receives the new token on its next start (restart it)");
         } catch (IOException e) {
             return OpResult.error(500, "io", e.getMessage());
         }

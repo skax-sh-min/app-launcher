@@ -550,6 +550,20 @@ class ScenarioTest {
 
             assertEquals(200, h.post("/apps/app/rotate-app-token").status());
             assertEquals(401, h.call("GET", "/apps/app/update", token).status());
+
+            // 다음 기동에 새 토큰을 받는다 — 그 재시작의 정상 종료는 앱이 아직 쥔 옛 토큰으로 한다(403 이면 강제 종료로 넘어간다)
+            String rotated = Files.readString(home.resolve(".launcher/app.token")).strip();
+            assertNotEquals(token, rotated);
+            long pid = ((Number) h.app("app").get("pid")).longValue();
+            assertEquals(202, h.post("/apps/app/restart").status());
+            h.await("app", m -> "running".equals(m.get("state")) && m.get("pid") != null && ((Number) m.get("pid")).longValue() != pid,
+                    T, "to run again with a new pid");
+            String env2 = new String(java.net.http.HttpClient.newHttpClient().send(
+                    java.net.http.HttpRequest.newBuilder(java.net.URI.create(url(port, "/env"))).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofByteArray()).body(), StandardCharsets.UTF_8);
+            assertTrue(env2.contains("LAUNCHER_APP_TOKEN=" + rotated), env2);
+            assertEquals(200, h.call("GET", "/apps/app/update", rotated).status());
+            assertFalse(h.consoleText().contains("shutdown.url answered 403"), h.consoleText());
         }
     }
 

@@ -62,7 +62,13 @@ public final class Supervisor {
     private final Peers peers;
     private final Duration tick;
     private final ZoneId zone;
-    private final String appToken;
+    /** 앱 토큰 — 다음 기동에 {@code LAUNCHER_APP_TOKEN} 으로 넘긴다. {@link #rotateAppToken} 이 바꾼다. */
+    private volatile String appToken;
+    /**
+     * 지금 돌고 있는 프로세스가 받은 토큰 — 정지 확인·정상 종료 요청의 {@code X-Launcher-Token}. 토큰을 바꿔도 앱은 다시 뜰 때까지 옛 값을
+     * 쥐고 있으므로, 그 사이의 요청은 이 값으로 해야 앱이 거절하지 않는다(DESIGN §9.3).
+     */
+    private volatile String runningToken;
     private final LinkedBlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
     private final Deque<Instant> crashes = new ArrayDeque<>();
     private final Set<String> bouncedDeps = new HashSet<>();
@@ -105,6 +111,12 @@ public final class Supervisor {
         this.tick = tick;
         this.zone = zone;
         this.appToken = appToken;
+        this.runningToken = appToken;    // 다시 붙은 프로세스는 파일에 있던 이 값으로 떴다
+    }
+
+    /** 앱 토큰을 바꾼다 — 다음 기동부터 새 값을 넘긴다. 지금 프로세스에는 다시 뜰 때까지 옛 값으로 말한다. */
+    void rotateAppToken(String token) {
+        this.appToken = token;
     }
 
     // ═════════════════════════ 바깥에서 부르는 것 ═════════════════════════
@@ -154,7 +166,7 @@ public final class Supervisor {
         CompletableFuture<Void> done = new CompletableFuture<>();
         queue.add(() -> {
             if (stopApp && proc != null) {
-                ProcessControl.stop(cfg, proc, appToken);
+                ProcessControl.stop(cfg, proc, runningToken);
                 proc = null;
                 writeState();
             }
@@ -321,7 +333,7 @@ public final class Supervisor {
         dependencyHold = false;
         bouncedDeps.clear();
         if (proc != null) {
-            ProcessControl.stop(cfg, proc, appToken);
+            ProcessControl.stop(cfg, proc, runningToken);
             proc = null;
         }
         setState(AppState.STOPPED, why);
@@ -331,7 +343,7 @@ public final class Supervisor {
     void doRestart() {
         if (busy) return;
         if (proc != null) {
-            ProcessControl.stop(cfg, proc, appToken);
+            ProcessControl.stop(cfg, proc, runningToken);
             proc = null;
         }
         setState(AppState.STOPPED, "restarting by request");
@@ -345,7 +357,7 @@ public final class Supervisor {
         if (!up) {
             if (policy == OnDependencyFailure.STOP && proc != null) {
                 Log.info(cfg.id(), "dependency " + dep + " is down — stopping (depends-on.on-failure=stop)");
-                ProcessControl.stop(cfg, proc, appToken);
+                ProcessControl.stop(cfg, proc, runningToken);
                 proc = null;
                 dependencyHold = true;
                 setState(AppState.WAITING, "dependency " + dep + " is down");
@@ -359,7 +371,7 @@ public final class Supervisor {
         if (policy == OnDependencyFailure.RESTART && bouncedDeps.remove(dep) && proc != null
                 && (state == AppState.RUNNING || state == AppState.UNHEALTHY)) {
             Log.info(cfg.id(), "dependency " + dep + " is back — restarting (depends-on.on-failure=restart)");
-            ProcessControl.stop(cfg, proc, appToken);
+            ProcessControl.stop(cfg, proc, runningToken);
             proc = null;
             spawn();
         }
@@ -453,7 +465,7 @@ public final class Supervisor {
         String why = "health failed " + consecutiveFailures + " times (" + lastHealth.error() + ")";
         if (cfg.health().onFailure() == OnHealthFailure.RESTART) {
             Log.warn(cfg.id(), why + " — restarting");
-            ProcessControl.stop(cfg, proc, appToken);
+            ProcessControl.stop(cfg, proc, runningToken);
             proc = null;
             crash("health-failed");
         } else if (state != AppState.UNHEALTHY) {
@@ -497,8 +509,7 @@ public final class Supervisor {
         try {
             Optional<Path> jar = ensureJar();
             if (jar.isEmpty()) return;
-            proc = ProcessControl.start(cfg, jar.get(), layout.logsDir(), launcherEnv(), peers.logKeepDays());
-            startedAt = Instant.now();
+            startProcess(jar.get());
             nextHealthAt = startedAt;
             consecutiveFailures = 0;
             setState(AppState.STARTING, "started (pid " + proc.pid() + ")");
@@ -553,13 +564,21 @@ public final class Supervisor {
         return m.matches() && Version.isSafeFolderName(v) ? v : null;
     }
 
-    private Map<String, String> launcherEnv() throws IOException {
+    /** 프로세스를 띄운다 — 지금의 앱 토큰을 넘기고, 이 프로세스와 말할 때 쓸 토큰으로 기억한다. */
+    private void startProcess(Path jar) throws IOException {
+        String token = appToken;
+        proc = ProcessControl.start(cfg, jar, layout.logsDir(), launcherEnv(token), peers.logKeepDays());
+        runningToken = token;
+        startedAt = Instant.now();
+    }
+
+    private Map<String, String> launcherEnv(String token) throws IOException {
         Map<String, String> env = new LinkedHashMap<>();
         env.put("LAUNCHER_APP_ID", cfg.id());
         env.put("LAUNCHER_APP_VERSION", layout.runVersion());
-        if (appToken != null && (cfg.appApiOn() || cfg.shutdown().url() != null
+        if (token != null && (cfg.appApiOn() || cfg.shutdown().url() != null
                 || (cfg.updatable() && cfg.stopCheck().url() != null))) {
-            env.put("LAUNCHER_APP_TOKEN", appToken);
+            env.put("LAUNCHER_APP_TOKEN", token);
         }
         if (cfg.appApiOn() && peers.apiUrl() != null) env.put("LAUNCHER_API_URL", peers.apiUrl());
         return env;
@@ -744,7 +763,7 @@ public final class Supervisor {
             if (cancelRequested) return "cancelled" + (lastReason.isEmpty() ? "" : " (app said: " + lastReason + ")");
             AppProcess p = proc;
             if (p == null || !p.alive()) return null;                // 앱이 이미 멈췄다 — 물을 상대가 없다
-            StopChecker.Answer a = StopChecker.ask(sc.url(), j.get("version"), appToken, cfg.health().timeout());
+            StopChecker.Answer a = StopChecker.ask(sc.url(), j.get("version"), runningToken, cfg.health().timeout());
             if (a.ready()) {
                 if (!first) Log.info(cfg.id(), "the app is ready to stop — continuing the update");
                 return null;
@@ -785,7 +804,7 @@ public final class Supervisor {
         setState(AppState.UPDATING, "updating to " + rel.version());
         stage(j, "stopping");
         if (proc != null) {
-            ProcessControl.stop(cfg, proc, appToken);
+            ProcessControl.stop(cfg, proc, runningToken);
             proc = null;
             writeState();
         }
@@ -835,8 +854,7 @@ public final class Supervisor {
                     rollback(j, "jar-missing");
                     return;
                 }
-                proc = ProcessControl.start(cfg, jar.get(), layout.logsDir(), launcherEnv(), peers.logKeepDays());
-                startedAt = Instant.now();
+                startProcess(jar.get());
                 writeState();
             }
         } catch (IOException e) {
@@ -885,7 +903,7 @@ public final class Supervisor {
         crashes.clear();
         Log.info(cfg.id(), "version " + v + " is healthy — update complete");
         if (!Boolean.parseBoolean(j.getOrDefault("wasRunning", "true"))) {
-            ProcessControl.stop(cfg, proc, appToken);
+            ProcessControl.stop(cfg, proc, runningToken);
             proc = null;
             setState(AppState.STOPPED, "updated to " + v + " (left stopped, as before)");
         } else {

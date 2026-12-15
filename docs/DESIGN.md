@@ -699,7 +699,7 @@ java -jar app-launcher.jar --version
 - 앱마다 별도 토큰을 만들어 `<앱 home>/.launcher/app.token` 에 둔다(첫 등록 때 생성, 런처가 재시작돼도 유지 — 다시 붙은 앱이 계속 쓸 수 있게).
 - 앱을 띄울 때 `LAUNCHER_API_URL`, `LAUNCHER_APP_TOKEN` 환경변수로 넘긴다(§5.2).
 
-> 구현: 토큰 교체(`rotate-app-token`)는 즉시 파일과 런처의 비교 값을 바꾼다. 실행 중인 앱은 옛 토큰을 쥐고 있으므로 **다음 기동까지 401** 이다 — 교체 뒤 앱을 재시작할 것. 앱에는 `LAUNCHER_APP_VERSION`(실행 중인 버전)도 넘어간다.
+> 구현: 토큰 교체(`rotate-app-token`)는 즉시 파일과 런처의 비교 값을 바꾼다. 실행 중인 앱은 옛 토큰을 쥐고 있으므로 **다음 기동까지 401** 이다 — 교체 뒤 앱을 재시작할 것. 그 재시작(정상 종료)과 정지 확인은 앱이 쥔 옛 토큰으로 보내고, 다시 띄우는 앱에 새 토큰을 넘긴다. 다른 런처가 잡은 앱의 토큰은 바꾸지 않는다(409). 앱에는 `LAUNCHER_APP_VERSION`(실행 중인 버전)도 넘어간다.
 - 이 토큰으로는 **자기 앱의 `/update` 경로와 `POST /apps/{id}/restart`** 만 부를 수 있다. 다른 앱 경로나 그 밖의 수명주기 조작(start/stop)은 403. 관리자 토큰(`launcher.token`)과 섞이지 않는다.
 - 토큰을 바꾸려면 `launcher --ctl rotate-app-token <id>` → 다음 앱 기동부터 새 값.
 
