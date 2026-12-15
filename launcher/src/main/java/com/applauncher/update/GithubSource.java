@@ -1,6 +1,7 @@
 package com.applauncher.update;
 
 import com.applauncher.config.AppConfig;
+import com.applauncher.util.HttpCalls;
 import com.applauncher.util.Json;
 import com.applauncher.util.Version;
 import java.io.IOException;
@@ -28,6 +29,8 @@ public final class GithubSource implements UpdateSource {
 
     static final int MAX_BODY = 1_048_576;
     static final int MAX_NOTES = 4000;
+    /** 릴리즈 조회 하나(응답 전체)의 제한. */
+    static final Duration LOOKUP_LIMIT = Duration.ofSeconds(30);
 
     private final AppConfig cfg;
     private final HttpClient http;
@@ -56,21 +59,18 @@ public final class GithubSource implements UpdateSource {
             String token = System.getenv(tokenEnv);
             if (token != null && !token.isBlank()) b.header("Authorization", "Bearer " + token.strip());
         }
-        HttpResponse<InputStream> res = send(b.GET().build());
-        if (res.statusCode() == 404) {
-            res.body().close();
-            throw new SourceException("no published release in " + repo);
+        HttpResponse<byte[]> res;
+        try {
+            // 응답 전체를 제한한다 — 본문이 멈추면 확인 스레드가 끝나지 않아 다음 확인도 영영 시작되지 않는다
+            res = HttpCalls.send(http, b.GET().build(), HttpCalls.upTo(MAX_BODY + 1), LOOKUP_LIMIT);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("interrupted");
         }
-        if (res.statusCode() != 200) {
-            res.body().close();
-            throw new SourceException("GitHub answered " + res.statusCode());
-        }
-        String body;
-        try (InputStream in = res.body()) {
-            byte[] bytes = in.readNBytes(MAX_BODY + 1);
-            if (bytes.length > MAX_BODY) throw new SourceException("GitHub response is larger than 1MB");
-            body = new String(bytes, StandardCharsets.UTF_8);
-        }
+        if (res.statusCode() == 404) throw new SourceException("no published release in " + repo);
+        if (res.statusCode() != 200) throw new SourceException("GitHub answered " + res.statusCode());
+        if (res.body().length > MAX_BODY) throw new SourceException("GitHub response is larger than 1MB");
+        String body = new String(res.body(), StandardCharsets.UTF_8);
         Map<String, Object> rel;
         try {
             rel = Json.parseObject(body);

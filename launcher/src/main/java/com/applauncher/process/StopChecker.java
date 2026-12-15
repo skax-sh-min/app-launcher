@@ -1,8 +1,8 @@
 package com.applauncher.process;
 
+import com.applauncher.util.HttpCalls;
 import com.applauncher.util.Json;
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -39,14 +39,11 @@ public final class StopChecker {
             HttpRequest.Builder b = HttpRequest.newBuilder(u).timeout(timeout).GET().header("User-Agent", "app-launcher")
                     .header("Accept", "application/json");
             if (appToken != null) b.header("X-Launcher-Token", appToken);
-            HttpResponse<InputStream> res = HTTP.send(b.build(), HttpResponse.BodyHandlers.ofInputStream());
-            String body;
-            try (InputStream in = res.body()) {
-                body = new String(in.readNBytes(MAX_BODY), StandardCharsets.UTF_8);
-            }
+            // 응답 전체를 timeout 안에 — 본문을 멈춘 앱이 대기 루프를 붙잡으면 busy-timeout 도 취소도 듣지 않는다
+            HttpResponse<byte[]> res = HttpCalls.send(HTTP, b.build(), HttpCalls.upTo(MAX_BODY), timeout);
             if (res.statusCode() / 100 != 2) return new Answer(false, "stop-check answered " + res.statusCode());
-            return parse(body);
-        } catch (IOException | IllegalArgumentException e) {
+            return parse(new String(res.body(), StandardCharsets.UTF_8));
+        } catch (IOException | RuntimeException e) {
             return new Answer(false, "stop-check failed: " + e.getClass().getSimpleName()
                     + (e.getMessage() == null ? "" : ": " + e.getMessage()));
         } catch (InterruptedException e) {

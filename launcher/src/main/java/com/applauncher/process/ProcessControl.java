@@ -2,6 +2,7 @@ package com.applauncher.process;
 
 import com.applauncher.config.AppConfig;
 import com.applauncher.util.ConfFile;
+import com.applauncher.util.HttpCalls;
 import com.applauncher.util.Log;
 import java.io.IOException;
 import java.net.URI;
@@ -29,6 +30,8 @@ public final class ProcessControl {
     public static final boolean WINDOWS = System.getProperty("os.name", "").toLowerCase().contains("win");
     private static final DateTimeFormatter LOG_NAME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS");
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+    /** 정상 종료 요청 하나(응답 전체)의 제한 — 프로세스가 끝나기를 기다리는 {@code shutdown.timeout} 과는 따로다. */
+    static final Duration SHUTDOWN_REQUEST = Duration.ofSeconds(5);
 
     private ProcessControl() {
     }
@@ -132,14 +135,15 @@ public final class ProcessControl {
 
     private static boolean requestShutdown(URI url, String appToken, String app) {
         try {
-            HttpRequest.Builder b = HttpRequest.newBuilder(url).timeout(Duration.ofSeconds(5))
+            HttpRequest.Builder b = HttpRequest.newBuilder(url).timeout(SHUTDOWN_REQUEST)
                     .POST(HttpRequest.BodyPublishers.noBody()).header("User-Agent", "app-launcher");
             if (appToken != null) b.header("X-Launcher-Token", appToken);
-            int status = HTTP.send(b.build(), HttpResponse.BodyHandlers.discarding()).statusCode();
+            // 응답 전체를 제한한다 — 헤더만 보내고 멈춘 앱이 정지를(그리고 감독 루프를) 붙잡지 않게
+            int status = HttpCalls.send(HTTP, b.build(), HttpResponse.BodyHandlers.discarding(), SHUTDOWN_REQUEST).statusCode();
             if (status / 100 == 2) return true;
             Log.warn(app, "shutdown.url answered " + status + " — falling back to terminating the process");
-        } catch (IOException e) {
-            Log.warn(app, "shutdown.url failed (" + e.getMessage() + ") — falling back to terminating the process");
+        } catch (IOException | RuntimeException e) {
+            Log.warn(app, "shutdown.url failed (" + e + ") — falling back to terminating the process");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
