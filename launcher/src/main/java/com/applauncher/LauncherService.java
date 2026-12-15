@@ -54,6 +54,7 @@ public final class LauncherService {
             throw new IllegalStateException("another launcher is already running in " + home);
         }
         Log.info(null, "app-launcher " + Main.version() + " starting in " + home);
+        settings.permissionWarnings().forEach(w -> Log.warn(null, w));
         String adminToken = Tokens.readOrCreate(settings.tokenFile());
         AppSet set = AppSet.load(settings.appsDir(), home);
         Log.info(null, set.apps().size() + " app(s) registered " + set.apps().keySet()

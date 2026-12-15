@@ -133,7 +133,7 @@
 launcher-home/
   app-launcher.jar
   launcher.properties        # 런처 자신의 설정 (§4.1)
-  launcher.token             # 관리 API 토큰 — 첫 기동 때 생성, 파일 권한으로 보호
+  launcher.token             # 관리 API 토큰 — 첫 기동 때 생성, 소유자만 읽고 쓰게 권한을 좁힌다
   apps/
     rag-agent.properties     # 앱 하나 = 파일 하나 (§4.2)
     md2docu.properties
@@ -269,7 +269,7 @@ hook.timeout=120s
 - **검증 실패는 그 앱만 등록하지 않는다.** 런처 로그와 `GET /apps` 에 `config-error` 상태와 사유로 보인다.
 - 설정을 바꾸면 1단계에서는 **런처를 재시작**해야 반영된다. 앱은 멈추지 않으므로(§5.4) 부담이 작다. 실행 중 다시 읽기는 2단계.
 - 같은 `home` 을 두 앱이 쓰면 둘 다 거절한다.
-- 설정 파일은 임의 명령(`cmd:` hook, `java.opts`)을 실행할 수 있으므로 **런처 서비스 계정만 쓸 수 있는 권한**으로 둔다. 운영 문서에 적는다.
+- 설정 파일은 임의 명령(`cmd:` hook, `java.opts`)을 실행할 수 있으므로 **런처 서비스 계정만 쓸 수 있는 권한**으로 둔다. 운영 문서에 적는다. 구현: 런처 home · `launcher.properties` · `apps/` 를 다른 사용자가 바꿀 수 있으면 기동 로그와 `--validate` 가 경고한다.
 - `jar.path` 와 `update.source≠none` 을 함께 쓰면, 또는 업데이트를 쓰는데 `health.url` 이 없으면 그 앱은 `CONFIG_ERROR`.
 - `backup.paths` 가 `versions/`·`.launcher/`·`logs/`·`backup.dir` 과 겹치거나 두 경로가 서로를 포함하면, `hook.*` 이 `cmd:` 로 시작하지 않으면 `CONFIG_ERROR`(§7.4, §8). 경로가 지금 없는 것은 오류가 아니다(백업 때 "없었음"으로 기록).
 - `depends-on` 에 없는 앱 id, 자기 자신, 순환이 있으면 **순환에 걸린 앱들과 그 앱에 기대는 앱들**만 `CONFIG_ERROR` 로 등록하지 않는다(§5.6).
@@ -653,7 +653,7 @@ Hook 은 업데이트 절차에 **앱별 추가 작업**을 끼우는 선택 기
 
 ### 9.1 API
 
-- `api.bind`(기본 `127.0.0.1`), `api.port`. 모든 요청에 `Authorization: Bearer <launcher.token>` 이 필요하다. 토큰은 첫 기동 때 32바이트 난수로 만들고 파일 권한으로 보호한다. 비교는 상수 시간.
+- `api.bind`(기본 `127.0.0.1`), `api.port`. 모든 요청에 `Authorization: Bearer <launcher.token>` 이 필요하다. 토큰은 첫 기동 때 32바이트 난수로 만들고 소유자만 읽고 쓰게 한다(POSIX `rw-------`, Windows 는 소유자 · SYSTEM · Administrators 만 남긴 ACL — 앱 토큰도 같다). 비교는 상수 시간.
 - `0.0.0.0` 등 루프백이 아닌 주소에 바인딩하면 기동 때 경고한다(1단계에서는 TLS 없음).
 - 응답은 JSON. 시각은 ISO-8601 UTC.
 
