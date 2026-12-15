@@ -219,7 +219,7 @@ health.failure-threshold=3           # 운영 중 연속 실패 횟수 → 재�
 health.on-failure=restart            # restart | report (재시작하지 않고 상태만 바꾼다)
 
 # ── 종료 ──
-shutdown.url=                        # 선택. 있으면 POST 로 정상 종료 요청 (§7.6)
+shutdown.url=                        # 선택. 있으면 POST 로 정상 종료 요청 (§7.6). 루프백 주소만(앱 토큰을 싣는다)
 shutdown.timeout=30s                 # 넘기면 프로세스 트리 강제 종료
 
 # ── 재시작 ──
@@ -240,7 +240,7 @@ update.keep-versions=3
 update.verify.build-info=true        # jar 안 build-info.properties 의 build.version = 릴리즈 버전
 
 # ── 정지 확인 (§7.3) ──
-stop-check.url=                      # 선택. GET → {"ready":true|false,"reason":"…"}. 없으면 묻지 않는다
+stop-check.url=                      # 선택. GET → {"ready":true|false,"reason":"…"}. 없으면 묻지 않는다. 루프백 주소만
 stop-check.interval=10s
 stop-check.timeout=30m               # 0 = 무제한. 넘기면 rejected: busy-timeout
 
@@ -271,6 +271,7 @@ hook.timeout=120s
 - 같은 `home` 을 두 앱이 쓰면 둘 다 거절한다.
 - 설정 파일은 임의 명령(`cmd:` hook, `java.opts`)을 실행할 수 있으므로 **런처 서비스 계정만 쓸 수 있는 권한**으로 둔다. 운영 문서에 적는다. 구현: 런처 home · `launcher.properties` · `apps/` 를 다른 사용자가 바꿀 수 있으면 기동 로그와 `--validate` 가 경고한다.
 - `jar.path` 와 `update.source≠none` 을 함께 쓰면, 또는 업데이트를 쓰는데 `health.url` 이 없으면 그 앱은 `CONFIG_ERROR`.
+- `stop-check.url`·`shutdown.url` 이 이 PC(루프백: `127.0.0.1`·`[::1]`·`localhost`)가 아니면 `CONFIG_ERROR` — 앱 토큰을 평문 HTTP 로 싣기 때문이다. 이름은 DNS 로 풀지 않으므로 루프백으로 풀리는 다른 이름도 거절한다. `health.url` 은 토큰을 싣지 않아 다른 기계도 된다.
 - `backup.paths` 가 `versions/`·`.launcher/`·`logs/`·`backup.dir` 과 겹치거나 두 경로가 서로를 포함하면, `hook.*` 이 `cmd:` 로 시작하지 않으면 `CONFIG_ERROR`(§7.4, §8). 경로가 지금 없는 것은 오류가 아니다(백업 때 "없었음"으로 기록).
 - `depends-on` 에 없는 앱 id, 자기 자신, 순환이 있으면 **순환에 걸린 앱들과 그 앱에 기대는 앱들**만 `CONFIG_ERROR` 로 등록하지 않는다(§5.6).
 
@@ -544,7 +545,7 @@ trial 이 실패하면(시간 안에 200 이 없거나 그 사이 프로세스�
 
 **공통**
 - 런처는 모든 요청에 `X-Launcher-Token: <앱 토큰>` 헤더를 붙인다(§9.3 의 토큰과 같다). 앱은 정지 확인·정상 종료에서 이 값을 상수 시간으로 비교하고, 틀리면 403 을 돌려준다. 상태 확인은 토큰 없이도 답해도 된다.
-- 런처는 루프백 주소로만 부른다는 전제로 설계한다. 앱은 이 엔드포인트를 외부에 열지 않는다(루프백 원격 주소만 받고, 프록시를 거친 요청은 거절).
+- 런처는 루프백 주소로만 부른다 — 정지 확인·정상 종료 주소가 루프백이 아니면 설정 오류다(§4.3). 앱은 이 엔드포인트를 외부에 열지 않는다(루프백 원격 주소만 받고, 프록시를 거친 요청은 거절).
 - 요청 하나의 제한은 `health.timeout`(기본 3초)이고, 응답 전체(헤더와 본문)를 그 안에 받아야 한다. 정상 종료 요청만 5초다.
 
 **정지 확인** — `GET {stop-check.url}?toVersion=<버전>`

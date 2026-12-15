@@ -25,6 +25,8 @@ JDK 전용 클라이언트와 Spring Boot 자동 설정(스타터)이 함께 들
 
 앱이 구현하는 세 URL의 경로는 정해져 있지 않다. 운영자가 앱별 설정의 `health.url`,
 `stop-check.url`, `shutdown.url`에 실제 주소를 적는다. 앱은 런처 없이도 실행할 수 있어야 한다.
+`stop-check.url`과 `shutdown.url`은 앱 토큰을 싣고 가므로 같은 PC의 루프백 주소(`127.0.0.1`, `[::1]`, `localhost`)만
+받는다 — 그 밖의 주소면 런처가 그 앱을 설정 오류로 등록하지 않는다. `health.url`은 다른 주소도 된다.
 
 ## Java 앱 연동 라이브러리
 
