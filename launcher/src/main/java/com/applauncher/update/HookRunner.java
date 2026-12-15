@@ -12,6 +12,7 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -36,22 +37,24 @@ public final class HookRunner {
     /**
      * @param name hook 이름(pre-update / post-update / rollback) — 환경변수 {@code LAUNCHER_HOOK}
      * @param vars 치환·환경 값: {@code id}, {@code home}, {@code version}, {@code from-version}, {@code backup-dir}
+     * @param dropInherited 런처 환경에서 넘기지 않을 이름 — {@link ProcessControl#applyEnvironment}
      */
-    public static Result run(AppConfig cfg, String name, HookSpec spec, Map<String, String> vars) {
+    public static Result run(AppConfig cfg, String name, HookSpec spec, Map<String, String> vars, Set<String> dropInherited) {
         if (spec == null) return new Result(true, "no hook", "");
         try {
-            return cmd(cfg, name, spec, vars, cfg.hooks().timeout());
+            return cmd(cfg, name, spec, vars, cfg.hooks().timeout(), dropInherited);
         } catch (RuntimeException e) {
             return Result.fail(e.toString(), "");
         }
     }
 
-    private static Result cmd(AppConfig cfg, String name, HookSpec spec, Map<String, String> vars, Duration timeout) {
+    private static Result cmd(AppConfig cfg, String name, HookSpec spec, Map<String, String> vars, Duration timeout,
+                              Set<String> dropInherited) {
         String command = HookSpec.resolve(spec.command(), vars);
         List<String> argv = ProcessControl.WINDOWS ? List.of("cmd.exe", "/c", command) : List.of("/bin/sh", "-c", command);
         try {
             ProcessBuilder pb = new ProcessBuilder(argv).directory(cfg.home().toFile());
-            pb.environment().putAll(ProcessControl.environment(cfg, Map.of()));
+            ProcessControl.applyEnvironment(pb.environment(), cfg, Map.of(), dropInherited);
             pb.environment().putAll(hookEnv(cfg, name, vars));
             pb.redirectErrorStream(true);
             Process p = pb.start();

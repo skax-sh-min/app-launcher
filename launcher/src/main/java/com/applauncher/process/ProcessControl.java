@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -64,6 +65,17 @@ public final class ProcessControl {
         return env;
     }
 
+    /**
+     * 자식 프로세스(앱 · hook)의 환경을 채운다 — {@code target} 은 런처 환경의 사본({@link ProcessBuilder#environment()}). 먼저 런처만 쓰는
+     * 비밀({@code dropInherited}, 예: {@code update.github.token-env} 가 가리키는 GitHub 토큰)을 빼고, 그 위에 {@link #environment} 를 덮는다.
+     * 앱 설정(env-file · env.*)이 같은 이름을 직접 주면 그 값은 넘어간다. Windows 의 환경변수 이름은 대소문자를 가리지 않는다.
+     */
+    public static void applyEnvironment(Map<String, String> target, AppConfig cfg, Map<String, String> launcherValues,
+                                        Set<String> dropInherited) throws IOException {
+        target.keySet().removeIf(k -> dropInherited.stream().anyMatch(d -> WINDOWS ? d.equalsIgnoreCase(k) : d.equals(k)));
+        target.putAll(environment(cfg, launcherValues));
+    }
+
     private static String unquote(String v) {
         if (v.length() >= 2 && ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("'") && v.endsWith("'")))) {
             return v.substring(1, v.length() - 1);
@@ -71,9 +83,13 @@ public final class ProcessControl {
         return v;
     }
 
-    /** 시작한다. 출력은 {@code logs/stdout-<시각>.log} 로 직접 — 런처와 파이프로 잇지 않는다(런처가 죽어도 앱이 막히지 않게). */
-    public static AppProcess start(AppConfig cfg, Path jar, Path logsDir, Map<String, String> launcherValues, int keepLogDays)
-            throws IOException {
+    /**
+     * 시작한다. 출력은 {@code logs/stdout-<시각>.log} 로 직접 — 런처와 파이프로 잇지 않는다(런처가 죽어도 앱이 막히지 않게).
+     *
+     * @param dropInherited 런처 환경에서 넘기지 않을 이름 — {@link #applyEnvironment}
+     */
+    public static AppProcess start(AppConfig cfg, Path jar, Path logsDir, Map<String, String> launcherValues, int keepLogDays,
+                                   Set<String> dropInherited) throws IOException {
         Files.createDirectories(logsDir);
         pruneLogs(logsDir, keepLogDays);
         Path log = logsDir.resolve("stdout-" + LOG_NAME.format(LocalDateTime.now()) + ".log");
@@ -81,7 +97,7 @@ public final class ProcessControl {
         pb.redirectErrorStream(true);
         pb.redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
         pb.redirectInput(ProcessBuilder.Redirect.from(WINDOWS ? Path.of("NUL").toFile() : Path.of("/dev/null").toFile()));
-        pb.environment().putAll(environment(cfg, launcherValues));
+        applyEnvironment(pb.environment(), cfg, launcherValues, dropInherited);
         Process p = pb.start();
         Instant started = p.info().startInstant().orElse(Instant.now());
         return new AppProcess(p.toHandle(), p, started, log);

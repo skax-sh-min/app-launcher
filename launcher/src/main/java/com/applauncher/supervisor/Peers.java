@@ -1,5 +1,7 @@
 package com.applauncher.supervisor;
 
+import java.util.Set;
+
 /** supervisor 가 다른 앱에 관해 묻고 알리는 창구 — {@link AppManager} 가 구현한다(선후 관계, DESIGN §5.6). */
 interface Peers {
 
@@ -14,4 +16,7 @@ interface Peers {
     String apiUrl();
 
     int logKeepDays();
+
+    /** 앱과 hook 에 물려주지 않을 런처 환경변수 이름 — 업데이트 토큰처럼 런처만 쓰는 비밀(보안: 런처 환경 상속 제한). */
+    Set<String> inheritedEnvToDrop();
 }

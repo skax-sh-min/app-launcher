@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -44,10 +45,14 @@ public final class AppManager implements Peers {
     private final Map<String, String> appTokens = new ConcurrentHashMap<>();   // API 스레드가 읽고 rotate 가 쓴다
     private final Map<String, Instant> lastAppRestart = new LinkedHashMap<>();
     private volatile String apiUrl;
+    /** 모든 앱의 {@code update.github.token-env} — 런처는 이 이름의 변수로 GitHub 를 부르지만, 어느 앱 · hook 에도 물려주지 않는다. */
+    private final Set<String> inheritedEnvToDrop;
 
     public AppManager(LauncherSettings settings, AppSet set) {
         this.settings = settings;
         this.set = set;
+        this.inheritedEnvToDrop = Set.copyOf(set.apps().values().stream().map(c -> c.update().githubTokenEnv())
+                .filter(n -> n != null && !n.isBlank()).toList());
     }
 
     // ═════════════════════════ 기동 · 종료 ═════════════════════════
@@ -456,6 +461,11 @@ public final class AppManager implements Peers {
     @Override
     public int logKeepDays() {
         return settings.logKeepDays();
+    }
+
+    @Override
+    public Set<String> inheritedEnvToDrop() {
+        return inheritedEnvToDrop;
     }
 
     /** 테스트용. */

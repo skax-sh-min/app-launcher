@@ -567,7 +567,8 @@ public final class Supervisor {
     /** 프로세스를 띄운다 — 지금의 앱 토큰을 넘기고, 이 프로세스와 말할 때 쓸 토큰으로 기억한다. */
     private void startProcess(Path jar) throws IOException {
         String token = appToken;
-        proc = ProcessControl.start(cfg, jar, layout.logsDir(), launcherEnv(token), peers.logKeepDays());
+        proc = ProcessControl.start(cfg, jar, layout.logsDir(), launcherEnv(token), peers.logKeepDays(),
+                peers.inheritedEnvToDrop());
         runningToken = token;
         startedAt = Instant.now();
     }
@@ -719,7 +720,7 @@ public final class Supervisor {
             submit(() -> finishRejected(j, notReady, false));
             return;
         }
-        HookRunner.Result hook = HookRunner.run(cfg, "pre-update", cfg.hooks().preUpdate(), vars(j));
+        HookRunner.Result hook = HookRunner.run(cfg, "pre-update", cfg.hooks().preUpdate(), vars(j), peers.inheritedEnvToDrop());
         if (cfg.hooks().preUpdate() != null) HookRunner.log(cfg, "pre-update", hook);
         if (!hook.ok()) {
             submit(() -> finishRejected(j, "pre-update-hook-failed: " + hook.message(), false));
@@ -886,7 +887,7 @@ public final class Supervisor {
         Map<String, String> hooks = new LinkedHashMap<>();
         hooks.put("pre-update", j.getOrDefault("hook.pre-update", "none"));
         if (cfg.hooks().postUpdate() != null) {
-            HookRunner.Result r = HookRunner.run(cfg, "post-update", cfg.hooks().postUpdate(), vars(j));
+            HookRunner.Result r = HookRunner.run(cfg, "post-update", cfg.hooks().postUpdate(), vars(j), peers.inheritedEnvToDrop());
             HookRunner.log(cfg, "post-update", r);
             hooks.put("post-update", r.ok() ? "ok" : "failed");
         }
@@ -958,7 +959,7 @@ public final class Supervisor {
             return;
         }
         if (cfg.hooks().rollback() != null) {
-            HookRunner.Result r = HookRunner.run(cfg, "rollback", cfg.hooks().rollback(), vars(j));
+            HookRunner.Result r = HookRunner.run(cfg, "rollback", cfg.hooks().rollback(), vars(j), peers.inheritedEnvToDrop());
             HookRunner.log(cfg, "rollback", r);
             hooks.put("rollback", r.ok() ? "ok" : "failed");
         }

@@ -232,7 +232,7 @@ restart.on-clean-exit=false          # 종료 코드 0 이면 다시 띄우지 �
 update.source=github                 # none(기본) | github | folder — none 이면 아래 update.* · hook.* 는 무시
 update.github.repo=skax-sh-min/RAG-Agent
 update.github.asset=rag-agent-{version}.jar   # 체크섬은 같은 이름 + .sha256
-update.github.token-env=             # 선택. 비공개 저장소면 토큰을 담은 환경변수 이름
+update.github.token-env=             # 선택. 비공개 저장소면 토큰을 담은 런처 환경변수 이름. 이 변수는 어느 앱 · hook 에도 물려주지 않는다
 update.folder.path=                  # source=folder 일 때: jar + .sha256 을 넣는 폴더
 update.check=cron:0 9 * * *          # cron:<식> | interval:<기간> | manual
 update.apply=manual                  # manual | auto
@@ -341,7 +341,7 @@ health.url=http://127.0.0.1:28091/health          # 없으면 health.ready-delay
 ### 5.2 시작
 
 - 명령: `{java.bin} {java.opts} -jar {jar} {args}`. `{jar}` 는 `jar.path` 가 있으면 그 파일, 없으면 `{home}/versions/{current}/{jar.name}`. 작업 폴더는 `home`.
-- 환경변수: 런처 환경 → `env-file` → `env.*` 순으로 덮는다. 그 위에 런처가 넣는 값:
+- 환경변수: 런처 환경 → `env-file` → `env.*` 순으로 덮는다. 단 런처 환경에서 업데이트 토큰 변수(모든 앱의 `update.github.token-env` 가 가리키는 이름)는 빼고 넘긴다 — 런처만 쓰는 비밀이다. 앱이 같은 이름이 필요하면 `env-file`·`env.*` 로 직접 준다. 그 위에 런처가 넣는 값:
   - `LAUNCHER_APP_ID`, `LAUNCHER_APP_VERSION` — 정보용. 앱이 읽지 않아도 된다.
   - `app-api.enabled=true` 이고 업데이트를 쓰거나 `app-api.allow-restart=true` 면 `LAUNCHER_API_URL` — 앱이 런처의 앱용 API(§9.3)를 부를 때 쓴다.
   - `LAUNCHER_APP_TOKEN` — `app-api.enabled=true` 이거나 `stop-check.url`·`shutdown.url` 이 있으면 넘긴다. 앱은 런처의 요청(§7.6)을 이 값으로 확인한다. 앱이 자기 설정으로 덮을 수 있다.
@@ -644,7 +644,7 @@ Hook 은 업데이트 절차에 **앱별 추가 작업**을 끼우는 선택 기
 
 ### 8.2 입력과 판정
 
-- 입력(환경변수): 앱과 같은 환경(`env-file` → `env.*`) 위에 `LAUNCHER_APP_ID`, `LAUNCHER_HOOK`(이름), `LAUNCHER_FROM_VERSION`, `LAUNCHER_TO_VERSION`, `LAUNCHER_BACKUP_DIR`(이번 업데이트의 백업 폴더, 없으면 빈 값). 앱의 데이터 위치(`DATA_DIR` 등)를 hook 이 그대로 쓸 수 있게 앱 환경을 넘긴다.
+- 입력(환경변수): 앱과 같은 환경(`env-file` → `env.*`, 업데이트 토큰 변수는 뺀다 — §5.2) 위에 `LAUNCHER_APP_ID`, `LAUNCHER_HOOK`(이름), `LAUNCHER_FROM_VERSION`, `LAUNCHER_TO_VERSION`, `LAUNCHER_BACKUP_DIR`(이번 업데이트의 백업 폴더, 없으면 빈 값). 앱의 데이터 위치(`DATA_DIR` 등)를 hook 이 그대로 쓸 수 있게 앱 환경을 넘긴다.
 - 성공 판정: 종료 코드 0. `hook.timeout`(기본 120초)을 넘기면 프로세스 트리를 강제 종료하고 실패.
 - 출력은 런처 로그에 남기기만 한다(앞뒤 각 2,000자). 다음 단계로 값을 넘기는 약속은 없다.
 
