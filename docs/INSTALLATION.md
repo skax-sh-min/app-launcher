@@ -62,11 +62,14 @@ Windows/Linux wrapper를 사용할 경우 버전이 붙은 파일명을 유지�
 
 ### 소스에서 빌드
 
-저장소 루트에서 다음을 실행한다.
+저장소 루트에서 프로젝트의 Maven Wrapper로 빌드한다. Maven을 따로 설치하지 않아도 되고, 버전이
+`.mvn/wrapper/maven-wrapper.properties`에 고정돼 PC마다 같다. Java 21은 필요하다.
 
 ```powershell
-mvn package
+.\mvnw.cmd package
 ```
+
+Linux/macOS에서는 `sh ./mvnw package`를 쓴다. 릴리즈 파일을 만들어 게시하는 절차는 [RELEASE.md](RELEASE.md)에 있다.
 
 런처 jar 산출물은 `launcher/target/app-launcher-<버전>.jar`다. `integration` 산출물은 타깃 앱에
 넣는 라이브러리이며 런처 서비스 실행 파일이 아니다. 앱 쪽 라이브러리 배포는

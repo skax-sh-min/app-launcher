@@ -3,10 +3,9 @@
 런처가 관리할 앱이 구현하는 HTTP API와 앱 서버가 호출할 수 있는 런처 API를 설명한다.
 기준은 [설계 문서](DESIGN.md) §5.2, §5.3, §6, §7.3, §7.6, §9.3이다.
 
-> **구현 상태**: 설계 문서는 개정 중이며 런처 구현과 차이가 있다. 이 문서의 계약은 목표 설계이고,
-> 확인된 차이는 [현재 구현과의 차이](#현재-구현과의-차이)에 적었다. 배포할 런처 버전에서도 확인해야 한다.
-> 현재 Java 앱은 아래 연동 라이브러리를 사용할 수 있다. 예전 `http:` 백업 hook과
-> `builtin:restore-sqlite`는 목표 설계의 API가 아니다.
+> **구현 상태**: 업데이트 절차 개정(정지 확인 · 런처의 데이터 백업 · `cmd:` hook)은 런처에 구현되어 있다. 아직 남은 차이는
+> [현재 구현과의 차이](#현재-구현과의-차이)에 적었다. 예전 `http:` 백업 hook과 `builtin:restore-sqlite`는 없앴다 — 지금 런처는
+> 그런 설정을 설정 오류로 거절한다. 배포된 런처가 개정 전 버전이면 그 버전에서 확인한다.
 
 ## 1. 연동 범위
 
@@ -35,11 +34,12 @@ Java 앱은 아래 라이브러리로 HTTP 계약을 직접 구현하지 않아�
 
 | Maven artifact | 용도 |
 |---|---|
-| `com.applauncher:app-launcher-integration` | `com.applauncher.client` — JDK 전용 앱용 API 클라이언트, 런처 요청 인증, `StopGuard`. `com.applauncher.spring` — Spring Boot 3·4 MVC 자동 설정(정지 확인·종료 엔드포인트와 보안). 실행 의존성 없음 |
+| `com.applauncher:app-launcher-integration` | `com.applauncher.client` — JDK 전용 앱용 API 클라이언트, 런처 요청 인증, `StopGuard`. `com.applauncher.spring` — Spring Boot 3·4 MVC 자동 설정(정지 확인·종료 엔드포인트와 보안, 자동 시험은 Boot 4.2 로만). 실행 의존성 없음 |
 
-공개 Maven 저장소에는 아직 없다. `mvn package -DskipTests` 로 만든 jar 와 `integration/pom.xml` 두 파일을 앱 저장소의
+공개 Maven 저장소에는 아직 없다. GitHub 릴리즈에 붙은 `app-launcher-integration-<버전>.jar` · `.pom` 두 파일([RELEASE.md](RELEASE.md))을
+— 직접 빌드했다면 `./mvnw package -DskipTests` 로 만든 jar 와 `integration/pom.xml` 을 — 앱 저장소의
 파일 기반 Maven 저장소(`libs/maven/com/applauncher/app-launcher-integration/<버전>/` — pom 의 `<repositories>` 에
-`file://${project.basedir}/libs/maven`)에 넣거나, 개발 중이면 `mvn install` 로 로컬 저장소에 넣는다. pom 에 부모·BOM 가져오기가 없어
+`file://${project.basedir}/libs/maven`)에 넣거나, 개발 중이면 `./mvnw install` 로 로컬 저장소에 넣는다. pom 에 부모·BOM 가져오기가 없어
 두 파일 외에 받을 것이 없다. 현재 버전은 `0.1.0`이다. 아래는 의존성 예다.
 
 ```xml
@@ -148,7 +148,7 @@ app-launcher.endpoints-enabled=true       # false면 앱 엔드포인트만 끄�
 - 상태 확인은 토큰 없이 응답해도 된다. 현재 구현은 토큰을 보내지 않으므로 인증 없는
   liveness URL이 필요하다.
 - 정지 확인의 요청별 제한은 `health.timeout`(기본 3초)이고, 헤더뿐 아니라 본문까지 그 안에 보내야 한다. 전체 대기 시간인
-  `stop-check.timeout`이나 종료 대기 시간인 `shutdown.timeout`과 다르다.
+  `stop-check.timeout`이나 종료 대기 시간인 `shutdown.timeout`과 다르다. 종료 요청은 응답 전체를 5초 안에 보내야 한다.
 
 ### 3.1 상태 확인
 
@@ -410,15 +410,12 @@ backup.paths=data
 
 ## 현재 구현과의 차이
 
-이 절은 저장소의 현재 작업 트리를 기준으로 한 관찰이며 배포된 런처의 동작 보증이 아니다.
-업데이트 절차 개정(정지 확인 · `backup.paths` 데이터 백업 · `cmd:` hook)은 현재 작업 트리에 구현되어 있다. 개정 전에 배포한
-런처는 앱의 `http:` 백업 hook과 `builtin:restore-sqlite`를 쓸 수 있으므로, 배포된 런처 버전에서 확인한다.
+이 절은 저장소의 현재 코드를 기준으로 한 관찰이며 배포된 런처의 동작 보증이 아니다. 배포본의 동작은 해당 버전에서
+확인한다.
 
-| 항목 | 목표 설계 | 현재 작업 트리 |
+| 항목 | 설계 | 현재 구현 |
 |---|---|---|
-| health 인증 | 모든 요청에 앱 토큰 헤더를 붙이며 health 인증은 선택 | health 요청에는 `X-Launcher-Token`을 보내지 않음 |
-| 종료 응답 | 응답 코드와 관계없이 프로세스 종료를 기다림 | 2xx만 정상 종료 요청으로 인정. 그 외 응답·요청 실패 시 프로세스 종료를 시도 |
-| 종료 HTTP 요청 제한 | 공통 요청 제한에 `health.timeout` 명시 | 종료 요청 자체는 5초(응답 전체). 프로세스 종료 대기는 별도의 `shutdown.timeout` |
+| 종료 응답 | 응답 코드와 관계없이 프로세스 종료를 `shutdown.timeout` 동안 기다림 | 2xx만 정상 종료 요청으로 인정. 그 외 응답이거나 5초(응답 전체) 안에 답이 없으면 곧바로 프로세스 종료를 시도 |
 
-따라서 앱은 health에 토큰을 필수로 요구하지 말고, 종료 API는 인증 후 빠르게 `202`를 반환하는
-방식으로 구현한다. 실제 배포본의 업데이트·정지 확인 지원 여부는 해당 버전에서 확인한다.
+따라서 종료 API는 인증 후 빠르게 `202`를 반환하는 방식으로 구현한다. health에는 토큰이 오지 않으므로 인증을
+요구하지 않는다(§3).

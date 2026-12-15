@@ -11,7 +11,7 @@ Java 연동 라이브러리는 `app-launcher-integration` 단일 jar다. 앱은 
 
 | 앱 종류 | 권장 방법 |
 |---|---|
-| Spring Boot 3·4, Spring MVC | 라이브러리의 자동 설정을 사용. `StopGuard`만 구현하면 정지 확인·종료 endpoint가 등록되고 `LauncherClient`가 주입된다 |
+| Spring Boot 3·4, Spring MVC | 라이브러리의 자동 설정을 사용. `StopGuard`만 구현하면 정지 확인·종료 endpoint가 등록되고 `LauncherClient`가 주입된다. 자동 시험은 Spring Boot 4.2로만 하므로 Boot 3 앱은 연동 뒤 endpoint 두 개를 한 번 확인한다 |
 | Spring이 없는 Java 앱 | 같은 jar의 `com.applauncher.client`를 사용. 앱용 API 클라이언트를 사용할 수 있고, 정지 확인·종료 HTTP endpoint는 앱의 서버 프레임워크에 맞게 직접 연결한다 |
 | 다른 언어·프레임워크 | 라이브러리 없이 [HTTP API 참조](TARGET-APP-API.md)의 계약을 직접 구현한다 |
 
@@ -35,20 +35,22 @@ com.applauncher:app-launcher-integration:0.1.0
 </dependency>
 ```
 
-현재 공개 Maven 저장소는 없다. 로컬 개발에서는 app-launcher 저장소 루트에서 실행한다.
+현재 공개 Maven 저장소는 없다. 로컬 개발에서는 app-launcher 저장소 루트에서 프로젝트의 Maven
+Wrapper로 실행한다(Linux/macOS는 `sh ./mvnw install -DskipTests`).
 
 ```powershell
-mvn install -DskipTests
+.\mvnw.cmd install -DskipTests
 ```
 
-`mvn package`는 `integration/target/`에 jar를 생성하지만 별도의 버전이 붙은 pom 파일은
-생성하지 않는다. pom 원본은 `integration/pom.xml`이다. `mvn install`을 실행하면 jar와 pom이
+`package`는 `integration/target/`에 jar를 생성하지만 별도의 버전이 붙은 pom 파일은
+생성하지 않는다. pom 원본은 `integration/pom.xml`이다. `install`을 실행하면 jar와 pom이
 기본적으로 `~/.m2/repository/com/applauncher/app-launcher-integration/0.1.0/`에 설치된다.
 로컬 Maven 저장소 경로를 변경했다면 해당 경로를 확인한다.
 
-다른 개발 PC나 앱 빌드 환경에서는 `integration/target/app-launcher-integration-0.1.0.jar`와
-`integration/pom.xml`을 앱 저장소에 함께 둔다. 예를 들어 파일 기반 Maven 저장소를 쓸 경우
-pom 원본을 `app-launcher-integration-0.1.0.pom`으로 이름을 바꿔 복사하고, 파일을 아래 구조로
+다른 개발 PC나 앱 빌드 환경에서는 GitHub 릴리즈에 붙은 `app-launcher-integration-0.1.0.jar`와
+`app-launcher-integration-0.1.0.pom` 두 파일을 받아 쓴다([RELEASE.md](RELEASE.md)). 직접 빌드했다면
+`integration/target/app-launcher-integration-0.1.0.jar`와 `integration/pom.xml`을 쓰되, pom 원본을
+`app-launcher-integration-0.1.0.pom`으로 이름을 바꿔 복사한다. 파일 기반 Maven 저장소를 쓸 경우 아래 구조로
 배치한다. 버전이 달라지면 디렉터리와 두 파일의 버전도 함께 바꾼다.
 
 ```text

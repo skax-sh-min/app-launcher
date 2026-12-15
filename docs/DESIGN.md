@@ -78,21 +78,18 @@
 | `launcher` (`app-launcher`) | 런처 서비스 본체 — 실행 jar | 없음 (JDK) |
 | `integration` (`app-launcher-integration`) | 앱이 넣는 연동 라이브러리 — jar 하나에 JDK 전용 클라이언트(`com.applauncher.client`: 런처 앱용 API, 정지 확인·종료 요청의 확인 규칙)와 Spring Boot 자동 설정(`com.applauncher.spring`: 엔드포인트·보안 체인·빈 등록) (§9.5). **부모 pom 을 상속하지 않는다** — 루트는 묶어서 빌드할 뿐이다 | 실행 의존성 없음 (Spring Boot 는 provided) |
 
-아래는 `launcher` 모듈 안의 패키지다.
+아래는 `launcher` 모듈 안의 패키지(`com.applauncher.*`)다. 위 그림의 이름과는 이렇게 이어진다: `AppRegistry` → `AppManager`, `UpdateManager` → `Supervisor` 의 업데이트 절차와 `update` 패키지, `HealthMonitor` → `HealthChecker`, `ControlApi` → `ApiServer`.
 
-| 모듈 | 책임 |
+| 패키지 | 책임 |
 |---|---|
-| `config` | `launcher.properties`, `apps/*.properties` 읽기·검증. 잘못된 앱 설정은 그 앱만 등록하지 않고 사유를 남긴다(다른 앱은 뜬다) |
-| `supervisor` | 앱 하나의 상태기계(§5). 실행·재시작·업데이트 요청을 **한 줄로 세워** 처리한다 — 같은 앱에 두 동작이 겹치지 않는다 |
-| `process` | 프로세스 시작(명령 조립, 환경변수, 출력 리다이렉트), 정상 종료 → 강제 종료, 프로세스 트리 정리, 기존 프로세스 다시 붙기 |
-| `health` | liveness 폴링, 시작 대기(startup)와 운영 중 감시(liveness) 판정 |
-| `update` | 소스에서 새 버전 찾기 → 받기 → 검증 → 정지 확인 → 정지 → 데이터 백업 → 설치 → 시험 → 확정/롤백(데이터 복원). 단계 기록(`update-job.properties`) |
-| `backup` | `backup.paths` 의 복사·매니페스트·복원·옮겨 두기, 보존 개수 정리 |
-| `hooks` | `cmd:` hook 실행 |
-| `layout` | 앱 home 의 `versions/`, `current.txt`, 오래된 버전 정리 |
-| `api` | 로컬 관리 HTTP API (JDK `com.sun.net.httpserver`) |
-| `cli` | `launcher --run` (서비스 본체), `launcher --ctl ...` (API 호출) |
-| `state` | 앱별 상태 파일 읽기·쓰기 (pid, 시작 시각, 버전, 마지막 결과) |
+| `config` | `launcher.properties`, `apps/*.properties` 읽기·검증(`AppConfigParser`, 선후 관계 그래프 `AppSet`). 잘못된 앱 설정은 그 앱만 등록하지 않고 사유를 남긴다(다른 앱은 뜬다) |
+| `supervisor` | 앱마다 하나인 상태기계(`Supervisor`, §5)와 앱 전체·선후 관계 규칙(`AppManager`). 실행·재시작·업데이트 요청을 **한 줄로 세워** 처리한다 — 같은 앱에 두 동작이 겹치지 않는다. 업데이트 절차(§7)와 상태 파일 기록도 여기서 한다 |
+| `process` | 프로세스 시작(명령 조립, 환경변수, 출력 리다이렉트), 정상 종료 → 강제 종료, 프로세스 트리 정리, 기존 프로세스 다시 붙기(`ProcessControl`). liveness 확인(`HealthChecker`)과 정지 확인(`StopChecker`) |
+| `update` | 업데이트 소스(github · folder), 받은 jar 검증(`Verifier`), 데이터 백업·복원·보존 정리(`DataBackup`), `cmd:` hook 실행(`HookRunner`) |
+| `app` | 앱 home 의 배치 — `versions/`, `current.txt`, `.launcher/`, 오래된 버전 정리(`AppLayout`) |
+| `api` | 로컬 관리 HTTP API (JDK `com.sun.net.httpserver`, `ApiServer`) |
+| `cli` | `--ctl ...`(API 호출), `--install`·`--add-app`. 서비스 본체 `--run` 은 `LauncherService` |
+| `util` | 직접 구현한 부품 — JSON, cron, 기간, 버전, 줄 단위 설정 파일, 로그, 토큰, HTTP 전체 제한(`HttpCalls`), 파일 권한 |
 
 ### 2.2 기술 선택
 
@@ -103,8 +100,8 @@
   3. 의존성 자체가 작고(전이 의존성 없음 권장) 오래 유지되는 것인가
   - 넣을 때는 **이 문서의 §2.3 표에 사유와 함께 기록**하고, 실행 jar 하나로 묶어(shade) 배포한다.
 - 설정은 properties, 런처 로그·상태 파일은 줄 단위 텍스트를 쓴다.
-- 동시성: 앱마다 가상 스레드. 공유 상태는 `AppRegistry`(선후 관계 그래프 포함, §5.6)와 각 supervisor 의 상태뿐이다.
-- 로그: 런처 자신의 로그는 `logs/launcher.log` (날짜별 회전, 직접 구현). 앱의 출력은 런처를 거치지 않는다(§5.4).
+- 동시성: 앱마다 가상 스레드. 공유 상태는 `AppRegistry`(구현: `AppManager` · `AppSet`, 선후 관계 그래프 포함, §5.6)와 각 supervisor 의 상태뿐이다.
+- 로그: 런처 자신의 로그는 `logs/launcher-<yyyy-MM-dd>.log` (날짜별 파일, `log.keep-days` 만큼 보존, 직접 구현). 앱의 출력은 런처를 거치지 않는다(§5.4).
 
 ### 2.3 직접 구현 / 라이브러리 판단
 
@@ -182,13 +179,15 @@ apps.dir=apps
 log.dir=logs
 log.keep-days=30
 on-shutdown=leave-running    # 런처 서비스가 멈출 때: leave-running(기본) | stop-apps (§5.3)
+time-zone=                   # 비면 시스템 시간대. cron 식(update.check)과 로그 시각의 시간대. 예: Asia/Seoul
+tick=500ms                   # 감독 루프 주기(10ms 이상). 보통 바꾸지 않는다 — 시험이 줄여 쓴다
 ```
 
 ### 4.2 앱 설정 `apps/<id>.properties`
 
 ```properties
 # ── 식별 ──
-id=rag-agent                         # 파일 이름과 같아야 한다. [a-z0-9-]{1,40}
+id=rag-agent                         # 파일 이름과 같아야 한다. [a-z0-9][a-z0-9-]{0,39} (하이픈으로 시작할 수 없다)
 enabled=true                         # false 면 등록만 하고 띄우지 않는다
 home=C:/apps/rag-agent
 
@@ -211,10 +210,10 @@ depends-on.on-failure=ignore         # 선행 앱이 운영 중 죽거나 재시
 
 # ── 상태 확인 ──
 health.url=http://127.0.0.1:8080/api/v1/health   # 업데이트를 쓰면 필수, 아니면 선택 (§4.4)
-health.ready-delay=                  # health.url 이 없을 때: 프로세스가 이만큼 살아 있으면 '정상'으로 본다 (예: 10s)
+health.ready-delay=5s                # health.url 이 없을 때: 프로세스가 이만큼 살아 있으면 '정상'으로 본다
 health.startup-timeout=180s          # 기동 후 이 안에 200 이 나와야 '정상'
 health.interval=10s
-health.timeout=3s                    # 요청 하나의 제한
+health.timeout=3s                    # 요청 하나의 제한 — 응답 전체(헤더와 본문)
 health.failure-threshold=3           # 운영 중 연속 실패 횟수 → 재시작
 health.on-failure=restart            # restart | report (재시작하지 않고 상태만 바꾼다)
 
@@ -231,13 +230,16 @@ restart.on-clean-exit=false          # 종료 코드 0 이면 다시 띄우지 �
 # ── 업데이트 ──
 update.source=github                 # none(기본) | github | folder — none 이면 아래 update.* · hook.* 는 무시
 update.github.repo=skax-sh-min/RAG-Agent
-update.github.asset=rag-agent-{version}.jar   # 체크섬은 같은 이름 + .sha256
+update.github.asset=rag-agent-{version}.jar   # 기본은 jar.name. 체크섬은 같은 이름 + .sha256
+update.github.api-base=https://api.github.com   # GitHub Enterprise 등. https 만(http 는 루프백 시험 서버만)
 update.github.token-env=             # 선택. 비공개 저장소면 토큰을 담은 런처 환경변수 이름. 이 변수는 어느 앱 · hook 에도 물려주지 않는다
 update.folder.path=                  # source=folder 일 때: jar + .sha256 을 넣는 폴더
-update.check=cron:0 9 * * *          # cron:<식> | interval:<기간> | manual
+update.folder.asset=                 # 폴더에서 찾을 파일 이름. 기본은 jar.name
+update.check=cron:0 9 * * *          # cron:<식> | interval:<기간>(1m 이상) | manual
 update.apply=manual                  # manual | auto
 update.keep-versions=3
 update.verify.build-info=true        # jar 안 build-info.properties 의 build.version = 릴리즈 버전
+update.max-size-mb=1024              # 받을 jar 의 크기 상한(MB)
 
 # ── 정지 확인 (§7.3) ──
 stop-check.url=                      # 선택. GET → {"ready":true|false,"reason":"…"}. 없으면 묻지 않는다. 루프백 주소만
@@ -344,7 +346,7 @@ health.url=http://127.0.0.1:28091/health          # 없으면 health.ready-delay
 - 환경변수: 런처 환경 → `env-file` → `env.*` 순으로 덮는다. 단 런처 환경에서 업데이트 토큰 변수(모든 앱의 `update.github.token-env` 가 가리키는 이름)는 빼고 넘긴다 — 런처만 쓰는 비밀이다. 앱이 같은 이름이 필요하면 `env-file`·`env.*` 로 직접 준다. 그 위에 런처가 넣는 값:
   - `LAUNCHER_APP_ID`, `LAUNCHER_APP_VERSION` — 정보용. 앱이 읽지 않아도 된다.
   - `app-api.enabled=true` 이고 업데이트를 쓰거나 `app-api.allow-restart=true` 면 `LAUNCHER_API_URL` — 앱이 런처의 앱용 API(§9.3)를 부를 때 쓴다.
-  - `LAUNCHER_APP_TOKEN` — `app-api.enabled=true` 이거나 `stop-check.url`·`shutdown.url` 이 있으면 넘긴다. 앱은 런처의 요청(§7.6)을 이 값으로 확인한다. 앱이 자기 설정으로 덮을 수 있다.
+  - `LAUNCHER_APP_TOKEN` — 앱용 API 를 쓰는 앱(`app-api.enabled=true` 이고 업데이트를 쓰거나 `app-api.allow-restart=true`), `shutdown.url` 이 있는 앱, 업데이트를 쓰면서 `stop-check.url` 이 있는 앱에 넘긴다. 앱은 런처의 요청(§7.6)을 이 값으로 확인한다. 앱이 자기 설정으로 덮을 수 있다.
 - 출력: `stdout`/`stderr` 를 **`logs/stdout-<시각>.log` 파일로 직접 리다이렉트**한다(`ProcessBuilder.redirectOutput(File)`). 파이프로 받지 않는다 — §5.4.
   - 오래된 stdout 파일은 `log.keep-days` 로 정리한다. 앱 자체 로그(logback 등)는 앱이 관리한다.
 
@@ -459,7 +461,7 @@ check ─► (새 버전 있음) ─► AVAILABLE ──apply(수동/자동)─�
 | 단계 | 내용 | 실패하면 | 앱 |
 |---|---|---|---|
 | check | 소스에서 최신 버전 조회(§7.8). 현재보다 높고 받을 파일이 있으면 `AVAILABLE` | 기록만, 다음 주기에 다시 | 실행 중 |
-| download | `.launcher/staging/` 에 `.part` 로 받고 완료 후 이름 변경. 크기 상한(기본 1GB), 빈 공간 확인 | `rejected: download-failed` | 실행 중 |
+| download | `.launcher/staging/` 에 `.part` 로 받고 완료 후 이름 변경. 크기 상한(`update.max-size-mb`, 기본 1GB). 미리 빈 공간을 재지는 않는다 — 모자라면 쓰기가 실패해 거절된다 | `rejected: download-failed` | 실행 중 |
 | verify | SHA-256 = 체크섬 파일, (선택) jar 안 `build.version` = 릴리즈 버전, jar 가 열리고 `Main-Class`/`Start-Class` 가 있다 | `rejected: <사유>` | 실행 중 |
 | stop-check | §7.3. `stop-check.url` 에 `ready:true` 가 나올 때까지 `stop-check.interval`(10초)마다 묻는다 | `stop-check.timeout` 초과 → `rejected: busy-timeout` / 취소 → `rejected: cancelled` | 실행 중 |
 | pre-update hook | (선택) `cmd:` hook. 앱이 아직 돌고 있다 | `rejected: pre-update-hook-failed` | 실행 중 |
@@ -544,7 +546,7 @@ trial 이 실패하면(시간 안에 200 이 없거나 그 사이 프로세스�
 | 정상 종료 | `shutdown.url` | `POST` | 선택, Windows 면 권장 (§5.3) |
 
 **공통**
-- 런처는 모든 요청에 `X-Launcher-Token: <앱 토큰>` 헤더를 붙인다(§9.3 의 토큰과 같다). 앱은 정지 확인·정상 종료에서 이 값을 상수 시간으로 비교하고, 틀리면 403 을 돌려준다. 상태 확인은 토큰 없이도 답해도 된다.
+- 런처는 정지 확인·정상 종료 요청에 `X-Launcher-Token: <앱 토큰>` 헤더를 붙인다(§9.3 의 토큰과 같다). 앱은 이 값을 상수 시간으로 비교하고, 틀리면 403 을 돌려준다. 상태 확인(health)에는 토큰을 붙이지 않는다 — 인증 없이 답해야 한다.
 - 런처는 루프백 주소로만 부른다 — 정지 확인·정상 종료 주소가 루프백이 아니면 설정 오류다(§4.3). 앱은 이 엔드포인트를 외부에 열지 않는다(루프백 원격 주소만 받고, 프록시를 거친 요청은 거절).
 - 요청 하나의 제한은 `health.timeout`(기본 3초)이고, 응답 전체(헤더와 본문)를 그 안에 받아야 한다. 정상 종료 요청만 5초다.
 
@@ -571,11 +573,12 @@ trial 이 실패하면(시간 안에 200 이 없거나 그 사이 프로세스�
 ### 7.8 업데이트 소스
 
 ```java
-interface UpdateSource {
-    Optional<Release> latest(AppConfig app) throws IOException;   // 가장 높은 정식 버전
-    void download(Release r, Path jarTarget, Path shaTarget) throws IOException;
+interface UpdateSource {                                           // 앱 설정마다 UpdateSource.of(cfg) 로 만든다
+    Optional<Release> latest() throws IOException;                  // 가장 높은 정식 버전. 쓸 파일이 없는 사유는 SourceException
+    void download(Release r, Path jarTarget, Path checksumTarget, long maxBytes) throws IOException;
 }
-record Release(String version, URI jar, URI sha256, long size, String notes) {}
+// jar · checksum 은 소스가 해석하는 위치 — github 는 URL, folder 는 파일 경로. size 는 모르면 -1
+record Release(Version version, String jarName, String jar, String checksum, long size, String notes) {}
 ```
 
 **github**
@@ -600,7 +603,7 @@ record Release(String version, URI jar, URI sha256, long size, String notes) {}
 id=0.5.7-20261209090000
 version=0.5.7
 previous=0.5.6
-stage=backed-up         # downloaded | verified | waiting-stop | stopped | backed-up | installed | switched | trial | rolling-back
+stage=backed-up         # downloading | downloaded | verified | waiting-stop | prepared | stopping | stopped | backed-up | installed | switched | trial | rolling-back
 startedAt=2026-12-09T09:00:00Z
 waitingSince=2026-12-09T09:00:05Z
 waitReason=문서 인덱싱 중 (3개 남음)
@@ -611,13 +614,15 @@ backup=C:/apps/rag-agent/.launcher/backups/0.5.7-20261209090000      # backup.pa
 
 | 기록된 stage | 상황 | 다시 뜬 런처가 하는 일 |
 |---|---|---|
-| `downloaded`, `verified`, `waiting-stop` | 아무것도 안 바뀜, 앱은 실행 중 | job 을 버리고 `result=interrupted`. 앱이 돌고 있으면 그대로 붙는다 |
-| `stopped` | 앱만 멈춤, 백업은 없거나 `.part` | 부분 백업을 지우고 job 을 버린 뒤 이전 버전을 띄운다 |
+| `downloading`, `downloaded`, `verified`, `waiting-stop`, `prepared` | 아무것도 안 바뀜, 앱은 실행 중 | job 을 버리고 `result=interrupted`. 앱이 돌고 있으면 그대로 붙는다 |
+| `stopping`, `stopped` | 앱만 멈춤(또는 멈추는 중), 백업은 없거나 `.part` | 부분 백업을 지우고 job 을 버린 뒤 이전 버전을 띄운다 |
 | `backed-up`, `installed` | 포인터는 아직 이전 버전, 데이터는 손대지 않음 | job 을 버리고 이전 버전을 띄운다(백업은 남는다, 보존 규칙대로 정리) |
 | `switched`, `trial` | 새 버전 | 새 버전 시험을 **처음부터 다시** 한다. 실패하면 정상 롤백(§7.5) |
 | `rolling-back` | 복원 도중 | 복원을 **처음부터 다시** 한다(백업에서 다시 덮는 것은 몇 번 해도 같다. 이미 옮겨 둔 `rejected/` 는 덮지 않고 그 옆에 번호를 붙인다) → 포인터 → 이전 버전 시작 |
 
 - 포인터 교체는 `switched` 기록 **직전**에 한다. 포인터가 바뀌었는데 기록이 `installed` 로 남은 경우는 `current.txt == version` 으로 알아채고 `switched` 로 본다.
+
+> 구현: "이전 버전을 띄운다"(`stopping`·`stopped`·`backed-up`·`installed`)는 따로 띄우지 않고 평소 기동 규칙을 따른다 — `start.on-launcher-start=true` 이고 사용자가 멈춘 앱이 아니면 뜬다. `start.on-launcher-start=false` 인 앱은 업데이트 전에 돌고 있었어도 멈춘 채 남으므로 `start` 해야 한다.
 - 결과는 `.launcher/result.properties` 에 남는다: `status`(`ok`·`rolled-back`·`rejected`·`interrupted`), `version`, `from`, `reason`, `at`, `backup`(`none`·백업 폴더), `restore`(`ok`·`failed`·`none`), `hook.<이름>`(각 hook 결과).
 
 ### 7.10 적용 정책
@@ -765,7 +770,7 @@ java -jar app-launcher.jar --version
 
 라이브러리는 선택이다 — 런처 쪽 약속은 여전히 §7.6 의 HTTP URL 세 개라서, 라이브러리를 안 쓰는 앱(다른 언어, 다른 프레임워크)도 같은 계약을 직접 구현하면 된다(`docs/TARGET-APP-API.md`).
 
-jar 하나(`com.applauncher:app-launcher-integration`, Java 17 — Spring Boot 3 앱도 쓸 수 있게)에 두 패키지가 있다. Spring 이 없는 앱은 클라이언트 패키지만 쓰면 된다 — 자동 설정 클래스는 Spring Boot 가 `AutoConfiguration.imports` 를 읽을 때만 로드된다.
+jar 하나(`com.applauncher:app-launcher-integration`, Java 17 — Spring Boot 3 앱도 쓸 수 있게)에 두 패키지가 있다. 컴파일과 자동 시험(`AppLauncherAutoConfigurationTest`)은 Spring Boot 4.2 로만 한다 — Boot 3 은 두 버전에 같은 API 만 쓰게 만들었지만 자동 시험으로 확인하지 않으므로, Boot 3 앱에 넣을 때는 그 앱에서 정지 확인·종료 엔드포인트를 한 번 확인한다. Spring 이 없는 앱은 클라이언트 패키지만 쓰면 된다 — 자동 설정 클래스는 Spring Boot 가 `AutoConfiguration.imports` 를 읽을 때만 로드된다.
 
 **클라이언트** (`com.applauncher.client` — JDK 만)
 
@@ -929,7 +934,7 @@ RAG-Agent 런처의 방식을 이어 간다.
 - 소스 테스트: github 는 로컬 HTTP 서버로 API·다운로드를 흉내 낸다. folder 는 임시 폴더.
 - 시나리오 테스트는 느리므로 태그로 나눠 평소 빌드에서 빼고 릴리즈 빌드에서 돌린다(RAG-Agent 의 `long-running` 관례).
 
-> 구현: 지금 시나리오 20개가 약 45초라 평소 `mvnw test` 에 포함한다(태그 `scenario` — 빼려면 `-Dtest.excludedGroups=scenario`). 몇 분 단위로 늘면 그때 기본 제외로 바꾼다. 아직 없는 시나리오: 런처를 job 단계마다 실제로 죽이기(지금은 job 파일을 미리 써 두고 복구만 본다), 정상 종료 URL 무시 → 트리 강제 종료, 선행 앱 timeout, 두 앱 동시 업데이트.
+> 구현: 지금 시나리오 27개가 약 1분이라 평소 `mvnw test` 에 포함한다(태그 `scenario` — 빼려면 `-Dtest.excludedGroups=scenario`). 몇 분 단위로 늘면 그때 기본 제외로 바꾼다. 아직 없는 시나리오: 런처를 job 단계마다 실제로 죽이기(지금은 job 파일을 미리 써 두고 복구만 본다), 정상 종료 URL 무시 → 트리 강제 종료, 선행 앱 timeout, 두 앱 동시 업데이트.
 
 ---
 

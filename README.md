@@ -24,7 +24,7 @@ Maven 다중 모듈이다 — 런처 본체(`launcher`)와 앱에 넣는 연동 
 |---|---|
 | `launcher/target/app-launcher-<버전>.jar` | 런처 — 실행 jar |
 | `launcher/target/app-launcher-<버전>-install.zip` | 설치 묶음 — `launcher.cmd`, `launcher.sh`, 런처 jar만 포함 |
-| `integration/target/app-launcher-integration-<버전>.jar` | 앱용 라이브러리(jar 하나, 실행 의존성 없음): 런처 앱용 API 클라이언트·런처 요청 확인·정지 확인(JDK 만) + Spring Boot 자동 설정(정지 확인·정상 종료 엔드포인트와 보안 체인). 앱에 동봉할 때는 `integration/pom.xml` 과 두 파일만 옮기면 된다 — 부모 pom 이 없다 |
+| `integration/target/app-launcher-integration-<버전>.jar` | 앱용 라이브러리(jar 하나, 실행 의존성 없음): 런처 앱용 API 클라이언트·런처 요청 확인·정지 확인(JDK 만) + Spring Boot 자동 설정(정지 확인·정상 종료 엔드포인트와 보안 체인). 앱에 동봉할 때는 이 jar 와 `integration/pom.xml`(→ `app-launcher-integration-<버전>.pom`) 두 파일만 옮기면 된다 — 부모 pom 이 없다. 릴리즈에는 둘 다 붙는다([RELEASE.md](docs/RELEASE.md)) |
 
 ## 앱에서 쓰기 (Spring Boot)
 
@@ -104,9 +104,10 @@ health.url=http://127.0.0.1:9000/health  # 없으면 health.ready-delay(기본 5
 
 ## 업데이트 흐름
 
-확인 → 받기 → 검증(SHA-256 · jar 안 `build.version` · 시작 클래스) → `pre-update` hook → 앱 중지 → 설치 → `current.txt` 교체 →
-새 버전이 `health.startup-timeout` 안에 200 이면 완료, 아니면 이전 버전으로 되돌리고 `rollback` hook(예: `builtin:restore-sqlite`).
-진행 단계는 `.launcher/update-job.properties` 에 남아, 중간에 런처가 죽어도 다음 기동이 이어서 하거나 버린다.
+확인 → 받기 → 검증(SHA-256 · jar 안 `build.version` · 시작 클래스) → 정지 확인(`stop-check.url` 이 `ready:true` 일 때까지) →
+`pre-update` hook → 앱 중지 → 데이터 백업(`backup.paths`) → 설치 → `current.txt` 교체 →
+새 버전이 `health.startup-timeout` 안에 200 이면 완료, 아니면 데이터를 백업 시점으로 되돌리고 이전 버전으로 돌아간 뒤 `rollback` hook(`cmd:` 만).
+진행 단계는 `.launcher/update-job.properties` 에 남아, 중간에 런처가 죽어도 다음 기동이 이어서 하거나 버린다. 자세히는 DESIGN §7.
 
 ## 앱 쪽에서 쓰는 API
 
@@ -119,8 +120,8 @@ health.url=http://127.0.0.1:9000/health  # 없으면 health.ready-delay(기본 5
 
 를 불러 자기 설정 화면에 업데이트 카드를 그린다. 앱 토큰은 자기 앱의 `/update` 경로와 `/restart` 만 통과한다.
 업데이트를 쓰지 않는 앱도 `app-api.allow-restart=true` 면 토큰과 런처 주소를 받아 재시작을 요청할 수 있다.
-개정 설계에서는 런처가 보내는 정지 확인(`stop-check.url`)과 종료 요청(`shutdown.url`)을 앱 토큰으로 보호한다.
-설계 개정과 현재 구현의 차이는 [타깃 앱 API 참조](docs/TARGET-APP-API.md)를 참고한다.
+반대 방향으로, 런처가 앱에 보내는 정지 확인(`stop-check.url`)과 종료 요청(`shutdown.url`)에는 같은 앱 토큰이 `X-Launcher-Token` 으로
+붙고, 두 주소는 이 PC(루프백)만 받는다. 계약 전체와 남은 구현 차이는 [타깃 앱 API 참조](docs/TARGET-APP-API.md).
 
 ## 라이선스
 
