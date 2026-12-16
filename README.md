@@ -43,7 +43,20 @@ sh scripts/release.sh [X.Y.Z] [옵션]    # Linux · macOS · Git Bash
   (수정·스테이징·새 파일, 진행 중인 merge·rebase 등. `--build-only` 도 마찬가지).
 - 주요 옵션: `--build-only`(빌드·검증만, git 불변), `--no-publish`(로컬 커밋·태그까지), `--pr`(`main` 이 PR 만 받을 때),
   `-st`(테스트 생략), `--next X.Y.Z-SNAPSHOT`, `--notes-file F`. 게시에는 로그인한 `gh`(GitHub CLI)가 필요하다 —
-  없으면 `--no-publish` 로 커밋·태그까지 만들고 푸시와 파일 업로드는 손으로 한다.
+  없으면 아래처럼 한다.
+
+**`main` 에 push 할 수 있고 `gh` 가 없을 때** (자세히는 [RELEASE.md 경우 2](docs/RELEASE.md#경우-2--main-직접-push--gh-없음))
+
+```
+git switch main && git pull && git status          # "working tree clean" 이어야 한다
+scripts\release.cmd --no-publish                    # 질문 셋에 y — 로컬에 릴리즈 커밋 · 태그 vX.Y.Z · 다음 SNAPSHOT 커밋
+git push origin main
+git push origin vX.Y.Z
+```
+
+그다음 GitHub 저장소의 *Releases → Draft a new release* 에서 태그 `vX.Y.Z` 를 고르고(새 태그를 만들지 않는다), 제목 `X.Y.Z`,
+*Generate release notes* 를 누른 뒤 `target\release\` 의 다섯 파일을 올리고 **업로드가 다 끝나면** *Publish release* 한다.
+출력되는 `gh …` 명령은 건너뛴다.
 
 ## 빌드
 
