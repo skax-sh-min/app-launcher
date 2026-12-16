@@ -516,6 +516,9 @@ public final class Supervisor {
             writeState();
         } catch (IOException e) {
             setState(AppState.FAILED, "cannot start: " + e.getMessage());
+        } catch (RuntimeException e) {
+            // 예상 못 한 예외도 상태로 남긴다 — 새어 나가면 앱이 아무 표시 없이 멈춘 채로 남는다
+            setState(AppState.FAILED, "cannot start: " + e);
         }
     }
 
@@ -561,7 +564,8 @@ public final class Supervisor {
         if (!name.startsWith(pre) || !name.endsWith(post) || name.length() <= pre.length() + post.length()) return null;
         String v = name.substring(pre.length(), name.length() - post.length());
         Matcher m = VERSION_IN_NAME.matcher(v);
-        return m.matches() && Version.isSafeFolderName(v) ? v : null;
+        // 폴더 이름 검사만 통과하고 버전으로는 읽히지 않는 이름(숫자 10자리 등)은 후보에서 뺀다 — 비교하다 터지지 않게
+        return m.matches() && Version.isSafeFolderName(v) && Version.parse(v).isPresent() ? v : null;
     }
 
     /** 프로세스를 띄운다 — 지금의 앱 토큰을 넘기고, 이 프로세스와 말할 때 쓸 토큰으로 기억한다. */

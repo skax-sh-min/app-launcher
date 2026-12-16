@@ -56,6 +56,20 @@ class ScenarioTest {
     }
 
     @Test
+    void firstInstallSkipsJarNamesThatAreNotVersions() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            Path home = h.app("plain", "health.ready-delay", "300ms");
+            StubJars.write(home.resolve("plain-1.0.0.jar"), "1.0.0");
+            // 폴더 이름으로는 안전하지만 버전으로 읽히지 않는 이름들 — 숫자 10자리, 너무 긴 꼬리표
+            StubJars.write(home.resolve("plain-1234567890.1.jar"), "9.9.9");
+            StubJars.write(home.resolve("plain-2.0.0-" + "q".repeat(41) + ".jar"), "9.9.9");
+            h.start();
+            Map<String, Object> m = h.awaitState("plain", "running", T);
+            assertEquals("1.0.0", m.get("version"));
+        }
+    }
+
+    @Test
     void fixedJarPathRunsWithoutVersions() throws Exception {
         try (LauncherHarness h = new LauncherHarness(tmp)) {
             Path home = h.app("fixed", "jar.path", "bin/tool.jar", "health.ready-delay", "100ms");
