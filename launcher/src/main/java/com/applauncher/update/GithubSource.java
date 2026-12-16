@@ -51,7 +51,14 @@ public final class GithubSource implements UpdateSource {
 
     private final AppConfig cfg;
     private final Function<String, String> env;
-    private final HttpClient http;
+    /**
+     * 모든 앱이 함께 쓰는 클라이언트 — 확인·내려받기마다 새로 만들면 연결 풀과 선택자 스레드를 매번 새로 띄운다. 리다이렉트는 직접
+     * 따라간다({@link #follow}).
+     */
+    private static final HttpClient HTTP = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(10))
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .build();
     private Duration downloadIdle = DOWNLOAD_IDLE;
 
     public GithubSource(AppConfig cfg) {
@@ -62,10 +69,6 @@ public final class GithubSource implements UpdateSource {
     GithubSource(AppConfig cfg, Function<String, String> env) {
         this.cfg = cfg;
         this.env = env;
-        this.http = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(10))
-                .followRedirects(HttpClient.Redirect.NEVER)      // 직접 따라간다 — follow()
-                .build();
     }
 
     /** 시험용 — 멈춘 내려받기를 빨리 끊어 본다. */
@@ -92,7 +95,7 @@ public final class GithubSource implements UpdateSource {
         URI uri = URI.create(apiBase() + "/repos/" + repo + "/releases/latest");
         // 응답 전체를 제한한다 — 본문이 멈추면 확인 스레드가 끝나지 않아 다음 확인도 영영 시작되지 않는다
         HttpResponse<byte[]> res = follow(uri, "application/vnd.github+json", Duration.ofSeconds(20),
-                req -> HttpCalls.send(http, req, HttpCalls.upTo(MAX_BODY + 1), LOOKUP_LIMIT));
+                req -> HttpCalls.send(HTTP, req, HttpCalls.upTo(MAX_BODY + 1), LOOKUP_LIMIT));
         if (res.statusCode() == 404) {
             throw new SourceException("no published release in " + repo + (token() == null ? " (a private repository needs update.github.token-env)" : ""));
         }
@@ -200,7 +203,7 @@ public final class GithubSource implements UpdateSource {
     private void fetch(String url, Path target, long maxBytes) throws IOException {
         if (!allowed(url)) throw new IOException("refusing to download from " + url);
         HttpResponse<InputStream> res = follow(URI.create(url), "application/octet-stream", downloadIdle,
-                req -> http.send(req, HttpResponse.BodyHandlers.ofInputStream()));
+                req -> HTTP.send(req, HttpResponse.BodyHandlers.ofInputStream()));
         if (res.statusCode() != 200) {
             res.body().close();
             throw new IOException("download of " + url + " answered " + res.statusCode());
