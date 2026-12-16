@@ -202,4 +202,23 @@ class ConfigTest {
         assertNull(HookSpec.parse("  "));
         assertEquals("a-1-", HookSpec.resolve("a-${v}-${missing}", Map.of("v", "1")));
     }
+
+    @Test
+    void urlsThatCarryTheAppTokenMustPointToThisMachine() {
+        assertTrue(problems(app("a", "jar.path", "a.jar", "shutdown.url", "http://10.0.0.5:8080/shutdown"))
+                .contains("shutdown.url must point to this machine"));
+        assertTrue(problems(app("a", "jar.path", "a.jar", "stop-check.url", "http://app.example.com/stop-check"))
+                .contains("stop-check.url must point to this machine"));
+        assertTrue(problems(app("a", "jar.path", "a.jar", "shutdown.url", "http://cafe:8080/shutdown"))
+                .contains("shutdown.url must point to this machine"), "a host name made of hex letters is still a name");
+        for (String host : List.of("127.0.0.1", "localhost", "[::1]")) {
+            AppConfig c = parse(app("a", "jar.path", "a.jar", "shutdown.url", "http://" + host + ":8080/shutdown"));
+            assertEquals(host, c.shutdown().url().getHost());
+        }
+        // health.url carries no token — another machine is allowed
+        assertEquals("10.0.0.5", parse(app("a", "jar.path", "a.jar", "health.url", "http://10.0.0.5/health")).health().url().getHost());
+        assertTrue(AppConfigParser.isLoopback("127.0.0.1"));
+        assertFalse(AppConfigParser.isLoopback("10.0.0.1"));
+        assertFalse(AppConfigParser.isLoopback("dead.beef"));
+    }
 }

@@ -62,11 +62,14 @@ Windows/Linux wrapper를 사용할 경우 버전이 붙은 파일명을 유지�
 
 ### 소스에서 빌드
 
-저장소 루트에서 다음을 실행한다.
+저장소 루트에서 프로젝트의 Maven Wrapper로 빌드한다. Maven을 따로 설치하지 않아도 되고, 버전이
+`.mvn/wrapper/maven-wrapper.properties`에 고정돼 PC마다 같다. Java 21은 필요하다.
 
 ```powershell
-mvn package
+.\mvnw.cmd package
 ```
+
+Linux/macOS에서는 `sh ./mvnw package`를 쓴다. 릴리즈 파일을 만들어 게시하는 절차는 [RELEASE.md](RELEASE.md)에 있다.
 
 런처 jar 산출물은 `launcher/target/app-launcher-<버전>.jar`다. `integration` 산출물은 타깃 앱에
 넣는 라이브러리이며 런처 서비스 실행 파일이 아니다. 앱 쪽 라이브러리 배포는
@@ -96,6 +99,26 @@ mvn package
 `launcher.token`은 관리 API 접근 권한이므로 런처 서비스 계정만 읽을 수 있게 보호한다.
 앱 설정에는 `java.opts`, hook 명령, 파일 경로 등 권한 있는 작업이 포함될 수 있으므로
 `apps/`도 서비스 계정만 수정할 수 있게 한다.
+
+### 파일 권한
+
+- **토큰 파일은 런처가 좁힌다.** `launcher.token`과 앱마다의 `.launcher/app.token`은 만들 때부터
+  소유자만 읽고 쓸 수 있다. Linux·macOS는 `rw-------`이고, Windows는 소유자·`SYSTEM`·`Administrators`만 남긴
+  ACL이다. 관리자 권한 창의 `--ctl`이 LocalSystem 서비스의 토큰을 읽을 수 있도록 `Administrators`를 남긴다. 예전 버전이
+  만든 토큰 파일도 다음 기동 때 같은 권한으로 바뀐다.
+- **설정을 남이 바꿀 수 있으면 경고한다.** 런처 home, `launcher.properties`, `apps/`(와 그 안의 설정 파일)을 서비스
+  계정이 아닌 사용자가 바꿀 수 있으면, 기동 로그와 `--validate`에 `warning … can be changed by …`가 보인다. 그 사용자는
+  앱 설정의 명령으로 서비스 계정 권한을 얻을 수 있으므로 경고가 사라질 때까지 권한을 고친다.
+- **Windows에서는 `C:\` 바로 아래 폴더를 조심한다.** 그런 폴더는 일반 사용자에게 수정 권한을 물려주는 경우가 많다. 런처
+  home과 각 앱 home의 상속을 끊고 필요한 계정만 남긴다. 아래 SID는 언어와 상관없이 `SYSTEM`(`S-1-5-18`)과
+  `Administrators`(`S-1-5-32-544`)를 가리킨다. 서비스를 LocalSystem으로 돌리면 세 번째 `/grant:r`은 빼고, 다른 계정이면
+  그 계정 이름을 적는다.
+
+```powershell
+icacls C:\services\app-launcher /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "svc-launcher:(OI)(CI)F"
+```
+
+- Linux에서는 런처 home을 서비스 계정 소유로 두고 `chmod 700`(또는 `750`)으로 다른 사용자를 막는다.
 
 ## 3. 런처 설정
 
@@ -169,7 +192,7 @@ backup.paths=data
 바꾼다.
 
 ```powershell
-java -jar C:\services\app-launcher\app-launcher-0.1.0.jar --validate --home C:\services\app-launcher
+java -jar C:\services\app-launcher\app-launcher-0.1.1.jar --validate --home C:\services\app-launcher
 ```
 
 검사 결과에 각 앱의 `ok`, 경고 또는 `ERROR`가 표시된다. 오류가 있으면 해당 앱 설정을 수정한 뒤
@@ -178,13 +201,13 @@ java -jar C:\services\app-launcher\app-launcher-0.1.0.jar --validate --home C:\s
 런처를 포그라운드에서 시험 실행한다.
 
 ```powershell
-java -jar C:\services\app-launcher\app-launcher-0.1.0.jar --run --home C:\services\app-launcher
+java -jar C:\services\app-launcher\app-launcher-0.1.1.jar --run --home C:\services\app-launcher
 ```
 
 다른 터미널에서 상태를 조회한다.
 
 ```powershell
-java -jar C:\services\app-launcher\app-launcher-0.1.0.jar --ctl --home C:\services\app-launcher status
+java -jar C:\services\app-launcher\app-launcher-0.1.1.jar --ctl --home C:\services\app-launcher status
 ```
 
 서비스로 등록하기 전 상태와 로그를 확인하고, 이상이 없으면 `Ctrl+C`로 시험 실행을 종료한다.
@@ -303,7 +326,7 @@ WinSW 서비스는 기본적으로 `LocalSystem` 계정으로 실행된다. 현�
 ```sh
 sudo useradd --system --home-dir /opt/app-launcher --shell /usr/sbin/nologin applauncher
 sudo install -d -o applauncher -g applauncher /opt/app-launcher/apps
-sudo cp launcher/target/app-launcher-0.1.0.jar /opt/app-launcher/app-launcher.jar
+sudo cp app-launcher-0.1.1.jar /opt/app-launcher/app-launcher.jar   # 릴리즈에서 받은 런처 jar
 sudo chown -R applauncher:applauncher /opt/app-launcher
 ```
 

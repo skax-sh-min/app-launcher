@@ -64,6 +64,32 @@ class UtilTest {
         assertTrue(ConfFile.readState(dir.resolve("missing")).isEmpty());
     }
 
+    @Test
+    void envFileKeepsHashesInValuesAndUnquotes(@TempDir Path dir) throws Exception {
+        Path f = dir.resolve(".env");
+        Files.writeString(f, String.join("\n",
+                "\uFEFF# a comment line",
+                "PASSWORD=abc #1",
+                "QUOTED=\"a #b\"",
+                "SINGLE='x y'   # trailing note",
+                "export EXPORTED=1",
+                "PATHLIKE=C:\\data\\db",
+                "EMPTY=",
+                "OPEN=\"never closed",
+                "  # indented comment",
+                "not a pair",
+                ""));
+        Map<String, String> m = ConfFile.readEnvFile(f);
+        assertEquals("abc #1", m.get("PASSWORD"));
+        assertEquals("a #b", m.get("QUOTED"));
+        assertEquals("x y", m.get("SINGLE"));
+        assertEquals("1", m.get("EXPORTED"));
+        assertEquals("C:\\data\\db", m.get("PATHLIKE"));
+        assertEquals("", m.get("EMPTY"));
+        assertEquals("\"never closed", m.get("OPEN"));
+        assertEquals(7, m.size());
+    }
+
     // ── Version ──
 
     @ParameterizedTest

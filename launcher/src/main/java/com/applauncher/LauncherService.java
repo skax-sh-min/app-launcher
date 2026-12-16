@@ -54,6 +54,7 @@ public final class LauncherService {
             throw new IllegalStateException("another launcher is already running in " + home);
         }
         Log.info(null, "app-launcher " + Main.version() + " starting in " + home);
+        settings.permissionWarnings().forEach(w -> Log.warn(null, w));
         String adminToken = Tokens.readOrCreate(settings.tokenFile());
         AppSet set = AppSet.load(settings.appsDir(), home);
         Log.info(null, set.apps().size() + " app(s) registered " + set.apps().keySet()
@@ -62,8 +63,7 @@ public final class LauncherService {
         manager.open();
         api = new ApiServer(manager, adminToken, Main.version());
         port = api.start(settings.apiBind(), settings.apiPort());
-        String host = settings.apiBind().equals("0.0.0.0") || settings.apiBind().equals("::") ? "127.0.0.1" : settings.apiBind();
-        manager.setApiUrl("http://" + (host.contains(":") ? "[" + host + "]" : host) + ":" + port);
+        manager.setApiUrl(settings.localApiUrl(port));
         if (!isLoopback(settings.apiBind())) {
             Log.warn(null, "api.bind=" + settings.apiBind() + " is not a loopback address — the API has no TLS");
         }

@@ -56,6 +56,20 @@ class ScenarioTest {
     }
 
     @Test
+    void firstInstallSkipsJarNamesThatAreNotVersions() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            Path home = h.app("plain", "health.ready-delay", "300ms");
+            StubJars.write(home.resolve("plain-1.0.0.jar"), "1.0.0");
+            // 폴더 이름으로는 안전하지만 버전으로 읽히지 않는 이름들 — 숫자 10자리, 너무 긴 꼬리표
+            StubJars.write(home.resolve("plain-1234567890.1.jar"), "9.9.9");
+            StubJars.write(home.resolve("plain-2.0.0-" + "q".repeat(41) + ".jar"), "9.9.9");
+            h.start();
+            Map<String, Object> m = h.awaitState("plain", "running", T);
+            assertEquals("1.0.0", m.get("version"));
+        }
+    }
+
+    @Test
     void fixedJarPathRunsWithoutVersions() throws Exception {
         try (LauncherHarness h = new LauncherHarness(tmp)) {
             Path home = h.app("fixed", "jar.path", "bin/tool.jar", "health.ready-delay", "100ms");
@@ -183,10 +197,13 @@ class ScenarioTest {
             StubJars.write(db.resolve("db-1.0.0.jar"), "1.0.0");
             StubJars.write(web.resolve("web-1.0.0.jar"), "1.0.0");
             h.start();
-            h.awaitState("web", "running", T);
+            long pid = ((Number) h.awaitState("web", "running", T).get("pid")).longValue();
             assertEquals(202, h.post("/apps/db/restart").status());
-            h.awaitState("web", "waiting", T);
-            h.awaitState("web", "running", T);
+            // web 은 db 가 내려간 동안 멈췄다(WAITING) 다시 뜬다. db 가 web 의 정지보다 먼저 돌아오면 WAITING 은 수십 ms 뿐이라
+            // 그 상태를 폴링으로 잡지 않고, 새 pid 와 기록된 전이로 본다
+            h.await("web", m -> "running".equals(m.get("state")) && m.get("pid") != null && ((Number) m.get("pid")).longValue() != pid,
+                    T, "to run again with a new pid");
+            assertTrue(h.consoleText().contains("[web] running -> waiting (dependency db is down)"), h.consoleText());
         }
     }
 
@@ -476,6 +493,41 @@ class ScenarioTest {
     }
 
     @Test
+    void appStoppedByAnInterruptedUpdateRunsAgainWithoutAutoStart() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path home = folderApp(h, port, "start.on-launcher-start", "false");
+            StubJars.write(home.resolve("versions/1.0.0/app-1.0.0.jar"), "1.0.0");
+            Files.writeString(home.resolve("current.txt"), "1.0.0\n");
+            Files.createDirectories(home.resolve(".launcher"));
+            // 업데이트가 앱을 멈춘 직후 런처가 죽었다 — 포인터는 아직 1.0.0
+            Files.writeString(home.resolve(".launcher/update-job.properties"),
+                    "id=1.1.0-20261209090000\nversion=1.1.0\nprevious=1.0.0\nstage=stopped\nwasRunning=true\n");
+            h.start();
+            h.await("app", m -> "running".equals(m.get("state")) && "1.0.0".equals(m.get("version")), T,
+                    "the previous version to run again");
+            assertFalse(Files.exists(home.resolve(".launcher/update-job.properties")));
+        }
+    }
+
+    @Test
+    void appThatWasNotRunningStaysStoppedAfterAnInterruptedUpdate() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path home = folderApp(h, port, "start.on-launcher-start", "false");
+            StubJars.write(home.resolve("versions/1.0.0/app-1.0.0.jar"), "1.0.0");
+            Files.writeString(home.resolve("current.txt"), "1.0.0\n");
+            Files.createDirectories(home.resolve(".launcher"));
+            Files.writeString(home.resolve(".launcher/update-job.properties"),
+                    "id=1.1.0-20261209090000\nversion=1.1.0\nprevious=1.0.0\nstage=installed\nwasRunning=false\n");
+            h.start();
+            awaitResult(h, "interrupted");
+            Thread.sleep(500);
+            assertEquals("stopped", h.state("app"));
+        }
+    }
+
+    @Test
     void jobInterruptedAfterTheSwitchIsTrialledAgain() throws Exception {
         try (LauncherHarness h = new LauncherHarness(tmp)) {
             int port = LauncherHarness.freePort();
@@ -550,6 +602,20 @@ class ScenarioTest {
 
             assertEquals(200, h.post("/apps/app/rotate-app-token").status());
             assertEquals(401, h.call("GET", "/apps/app/update", token).status());
+
+            // 다음 기동에 새 토큰을 받는다 — 그 재시작의 정상 종료는 앱이 아직 쥔 옛 토큰으로 한다(403 이면 강제 종료로 넘어간다)
+            String rotated = Files.readString(home.resolve(".launcher/app.token")).strip();
+            assertNotEquals(token, rotated);
+            long pid = ((Number) h.app("app").get("pid")).longValue();
+            assertEquals(202, h.post("/apps/app/restart").status());
+            h.await("app", m -> "running".equals(m.get("state")) && m.get("pid") != null && ((Number) m.get("pid")).longValue() != pid,
+                    T, "to run again with a new pid");
+            String env2 = new String(java.net.http.HttpClient.newHttpClient().send(
+                    java.net.http.HttpRequest.newBuilder(java.net.URI.create(url(port, "/env"))).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofByteArray()).body(), StandardCharsets.UTF_8);
+            assertTrue(env2.contains("LAUNCHER_APP_TOKEN=" + rotated), env2);
+            assertEquals(200, h.call("GET", "/apps/app/update", rotated).status());
+            assertFalse(h.consoleText().contains("shutdown.url answered 403"), h.consoleText());
         }
     }
 
@@ -655,6 +721,23 @@ class ScenarioTest {
             LauncherService second = new LauncherService(tmp, new java.io.PrintStream(java.io.OutputStream.nullOutputStream()));
             IllegalStateException e = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, second::start);
             assertTrue(e.getMessage().contains("already running"));
+        }
+    }
+
+    @Test
+    void launcherThatCannotLockAnAppLeavesItsTokenFileAlone() throws Exception {
+        try (LauncherHarness a = new LauncherHarness(tmp.resolve("a")); LauncherHarness b = new LauncherHarness(tmp.resolve("b"))) {
+            Path shared = a.app("shared", "start.on-launcher-start", "false");
+            a.start();
+            Path token = shared.resolve(".launcher/app.token");
+            assertTrue(Files.isRegularFile(token), "the launcher that holds the lock made the token");
+            Files.delete(token);   // a 는 토큰을 메모리에 들고 있다 — b 가 새 파일을 만들면 a 의 앱과 어긋난다
+
+            b.app("shared", "home", shared.toString(), "start.on-launcher-start", "false");
+            b.start();
+            Map<String, Object> m = b.app("shared");
+            assertTrue(String.valueOf(m.get("reason")).contains("locked-by-other-launcher"), m.toString());
+            assertFalse(Files.exists(token), "a launcher without the lock must not create the app token");
         }
     }
 

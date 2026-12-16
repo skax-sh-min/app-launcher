@@ -26,6 +26,9 @@ replay_pid*
 # Maven
 target/
 
+# Launcher home of scripts/run_by_jar (copied jar, launcher.token, logs)
+/run/
+
 # IDE
 .idea/
 *.iml

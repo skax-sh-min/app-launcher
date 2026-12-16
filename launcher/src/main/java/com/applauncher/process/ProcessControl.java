@@ -2,6 +2,7 @@ package com.applauncher.process;
 
 import com.applauncher.config.AppConfig;
 import com.applauncher.util.ConfFile;
+import com.applauncher.util.HttpCalls;
 import com.applauncher.util.Log;
 import java.io.IOException;
 import java.net.URI;
@@ -20,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
@@ -29,6 +31,8 @@ public final class ProcessControl {
     public static final boolean WINDOWS = System.getProperty("os.name", "").toLowerCase().contains("win");
     private static final DateTimeFormatter LOG_NAME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS");
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+    /** 정상 종료 요청 하나(응답 전체)의 제한 — 프로세스가 끝나기를 기다리는 {@code shutdown.timeout} 과는 따로다. */
+    static final Duration SHUTDOWN_REQUEST = Duration.ofSeconds(5);
 
     private ProcessControl() {
     }
@@ -54,23 +58,31 @@ public final class ProcessControl {
     public static Map<String, String> environment(AppConfig cfg, Map<String, String> launcherValues) throws IOException {
         Map<String, String> env = new LinkedHashMap<>();
         if (cfg.run().envFile() != null && Files.isRegularFile(cfg.run().envFile())) {
-            ConfFile.readConfig(cfg.run().envFile()).forEach((k, v) -> env.put(k, unquote(v)));
+            env.putAll(ConfFile.readEnvFile(cfg.run().envFile()));
         }
         env.putAll(cfg.run().env());
         env.putAll(launcherValues);
         return env;
     }
 
-    private static String unquote(String v) {
-        if (v.length() >= 2 && ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("'") && v.endsWith("'")))) {
-            return v.substring(1, v.length() - 1);
-        }
-        return v;
+    /**
+     * 자식 프로세스(앱 · hook)의 환경을 채운다 — {@code target} 은 런처 환경의 사본({@link ProcessBuilder#environment()}). 먼저 런처만 쓰는
+     * 비밀({@code dropInherited}, 예: {@code update.github.token-env} 가 가리키는 GitHub 토큰)을 빼고, 그 위에 {@link #environment} 를 덮는다.
+     * 앱 설정(env-file · env.*)이 같은 이름을 직접 주면 그 값은 넘어간다. Windows 의 환경변수 이름은 대소문자를 가리지 않는다.
+     */
+    public static void applyEnvironment(Map<String, String> target, AppConfig cfg, Map<String, String> launcherValues,
+                                        Set<String> dropInherited) throws IOException {
+        target.keySet().removeIf(k -> dropInherited.stream().anyMatch(d -> WINDOWS ? d.equalsIgnoreCase(k) : d.equals(k)));
+        target.putAll(environment(cfg, launcherValues));
     }
 
-    /** 시작한다. 출력은 {@code logs/stdout-<시각>.log} 로 직접 — 런처와 파이프로 잇지 않는다(런처가 죽어도 앱이 막히지 않게). */
-    public static AppProcess start(AppConfig cfg, Path jar, Path logsDir, Map<String, String> launcherValues, int keepLogDays)
-            throws IOException {
+    /**
+     * 시작한다. 출력은 {@code logs/stdout-<시각>.log} 로 직접 — 런처와 파이프로 잇지 않는다(런처가 죽어도 앱이 막히지 않게).
+     *
+     * @param dropInherited 런처 환경에서 넘기지 않을 이름 — {@link #applyEnvironment}
+     */
+    public static AppProcess start(AppConfig cfg, Path jar, Path logsDir, Map<String, String> launcherValues, int keepLogDays,
+                                   Set<String> dropInherited) throws IOException {
         Files.createDirectories(logsDir);
         pruneLogs(logsDir, keepLogDays);
         Path log = logsDir.resolve("stdout-" + LOG_NAME.format(LocalDateTime.now()) + ".log");
@@ -78,7 +90,7 @@ public final class ProcessControl {
         pb.redirectErrorStream(true);
         pb.redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
         pb.redirectInput(ProcessBuilder.Redirect.from(WINDOWS ? Path.of("NUL").toFile() : Path.of("/dev/null").toFile()));
-        pb.environment().putAll(environment(cfg, launcherValues));
+        applyEnvironment(pb.environment(), cfg, launcherValues, dropInherited);
         Process p = pb.start();
         Instant started = p.info().startInstant().orElse(Instant.now());
         return new AppProcess(p.toHandle(), p, started, log);
@@ -132,14 +144,15 @@ public final class ProcessControl {
 
     private static boolean requestShutdown(URI url, String appToken, String app) {
         try {
-            HttpRequest.Builder b = HttpRequest.newBuilder(url).timeout(Duration.ofSeconds(5))
+            HttpRequest.Builder b = HttpRequest.newBuilder(url).timeout(SHUTDOWN_REQUEST)
                     .POST(HttpRequest.BodyPublishers.noBody()).header("User-Agent", "app-launcher");
             if (appToken != null) b.header("X-Launcher-Token", appToken);
-            int status = HTTP.send(b.build(), HttpResponse.BodyHandlers.discarding()).statusCode();
+            // 응답 전체를 제한한다 — 헤더만 보내고 멈춘 앱이 정지를(그리고 감독 루프를) 붙잡지 않게
+            int status = HttpCalls.send(HTTP, b.build(), HttpResponse.BodyHandlers.discarding(), SHUTDOWN_REQUEST).statusCode();
             if (status / 100 == 2) return true;
             Log.warn(app, "shutdown.url answered " + status + " — falling back to terminating the process");
-        } catch (IOException e) {
-            Log.warn(app, "shutdown.url failed (" + e.getMessage() + ") — falling back to terminating the process");
+        } catch (IOException | RuntimeException e) {
+            Log.warn(app, "shutdown.url failed (" + e + ") — falling back to terminating the process");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

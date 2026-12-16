@@ -21,7 +21,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -40,13 +42,17 @@ public final class AppManager implements Peers {
     private final Map<String, Supervisor> sups = new LinkedHashMap<>();
     private final List<FileLock> locks = new ArrayList<>();
     private final List<FileChannel> channels = new ArrayList<>();
-    private final Map<String, String> appTokens = new LinkedHashMap<>();
+    private final Map<String, String> appTokens = new ConcurrentHashMap<>();   // API 스레드가 읽고 rotate 가 쓴다
     private final Map<String, Instant> lastAppRestart = new LinkedHashMap<>();
     private volatile String apiUrl;
+    /** 모든 앱의 {@code update.github.token-env} — 런처는 이 이름의 변수로 GitHub 를 부르지만, 어느 앱 · hook 에도 물려주지 않는다. */
+    private final Set<String> inheritedEnvToDrop;
 
     public AppManager(LauncherSettings settings, AppSet set) {
         this.settings = settings;
         this.set = set;
+        this.inheritedEnvToDrop = Set.copyOf(set.apps().values().stream().map(c -> c.update().githubTokenEnv())
+                .filter(n -> n != null && !n.isBlank()).toList());
     }
 
     // ═════════════════════════ 기동 · 종료 ═════════════════════════
@@ -59,7 +65,7 @@ public final class AppManager implements Peers {
             String lockProblem = null;
             try {
                 Files.createDirectories(layout.metaDir());
-                token = Tokens.readOrCreate(layout.appTokenFile());
+                // 잠금을 먼저 잡는다 — 다른 런처가 관리하는 앱의 토큰 파일은 만들지도 권한을 바꾸지도 않는다
                 FileChannel ch = FileChannel.open(layout.lockFile(), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
                 FileLock lock;
                 try {
@@ -73,6 +79,7 @@ public final class AppManager implements Peers {
                 } else {
                     channels.add(ch);
                     locks.add(lock);
+                    token = Tokens.readOrCreate(layout.appTokenFile());
                 }
             } catch (IOException e) {
                 lockProblem = "cannot prepare " + layout.metaDir() + ": " + e.getMessage();
@@ -404,14 +411,19 @@ public final class AppManager implements Peers {
         return want != null && Tokens.equal(want, token);
     }
 
-    /** 앱 토큰을 새로 만든다 — 다음 앱 기동부터 앱이 새 값을 받는다. 그 전까지 앱의 호출은 401 이다. */
+    /**
+     * 앱 토큰을 새로 만든다 — 옛 토큰은 바로 거절되고(401), 다음 앱 기동부터 앱이 새 값을 받는다. 런처는 앱이 다시 뜰 때까지 옛 값으로 앱에
+     * 말한다(정상 종료 · 정지 확인). 다른 런처가 잡은 앱의 토큰 파일은 건드리지 않는다.
+     */
     public OpResult rotateAppToken(String id) {
         Supervisor s = sups.get(id);
         if (s == null) return OpResult.error(404, "unknown-app", "no app named " + id);
+        if (s.locked()) return OpResult.error(409, "locked", "locked by another launcher — its token belongs to that launcher");
         try {
             String t = Tokens.create(s.layout.appTokenFile());
             appTokens.put(id, t);
-            return OpResult.ok("rotated — the app receives the new token on its next start");
+            s.rotateAppToken(t);
+            return OpResult.ok("rotated — the app receives the new token on its next start (restart it)");
         } catch (IOException e) {
             return OpResult.error(500, "io", e.getMessage());
         }
@@ -450,6 +462,11 @@ public final class AppManager implements Peers {
     @Override
     public int logKeepDays() {
         return settings.logKeepDays();
+    }
+
+    @Override
+    public Set<String> inheritedEnvToDrop() {
+        return inheritedEnvToDrop;
     }
 
     /** 테스트용. */

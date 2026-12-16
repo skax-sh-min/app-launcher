@@ -41,6 +41,36 @@ class MainTest {
         assertEquals(longOutput.toString(StandardCharsets.UTF_8), shortOutput.toString(StandardCharsets.UTF_8));
     }
 
+    @Test
+    void localApiUrlBracketsIpv6AndMapsWildcardsToLoopback() throws Exception {
+        assertEquals("http://127.0.0.1:7070", settingsWithBind("127.0.0.1").localApiUrl(7070));
+        assertEquals("http://127.0.0.1:7070", settingsWithBind("0.0.0.0").localApiUrl(7070));
+        assertEquals("http://127.0.0.1:7070", settingsWithBind("::").localApiUrl(7070));
+        assertEquals("http://[::1]:7070", settingsWithBind("::1").localApiUrl(7070));
+        assertEquals("http://[::1]:7070", settingsWithBind("[::1]").localApiUrl(7070));
+        assertEquals("http://localhost:7070", settingsWithBind("localhost").localApiUrl(7070));
+    }
+
+    @Test
+    void ctlReachesForAnIpv6BindInsteadOfFailingOnTheUrl() throws Exception {
+        int port;
+        try (java.net.ServerSocket s = new java.net.ServerSocket(0)) {
+            port = s.getLocalPort();   // 닫힌 포트 — 연결은 실패해야 하고, URL 오류가 나면 안 된다
+        }
+        Files.writeString(home.resolve("launcher.properties"), "api.bind=::1\napi.port=" + port + "\n");
+        Files.writeString(home.resolve("launcher.token"), "t".repeat(32));
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int exit = Main.run(new String[] {"--ctl", "--home", home.toString(), "status"}, new PrintStream(out, true, StandardCharsets.UTF_8));
+        String text = out.toString(StandardCharsets.UTF_8);
+        assertEquals(1, exit);
+        assertTrue(text.contains("cannot reach the launcher API"), text);
+    }
+
+    private com.applauncher.config.LauncherSettings settingsWithBind(String bind) throws Exception {
+        Files.writeString(home.resolve("launcher.properties"), "api.bind=" + bind + "\n");
+        return com.applauncher.config.LauncherSettings.load(home);
+    }
+
     private void assertCommandMatches(String option, String legacy, int expectedExitCode, String expectedOutput) {
         ByteArrayOutputStream optionOutput = new ByteArrayOutputStream();
         ByteArrayOutputStream legacyOutput = new ByteArrayOutputStream();

@@ -117,9 +117,8 @@ public final class Ctl {
                 return 1;
             }
             String token = Files.readString(s.tokenFile(), StandardCharsets.UTF_8).strip();
-            String host = s.apiBind().equals("0.0.0.0") ? "127.0.0.1" : s.apiBind();
             HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
-            HttpRequest req = HttpRequest.newBuilder(URI.create("http://" + host + ":" + s.apiPort() + path))
+            HttpRequest req = HttpRequest.newBuilder(URI.create(s.localApiUrl(s.apiPort()) + path))
                     .timeout(Duration.ofSeconds(60)).header("Authorization", "Bearer " + token)
                     .method(method, HttpRequest.BodyPublishers.noBody()).build();
             HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));

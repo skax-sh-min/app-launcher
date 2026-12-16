@@ -31,6 +31,20 @@ class RequestChecksTest {
     }
 
     @Test
+    void hexLookingNamesAreNotTreatedAsAddresses() {
+        // 이름은 DNS 로 해석하지 않는다 — 16진 문자로만 된 이름도 이름이다
+        for (String name : List.of("cafe", "deadbeef", "face", "abc.def", "bad")) {
+            assertFalse(LauncherRequestGuard.isIpLiteral(name), name);
+            assertFalse(LauncherRequestGuard.isLoopback(name), name);
+        }
+        for (String literal : List.of("127.0.0.1", "10.0.0.5", "::1", "0:0:0:0:0:0:0:1", "fe80::1")) {
+            assertTrue(LauncherRequestGuard.isIpLiteral(literal), literal);
+        }
+        assertTrue(LauncherRequestGuard.isLoopback("[::1]"));
+        assertTrue(LauncherRequestGuard.isLoopback("LOCALHOST"));
+    }
+
+    @Test
     void withoutAnAppTokenTheEndpointsDoNotExist() {
         assertEquals(Decision.NOT_FOUND, guard(true, "").check("127.0.0.1", null, ""));
         assertEquals(Decision.NOT_FOUND, guard(false, TOKEN).check("127.0.0.1", null, TOKEN));

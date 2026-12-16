@@ -138,7 +138,7 @@ public final class AppConfigParser {
                 positive("health.interval", "10s"), positive("health.timeout", "3s"), intIn("health.failure-threshold", 3, 1, 100),
                 enumOf("health.on-failure", "restart", OnHealthFailure.class));
 
-        Shutdown shutdown = new Shutdown(httpUrl("shutdown.url"), dur("shutdown.timeout", "30s"));
+        Shutdown shutdown = new Shutdown(loopbackUrl("shutdown.url"), dur("shutdown.timeout", "30s"));
         Restart restart = new Restart(dur("restart.delay", "5s"), intIn("restart.crash-limit", 5, 1, 1000),
                 positive("restart.crash-window", "300s"), bool("restart.on-clean-exit", false));
 
@@ -170,7 +170,7 @@ public final class AppConfigParser {
         AppApi appApi = new AppApi(bool("app-api.enabled", true), bool("app-api.allow-check", true),
                 bool("app-api.allow-apply", false), bool("app-api.allow-restart", false));
 
-        StopCheck stopCheck = new StopCheck(httpUrl("stop-check.url"), positive("stop-check.interval", "10s"),
+        StopCheck stopCheck = new StopCheck(loopbackUrl("stop-check.url"), positive("stop-check.interval", "10s"),
                 str("stop-check.timeout", "30m").equals("0") ? Duration.ZERO : dur("stop-check.timeout", "30m"));   // 0 = 무제한
         Backup backup = backup();
 
@@ -321,6 +321,20 @@ public final class AppConfigParser {
         }
     }
 
+    /**
+     * 앱 토큰({@code X-Launcher-Token})을 싣고 부르는 주소 — 이 PC(루프백)만 받는다. 런처는 평문 HTTP 로 부르므로 다른 기계를 가리키면 토큰이
+     * 네트워크로 나간다(DESIGN §7.6).
+     */
+    private URI loopbackUrl(String key) {
+        URI u = httpUrl(key);
+        if (u != null && !isLoopback(u.getHost())) {
+            errors.add(key + " must point to this machine (127.0.0.1, [::1] or localhost) — the launcher sends the app token to it: '"
+                    + str(key, "") + "'");
+            return null;
+        }
+        return u;
+    }
+
     private URI apiBase(String v) {
         try {
             URI u = URI.create(v.endsWith("/") ? v.substring(0, v.length() - 1) : v);
@@ -333,11 +347,17 @@ public final class AppConfigParser {
         return null;
     }
 
-    static boolean isLoopback(String host) {
+    /**
+     * IP 리터럴의 루프백이거나 {@code localhost}. 이름은 해석하지 않는다 — DNS 가 무엇을 돌려주든 이름은 루프백이 아니다. 리터럴인지부터 보고 나서
+     * 풀므로 이름으로 DNS 를 묻지 않는다(IPv4 는 숫자와 점, IPv6 는 콜론이 있는 16진수).
+     */
+    public static boolean isLoopback(String host) {
         if (host == null) return false;
-        if (host.equals("localhost")) return true;
+        if (host.equalsIgnoreCase("localhost")) return true;
+        boolean literal = host.matches("[0-9.]+") || (host.contains(":") && host.matches("[0-9a-fA-F.:\\[\\]]+"));
+        if (!literal) return false;
         try {
-            return InetAddress.getByName(host).isLoopbackAddress() && host.matches("[0-9.:\\[\\]]+");
+            return InetAddress.getByName(host).isLoopbackAddress();
         } catch (UnknownHostException e) {
             return false;
         }

@@ -55,11 +55,19 @@ public final class LauncherRequestGuard {
         String h = host.toLowerCase(Locale.ROOT).strip();
         if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
         if (h.equals("localhost")) return true;
-        if (!h.matches("[0-9a-f.:]+")) return false;
+        if (!isIpLiteral(h)) return false;
         try {
             return InetAddress.getByName(h).isLoopbackAddress();
         } catch (IOException e) {
             return false;
         }
+    }
+
+    /**
+     * IP 주소 표기인가 — 그렇지 않은 문자열을 {@link InetAddress#getByName} 에 넘기면 DNS 를 조회한다. IPv4 는 숫자와 점뿐이고, IPv6 는
+     * {@code :} 가 있어야 한다. {@code cafe} · {@code deadbeef} 처럼 16진 문자로만 된 이름은 호스트 이름이다.
+     */
+    static boolean isIpLiteral(String h) {
+        return h.matches("[0-9.]+") || (h.contains(":") && h.matches("[0-9a-f.:]+"));
     }
 }
