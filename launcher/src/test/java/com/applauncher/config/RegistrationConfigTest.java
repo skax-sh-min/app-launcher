@@ -87,6 +87,7 @@ class RegistrationConfigTest {
         assertEquals(OnDown.PAUSE, c.registration().onDown());
         assertFalse(c.registration().approved());
         assertFalse(c.launchable());
+        assertFalse(c.run().startOnLauncherStart(), "registered apps are started outside the launcher");
         assertEquals(Duration.ofMinutes(10), c.health().interval());
         assertEquals(3, c.health().failureThreshold());
 

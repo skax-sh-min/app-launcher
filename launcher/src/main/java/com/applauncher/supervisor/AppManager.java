@@ -4,6 +4,7 @@ import com.applauncher.app.AppLayout;
 import com.applauncher.config.AppConfig;
 import com.applauncher.config.AppSet;
 import com.applauncher.config.LauncherSettings;
+import com.applauncher.process.ProcessControl;
 import com.applauncher.update.Release;
 import com.applauncher.util.Log;
 import com.applauncher.util.Tokens;
@@ -106,7 +107,8 @@ public final class AppManager implements Peers {
         if (!onLauncherStart) return;
         for (Supervisor s : sups.values()) {
             AppConfig c = s.cfg;
-            if (c.enabled() && c.run().startOnLauncherStart() && !s.desiredStopped() && !s.locked() && s.state() == AppState.STOPPED) {
+            if (c.enabled() && c.launchable() && c.run().startOnLauncherStart() && !s.desiredStopped() && !s.locked()
+                    && (s.state() == AppState.STOPPED || s.state() == AppState.OFFLINE)) {
                 start(c.id());
             }
         }
@@ -141,10 +143,17 @@ public final class AppManager implements Peers {
         if (bad != null) return bad;
         Supervisor s = sups.get(id);
         if (!s.cfg.enabled()) return OpResult.error(409, "disabled", id + " is disabled (enabled=false)");
+        if (!s.cfg.launchable()) {
+            // 원격 앱 · 승인 전 앱은 새로 띄울 수 없다 — OFFLINE 에서 감시를 다시 시작하는 것만 된다(DESIGN §9.6)
+            boolean resume = s.state() == AppState.OFFLINE && (s.cfg.remote() || s.hasProcess());
+            if (!resume) return notLaunchable(s);
+            s.submit(s::doStart);
+            return OpResult.accepted("monitoring " + id + " again");
+        }
         List<String> alsoStarted = new ArrayList<>();
         for (String d : set.allDependencies(id)) {
             Supervisor ds = sups.get(d);
-            if (ds.locked() || !ds.cfg.enabled()) continue;
+            if (ds.locked() || !ds.cfg.enabled() || !ds.cfg.launchable()) continue;
             AppState st = ds.state();
             if (st == AppState.STOPPED || st == AppState.RESTARTING) {
                 ds.submit(ds::doStart);
@@ -158,6 +167,17 @@ public final class AppManager implements Peers {
     public OpResult stop(String id, boolean cascade) {
         OpResult bad = check(id);
         if (bad != null) return bad;
+        Supervisor rs = sups.get(id);
+        if (rs.cfg.remote()) {
+            // 원격 앱 — 정상 종료 요청만, 결과를 바로 돌려준다(강제 종료 수단이 없다)
+            try {
+                String why = rs.call(rs::doStopRemote).get(ProcessControl.SHUTDOWN_REQUEST_LIMIT.plusSeconds(10).toMillis(), TimeUnit.MILLISECONDS);
+                if (why != null) return OpResult.error(502, "shutdown-failed", id + ": " + why);
+                return OpResult.ok("asked " + id + " on " + rs.cfg.registration().remoteHost() + " to shut down");
+            } catch (Exception e) {
+                return OpResult.error(502, "shutdown-failed", id + ": " + e);
+            }
+        }
         List<String> running = set.allDependents(id).stream().filter(d -> !sups.get(d).locked() && sups.get(d).state().active()).toList();
         if (!running.isEmpty() && !cascade) {
             return OpResult.error(409, "has-running-dependents", id + " is required by running apps " + running
@@ -179,6 +199,7 @@ public final class AppManager implements Peers {
         OpResult bad = check(id);
         if (bad != null) return bad;
         Supervisor s = sups.get(id);
+        if (!s.cfg.launchable()) return notLaunchable(s);
         s.submit(s::doRestart);
         return OpResult.accepted("restarting " + id);
     }
@@ -191,6 +212,7 @@ public final class AppManager implements Peers {
         OpResult bad = check(id);
         if (bad != null) return bad;
         Supervisor s = sups.get(id);
+        if (!s.cfg.launchable()) return notLaunchable(s);
         synchronized (lastAppRestart) {
             Instant last = lastAppRestart.get(id);
             if (last != null && Duration.between(last, Instant.now()).compareTo(APP_RESTART_GAP) < 0) {
@@ -214,7 +236,7 @@ public final class AppManager implements Peers {
     public OpResult startAllApps() {
         List<String> started = new ArrayList<>();
         for (Supervisor s : sups.values()) {
-            if (!s.locked() && s.cfg.enabled() && !s.busy()) {
+            if (!s.locked() && s.cfg.enabled() && s.cfg.launchable() && !s.busy()) {
                 s.submit(s::doStart);
                 started.add(s.cfg.id());
             }
@@ -233,7 +255,8 @@ public final class AppManager implements Peers {
         while (Instant.now().isBefore(deadline)) {
             List<String> wave = new ArrayList<>();
             for (Supervisor s : sups.values()) {
-                if (s.locked() || !(s.state().active() || s.hasProcess())) continue;
+                // 원격 앱은 런처가 띄운 것이 아니다 — "모두 중지" 와 런처 종료(on-shutdown=stop-apps)는 그 PC 의 앱을 건드리지 않는다
+                if (s.locked() || s.cfg.remote() || !(s.state().active() || s.hasProcess())) continue;
                 boolean dependentsDown = set.allDependents(s.cfg.id()).stream()
                         .noneMatch(d -> !sups.get(d).locked() && (sups.get(d).state().active() || sups.get(d).hasProcess()));
                 if (dependentsDown) wave.add(s.cfg.id());
@@ -275,6 +298,17 @@ public final class AppManager implements Peers {
         }
     }
 
+    /** 런처가 띄울 수 없는 앱에 시작·재시작·적용을 요청했다. */
+    private static OpResult notLaunchable(Supervisor s) {
+        AppConfig c = s.cfg;
+        if (c.remote()) {
+            return OpResult.error(409, "remote-app", c.id() + " runs on another PC (" + c.registration().remoteHost()
+                    + ") - the launcher can only watch it and ask it to shut down");
+        }
+        return OpResult.error(409, "not-approved", c.id() + " registered itself and is not approved yet - the launcher does not start it "
+                + "until an admin runs: launcher --ctl approve " + c.id());
+    }
+
     private OpResult check(String id) {
         if (set.errors().containsKey(id)) return OpResult.error(409, "config-error", set.errors().get(id));
         Supervisor s = sups.get(id);
@@ -313,6 +347,7 @@ public final class AppManager implements Peers {
         if (bad != null) return bad;
         Supervisor s = sups.get(id);
         if (!s.cfg.updatable()) return OpResult.error(409, "no-update-source", id + " has update.source=none");
+        if (!s.cfg.launchable()) return notLaunchable(s);
         Optional<Version> want = Version.parse(version);
         if (want.isEmpty()) return OpResult.error(400, "bad-version", "version is required: ?version=X.Y.Z");
         if (!s.depsRunning()) {
@@ -390,9 +425,11 @@ public final class AppManager implements Peers {
     public Optional<Map<String, Object>> updateStatus(String id) {
         Supervisor s = sups.get(id);
         if (s == null) return Optional.empty();
-        boolean upd = s.cfg.updatable();
-        Map<String, Object> m = s.updateStatus(upd && s.cfg.appApi().allowCheck(), upd && s.cfg.appApi().allowApply());
-        m.put("canRestart", s.cfg.appApiOn() && s.cfg.appApi().allowRestart());
+        AppConfig c = s.cfg;
+        boolean upd = c.updatable();
+        // 원격 앱의 토큰은 조회 전용이다(DESIGN §9.6) · 승인 전 앱은 적용·재시작이 409 다
+        Map<String, Object> m = s.updateStatus(upd && !c.remote() && c.appApi().allowCheck(), upd && c.launchable() && c.appApi().allowApply());
+        m.put("canRestart", c.appApiOn() && c.launchable() && c.appApi().allowRestart());
         return Optional.of(m);
     }
 

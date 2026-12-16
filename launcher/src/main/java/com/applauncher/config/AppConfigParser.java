@@ -175,7 +175,7 @@ public final class AppConfigParser {
         String envFileText = str("env-file", "");
         Path envFile = envFileText.isEmpty() ? null : h.resolve(s(envFileText)).normalize();
         Run run = new Run(javaBin, split(s(str("java.opts", ""))), split(s(str("args", ""))), jarName,
-                jarPath, Map.copyOf(env), envFile, bool("start.on-launcher-start", true));
+                jarPath, Map.copyOf(env), envFile, bool("start.on-launcher-start", !registered));   // 자동 등록 앱은 런처 밖에서 뜬다
 
         // ── 선후 관계 ──
         List<String> deps = new ArrayList<>(new LinkedHashSet<>(list("depends-on")));

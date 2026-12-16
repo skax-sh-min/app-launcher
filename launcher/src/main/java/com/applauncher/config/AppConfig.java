@@ -24,6 +24,13 @@ public record AppConfig(
         Hooks hooks,
         Registration registration) {
 
+    /** 승인만 바꾼 사본 — {@code --ctl approve}(DESIGN §9.6). */
+    public AppConfig withApproved(boolean approved) {
+        Registration r = registration;
+        return new AppConfig(id, enabled, home, run, health, shutdown, restart, deps, update, appApi, stopCheck, backup, hooks,
+                new Registration(r.origin(), approved, r.onDown(), r.remoteHost(), r.remoteHome()));
+    }
+
     /** 다른 PC 의 자동 등록 앱인가({@code run.type=remote}) — 런처가 띄우지 않고 감시·정상 종료 요청만 한다(DESIGN §9.6). */
     public boolean remote() {
         return registration.remote();
