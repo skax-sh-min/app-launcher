@@ -8,8 +8,11 @@
 # (docs/INSTALLATION.md) and apps vendor the library jar + pom (docs/JAVA-APP-INTEGRATION.md).
 #
 # What it does, in this order:
-#   1. preflight   clean working tree, on main, not behind origin, tag not taken, the three poms agree on the version,
-#                  Maven (./mvnw first) + Java 21, gh logged in. Nothing has been changed yet - a failure here costs nothing.
+#   1. preflight   checked first, before anything else: the current branch is main (releases are made from main only),
+#                  nothing is uncommitted (no modified, staged or untracked files) and no merge / rebase / cherry-pick /
+#                  revert / bisect is in progress. Then: not behind origin, tag not taken, the three poms agree on the
+#                  version, Maven (./mvnw first) + Java 21, gh logged in. Nothing has been changed yet - a failure here
+#                  costs nothing.
 #   2. build       sets the release version in the three poms and runs "mvn clean package" with ALL tests - the scenario
 #                  tests too (@Tag("scenario"): real child processes, about a minute), even if test.excludedGroups is set
 #                  elsewhere - unless -st/--skip-test. A failure puts the poms back.
@@ -42,17 +45,17 @@
 #                   (--skip-tests is still accepted.)
 #   --next X.Y.Z-SNAPSHOT   version to continue with. Default: patch + 1.
 #   --notes-file F  release notes from file F. Default: let GitHub generate them from the merged work.
-#   --any-branch    allow releasing from a branch other than main.
 #                   Every run except --build-only asks before building: is this a release, and is the version right?
 #                   It asks once more before committing. The answers cannot be skipped (-y/--yes is no longer accepted).
 #   -h, --help
-# Environment: RELEASE_MVN, RELEASE_GH (command names/paths), RELEASE_BRANCH (default main).
+#   Every mode, --build-only included, runs only on main with nothing uncommitted (--any-branch was removed).
+# Environment: RELEASE_MVN, RELEASE_GH (command names/paths).
 #              Maven: RELEASE_MVN if set, else the project's ./mvnw, else mvn on PATH.
 # Publishing needs the GitHub CLI (https://cli.github.com, "gh auth login"); without it use --no-publish and upload the five
 # files from target/release/ on the release page by hand.
 
 POMS="pom.xml launcher/pom.xml integration/pom.xml"
-RELEASE_BRANCH="${RELEASE_BRANCH:-main}"
+RELEASE_BRANCH="main"            # releases are made from main only - no option or variable changes this
 GH="${RELEASE_GH:-gh}"
 POM_DIRTY=0
 
@@ -162,6 +165,27 @@ manifest_attr() {  # manifest_attr <jar> <name>
   jar_entry "$1" META-INF/MANIFEST.MF | tr -d '\r' | sed -n "s/^$2: //p" | head -n 1
 }
 
+# a merge, rebase, cherry-pick, revert or bisect left half done - releasing on top of it would ship its state
+check_no_git_operation() {
+  for _op in MERGE_HEAD:merge rebase-merge:rebase rebase-apply:rebase CHERRY_PICK_HEAD:cherry-pick REVERT_HEAD:revert \
+             BISECT_LOG:bisect; do
+    _path=$(git rev-parse --git-path "${_op%%:*}")
+    [ ! -e "$_path" ] || die "a ${_op#*:} is in progress - finish or abort it first (git status shows how)"
+  done
+}
+
+# modified, staged and untracked files (ignored ones such as target/ do not count): they would end up in the build
+# without being in the release commit, so the tag would not reproduce what was shipped
+check_nothing_uncommitted() {
+  _st=$(git status --porcelain --untracked-files=all)
+  [ -z "$_st" ] && return 0
+  _staged=$(echo "$_st" | grep -c '^[MADRCU]')
+  _changed=$(echo "$_st" | grep -c '^.[MADRCU]')
+  _new=$(echo "$_st" | grep -c '^??')
+  die "uncommitted work: $_staged staged, $_changed modified, $_new untracked - commit, stash or remove it first:
+$(git status --short --untracked-files=all)"
+}
+
 confirm() {  # confirm <question> - always asks; anything but y/yes (or end of input) is a no
   printf '%s [y/N] ' "$1"
   read -r answer || answer=""
@@ -176,7 +200,6 @@ main() {
   BUILD_ONLY=0
   NO_PUBLISH=0
   SKIP_TESTS=0
-  ANY_BRANCH=0
   VIA_PR=0
   NOTES_FILE=""
   while [ $# -gt 0 ]; do
@@ -185,7 +208,7 @@ main() {
       --no-publish) NO_PUBLISH=1 ;;
       --pr) VIA_PR=1 ;;
       -st | --skip-test | --skip-tests) SKIP_TESTS=1 ;;
-      --any-branch) ANY_BRANCH=1 ;;
+      --any-branch) die "--any-branch is no longer accepted: releases are made from '$RELEASE_BRANCH' only - git switch $RELEASE_BRANCH" ;;
       -y | --yes) die "$1 is no longer accepted: a release always asks for confirmation (use --build-only to build without asking)" ;;
       --next) shift; NEXT="${1:-}" ;;
       --notes-file) shift; NOTES_FILE="${1:-}" ;;
@@ -205,8 +228,16 @@ main() {
   if [ "$BUILD_ONLY" -eq 1 ] || [ "$NO_PUBLISH" -eq 1 ]; then PUBLISH=0; fi
 
   # ---- 1. preflight -----------------------------------------------------------------------------------------------
+  # The branch and the working tree come first: they are the usual mistakes, and nothing else is worth checking
+  # (or waiting for, like Maven starting) until they are right.
   command -v git >/dev/null 2>&1 || die "git not found"
   git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "$ROOT is not a git working tree"
+  BRANCH=$(git symbolic-ref --quiet --short HEAD) || die "detached HEAD - releases are made from '$RELEASE_BRANCH': git switch $RELEASE_BRANCH"
+  [ "$BRANCH" = "$RELEASE_BRANCH" ] || die "on branch '$BRANCH' - releases are made from '$RELEASE_BRANCH' only: git switch $RELEASE_BRANCH"
+  check_no_git_operation
+  check_nothing_uncommitted
+  stashes=$(git stash list | wc -l | tr -d ' ')
+  [ "$stashes" -eq 0 ] || info "note: $stashes stash entr$( [ "$stashes" -eq 1 ] && echo y || echo ies) (git stash list) - not part of the release; make sure nothing meant for it is left there"
   for _pom in $POMS; do [ -f "$_pom" ] || die "$_pom not found in $ROOT"; done
 
   # The project's Maven wrapper comes first: it pins the Maven version (.mvn/wrapper/maven-wrapper.properties), so the
@@ -229,13 +260,6 @@ main() {
     "$GH" auth status >/dev/null 2>&1 || die "GitHub CLI is not logged in - run: $GH auth login"
   fi
 
-  BRANCH=$(git rev-parse --abbrev-ref HEAD)
-  [ "$BRANCH" != "HEAD" ] || die "detached HEAD - check out a branch first"
-  if [ "$BRANCH" != "$RELEASE_BRANCH" ] && [ "$ANY_BRANCH" -ne 1 ]; then
-    die "on branch '$BRANCH', releases are made from '$RELEASE_BRANCH' (use --any-branch to override)"
-  fi
-  [ -z "$(git status --porcelain)" ] || die "working tree is not clean - commit or stash first (a stray file would end up in the build):
-$(git status --short)"
 
   git fetch --quiet origin || die "git fetch origin failed"
   if git rev-parse -q --verify "refs/remotes/origin/$BRANCH" >/dev/null; then

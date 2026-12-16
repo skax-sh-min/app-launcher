@@ -39,8 +39,10 @@ sh scripts/release.sh [X.Y.Z] [옵션]    # Linux · macOS · Git Bash
   `integration/pom.xml`)을 다음 `-SNAPSHOT` 으로 올린다.
 - 빌드·테스트 → 릴리즈 파일 검증 → 커밋·태그 `vX.Y.Z` → 푸시 → `gh` 로 게시. 게시 파일은 다섯 개다: 설치 ZIP, 런처 jar,
   연동 라이브러리 jar·pom, `SHA256SUMS`. 파일은 `target/release/` 에 남는다.
+- **`main` 브랜치에서, 커밋되지 않은 것이 없을 때만** 돈다 — 시작하자마자 확인하고 어긋나면 아무것도 하지 않고 멈춘다
+  (수정·스테이징·새 파일, 진행 중인 merge·rebase 등. `--build-only` 도 마찬가지).
 - 주요 옵션: `--build-only`(빌드·검증만, git 불변), `--no-publish`(로컬 커밋·태그까지), `--pr`(`main` 이 PR 만 받을 때),
-  `-st`(테스트 생략), `--next X.Y.Z-SNAPSHOT`, `--notes-file F`, `--any-branch`. 게시에는 로그인한 `gh`(GitHub CLI)가 필요하다 —
+  `-st`(테스트 생략), `--next X.Y.Z-SNAPSHOT`, `--notes-file F`. 게시에는 로그인한 `gh`(GitHub CLI)가 필요하다 —
   없으면 `--no-publish` 로 커밋·태그까지 만들고 푸시와 파일 업로드는 손으로 한다.
 
 ## 빌드

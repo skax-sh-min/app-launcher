@@ -17,6 +17,10 @@ REM   release.cmd --pr                   main only accepts pull requests: push a
 REM                                              branch + the tag, open the PR, keep the release a draft
 REM   release.cmd --help
 REM
+REM Every run, --build-only included, stops at once unless the current branch is
+REM main and nothing is uncommitted (no modified, staged or untracked files, no
+REM merge or rebase in progress).
+REM
 REM Every run except --build-only asks in this console before building: make a
 REM release now? is the version right? It asks once more before committing.
 REM The questions cannot be skipped: -y / --yes is rejected. Anything but y/yes,
@@ -25,7 +29,7 @@ REM
 REM Needs Git for Windows (it ships bash.exe). WSL's C:\Windows\System32\bash.exe
 REM is NOT used: it cannot read Windows paths. To use another bash, set RELEASE_BASH.
 REM Publishing also needs the GitHub CLI (winget install GitHub.cli, then gh auth login);
-REM without it use --no-publish and upload the two files from target\release\ by hand.
+REM without it use --no-publish and upload the five files from target\release\ by hand.
 REM
 REM No parenthesized blocks around the paths below on purpose: a path such as
 REM "C:\Program Files (x86)\Git\bin\bash.exe" would end the block at its ")".
