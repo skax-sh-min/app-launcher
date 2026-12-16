@@ -179,6 +179,35 @@ class GithubSourceTest {
     }
 
     @Test
+    void redirectsGoOnlyToTheApiHostAndTheAllowedDownloadHosts() {
+        GithubSource src = new GithubSource(cfg("owner/repo"), env(TOKEN));
+        // 기본 허용: github.com, *.githubusercontent.com (+ API 호스트)
+        assertTrue(src.redirectAllowed(java.net.URI.create("https://github.com/owner/repo/releases/download/v1/x.jar")));
+        assertTrue(src.redirectAllowed(java.net.URI.create("https://objects.githubusercontent.com/abc")));
+        assertTrue(src.redirectAllowed(java.net.URI.create("https://release-assets.githubusercontent.com/abc")));
+        assertFalse(src.redirectAllowed(java.net.URI.create("https://evil.example/x.jar")));
+        assertFalse(src.redirectAllowed(java.net.URI.create("https://githubusercontent.com.evil.example/x")));
+        assertFalse(src.redirectAllowed(java.net.URI.create("https://evilgithubusercontent.com/x")));
+        assertFalse(src.redirectAllowed(java.net.URI.create("http://objects.githubusercontent.com/abc")), "https only");
+
+        Map<String, String> m = new LinkedHashMap<>();
+        m.put("id", "app");
+        m.put("home", tmp.resolve("home").toString().replace('\\', '/'));
+        m.put("health.url", "http://127.0.0.1:1/health");
+        m.put("update.source", "github");
+        m.put("update.github.repo", "owner/repo");
+        m.put("update.github.download-hosts", "files.example.com, *.cdn.example.net");
+        GithubSource custom = new GithubSource(AppConfigParser.parse(m, "app", tmp).config(), env(null));
+        assertTrue(custom.redirectAllowed(java.net.URI.create("https://api.github.com/x")), "the API host is always allowed");
+        assertTrue(custom.redirectAllowed(java.net.URI.create("https://files.example.com/x")));
+        assertTrue(custom.redirectAllowed(java.net.URI.create("https://eu.cdn.example.net/x")));
+        assertFalse(custom.redirectAllowed(java.net.URI.create("https://objects.githubusercontent.com/x")), "the list replaces the default");
+
+        m.put("update.github.download-hosts", "*");
+        assertThrows(com.applauncher.config.ConfigException.class, () -> AppConfigParser.parse(m, "app", tmp));
+    }
+
+    @Test
     void repositoryNamesIgnoreCaseAndRedirectsMustStayOnHttpsOrTheTestServer() throws Exception {
         GithubSource src = new GithubSource(cfg("Owner/Repo"), env(TOKEN));
         assertTrue(src.allowed(api + "/repos/owner/repo/releases/assets/1"));

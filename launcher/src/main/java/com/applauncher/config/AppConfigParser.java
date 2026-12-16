@@ -16,10 +16,13 @@ import com.applauncher.config.AppConfig.Update;
 import com.applauncher.config.AppConfig.UpdateSource;
 import com.applauncher.util.Cron;
 import com.applauncher.util.Durations;
+import com.applauncher.util.Signatures;
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.nio.file.Path;
+import java.security.PublicKey;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -38,6 +41,8 @@ public final class AppConfigParser {
 
     public static final Pattern ID = Pattern.compile("[a-z0-9][a-z0-9-]{0,39}");
     private static final Pattern REPO = Pattern.compile("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+");
+    /** 호스트 이름 또는 {@code *.도메인} — 와일드카드는 맨 앞 한 단계만. */
+    private static final Pattern DOWNLOAD_HOST = Pattern.compile("(\\*\\.)?[a-z0-9-]+(\\.[a-z0-9-]+)+");
 
     private static final Set<String> KNOWN = Set.of(
             "id", "enabled", "home",
@@ -49,7 +54,7 @@ public final class AppConfigParser {
             "restart.delay", "restart.crash-limit", "restart.crash-window", "restart.on-clean-exit",
             "update.source", "update.github.repo", "update.github.asset", "update.github.token-env", "update.github.api-base",
             "update.folder.path", "update.folder.asset", "update.check", "update.apply", "update.keep-versions",
-            "update.verify.build-info", "update.max-size-mb",
+            "update.verify.build-info", "update.max-size-mb", "update.github.download-hosts", "update.signature.public-key",
             "app-api.enabled", "app-api.allow-check", "app-api.allow-apply", "app-api.allow-restart",
             "stop-check.url", "stop-check.interval", "stop-check.timeout",
             "backup.paths", "backup.keep", "backup.dir",
@@ -163,9 +168,20 @@ public final class AppConfigParser {
         Schedule check = schedule(source == UpdateSource.NONE ? "manual" : str("update.check", "cron:0 9 * * *"));
         String apply = str("update.apply", "manual");
         if (!apply.equals("manual") && !apply.equals("auto")) errors.add("update.apply must be manual or auto: '" + apply + "'");
-        Update update = new Update(source, repo, ghAsset, str("update.github.token-env", ""), apiBase, folder, folderAsset,
-                check, apply.equals("auto"), intIn("update.keep-versions", 3, 1, 100), bool("update.verify.build-info", true),
-                intIn("update.max-size-mb", 1024, 1, 16384) * 1024L * 1024L);
+        List<String> downloadHosts = downloadHosts();
+        PublicKey signatureKey = null;
+        String keyFile = str("update.signature.public-key", "");
+        if (!keyFile.isEmpty() && source != UpdateSource.NONE) {
+            Path p = h.resolve(s(keyFile)).normalize();
+            try {
+                signatureKey = Signatures.readPublicKey(p);
+            } catch (IOException e) {
+                errors.add("update.signature.public-key: " + e.getMessage());
+            }
+        }
+        Update update = new Update(source, repo, ghAsset, str("update.github.token-env", ""), apiBase, downloadHosts, folder,
+                folderAsset, check, apply.equals("auto"), intIn("update.keep-versions", 3, 1, 100),
+                bool("update.verify.build-info", true), intIn("update.max-size-mb", 1024, 1, 16384) * 1024L * 1024L, signatureKey);
 
         AppApi appApi = new AppApi(bool("app-api.enabled", true), bool("app-api.allow-check", true),
                 bool("app-api.allow-apply", false), bool("app-api.allow-restart", false));
@@ -296,6 +312,22 @@ public final class AppConfigParser {
             errors.add(key + " must be one of " + names + ": '" + v + "'");
             return Enum.valueOf(type, def.toUpperCase(Locale.ROOT));
         }
+    }
+
+    /** GitHub 내려받기가 리다이렉트되어 갈 수 있는 호스트. 기본은 GitHub 의 내려받기 주소와 파일 저장소. */
+    private List<String> downloadHosts() {
+        List<String> out = new ArrayList<>();
+        String raw = str("update.github.download-hosts", "github.com,*.githubusercontent.com");
+        for (String host : raw.split(",")) {
+            String name = host.strip().toLowerCase(Locale.ROOT);
+            if (name.isEmpty()) continue;
+            if (!DOWNLOAD_HOST.matcher(name).matches()) {
+                errors.add("update.github.download-hosts: '" + host.strip() + "' is not a host name or *.domain");
+                continue;
+            }
+            out.add(name);
+        }
+        return List.copyOf(out);
     }
 
     private List<String> list(String key) {

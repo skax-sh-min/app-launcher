@@ -118,10 +118,19 @@ public final class GithubSource implements UpdateSource {
         String jarUrl = downloadUrl(jar);
         String shaUrl = downloadUrl(sha);
         if (!allowed(jarUrl) || !allowed(shaUrl)) throw new SourceException("release asset URL is outside the repository");
+        String sigUrl = null;
+        if (cfg.update().signatureKey() != null) {
+            Map<String, Object> sig = asset(rel, jarName + ".sha256.sig");
+            if (sig == null) {
+                throw new SourceException("release " + tag + " has no uploaded " + jarName + ".sha256.sig (update.signature.public-key is set)");
+            }
+            sigUrl = downloadUrl(sig);
+            if (!allowed(sigUrl)) throw new SourceException("release asset URL is outside the repository");
+        }
         String notes = Json.str(rel, "body");
         if (notes == null) notes = "";
         if (notes.length() > MAX_NOTES) notes = notes.substring(0, MAX_NOTES) + "…";
-        return Optional.of(new Release(v.get(), jarName, jarUrl, shaUrl, Json.num(jar, "size", -1), notes));
+        return Optional.of(new Release(v.get(), jarName, jarUrl, shaUrl, Json.num(jar, "size", -1), notes, sigUrl));
     }
 
     /** 토큰이 있으면 API 주소(비공개 저장소도 토큰으로 받는다), 없으면 공개 저장소의 내려받기 주소. */
@@ -155,16 +164,30 @@ public final class GithubSource implements UpdateSource {
         return "http".equals(base.getScheme()) && url.startsWith(base + "/");
     }
 
-    /** 리다이렉트로 가도 되는 곳 — https, 또는 테스트용 루프백 api-base 일 때의 루프백 http. */
-    private boolean redirectAllowed(URI next) {
-        if ("https".equals(next.getScheme()) && next.getHost() != null) return true;
-        return "http".equals(apiBase().getScheme()) && "http".equals(next.getScheme()) && AppConfigParser.isLoopback(next.getHost());
+    /**
+     * 리다이렉트를 따라가도 되는 곳 — https 이고 호스트가 API 호스트이거나 {@code update.github.download-hosts} 에 있을 때(기본
+     * {@code github.com}, {@code *.githubusercontent.com}). 시험용 http 루프백 api-base 면 루프백 http 도.
+     */
+    boolean redirectAllowed(URI next) {
+        String host = next.getHost();
+        if (host == null) return false;
+        if ("https".equals(next.getScheme())) return hostAllowed(host.toLowerCase(Locale.ROOT));
+        return "http".equals(apiBase().getScheme()) && "http".equals(next.getScheme()) && AppConfigParser.isLoopback(host);
+    }
+
+    private boolean hostAllowed(String host) {
+        if (host.equalsIgnoreCase(apiBase().getHost())) return true;
+        for (String allowed : cfg.update().githubDownloadHosts()) {
+            if (allowed.startsWith("*.") ? host.endsWith(allowed.substring(1)) : host.equals(allowed)) return true;
+        }
+        return false;
     }
 
     @Override
     public void download(Release release, Path jarTarget, Path checksumTarget, long maxBytes) throws IOException {
         Files.createDirectories(jarTarget.getParent());
         fetch(release.checksum(), checksumTarget, 4096);
+        if (release.signature() != null) fetch(release.signature(), Release.signatureFile(checksumTarget), 4096);
         long limit = release.size() > 0 ? Math.min(release.size(), maxBytes) : maxBytes;
         if (release.size() > maxBytes) throw new IOException("jar is larger than update.max-size-mb");
         fetch(release.jar(), jarTarget, limit);

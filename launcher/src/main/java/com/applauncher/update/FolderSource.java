@@ -24,8 +24,11 @@ public final class FolderSource implements UpdateSource {
     private final Path folder;
     private final Pattern pattern;
     private final String assetTemplate;
+    /** 서명을 요구하는가 — 그러면 {@code .sha256.sig} 가 없는 jar 는 후보가 아니다. */
+    private final boolean signed;
 
     public FolderSource(AppConfig cfg) {
+        this.signed = cfg.update().signatureKey() != null;
         this.folder = cfg.update().folder();
         this.assetTemplate = cfg.update().folderAsset();
         this.pattern = assetPattern(assetTemplate);
@@ -55,7 +58,16 @@ public final class FolderSource implements UpdateSource {
                     skipped.add(name + " (no valid .sha256)");
                     continue;
                 }
-                candidates.add(new Release(v.get(), name, f.toString(), sha.toString(), Files.size(f), ""));
+                String sig = null;
+                if (signed) {
+                    Path s = Release.signatureFile(sha);
+                    if (!Files.isRegularFile(s)) {
+                        skipped.add(name + " (no .sha256.sig — update.signature.public-key is set)");
+                        continue;
+                    }
+                    sig = s.toString();
+                }
+                candidates.add(new Release(v.get(), name, f.toString(), sha.toString(), Files.size(f), "", sig));
             }
         }
         Optional<Release> best = candidates.stream().max(Comparator.comparing(Release::version));
@@ -72,6 +84,9 @@ public final class FolderSource implements UpdateSource {
         if (Files.size(jar) > maxBytes) throw new IOException("jar is larger than update.max-size-mb");
         Files.createDirectories(jarTarget.getParent());
         Files.copy(Path.of(release.checksum()), checksumTarget, StandardCopyOption.REPLACE_EXISTING);
+        if (release.signature() != null) {
+            Files.copy(Path.of(release.signature()), Release.signatureFile(checksumTarget), StandardCopyOption.REPLACE_EXISTING);
+        }
         Path part = jarTarget.resolveSibling(jarTarget.getFileName() + ".part");
         Files.copy(jar, part, StandardCopyOption.REPLACE_EXISTING);
         Files.move(part, jarTarget, StandardCopyOption.REPLACE_EXISTING);

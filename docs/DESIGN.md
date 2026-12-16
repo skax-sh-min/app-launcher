@@ -233,6 +233,7 @@ update.github.repo=skax-sh-min/RAG-Agent
 update.github.asset=rag-agent-{version}.jar   # 기본은 jar.name. 체크섬은 같은 이름 + .sha256
 update.github.api-base=https://api.github.com   # GitHub Enterprise 등. https 만(http 는 루프백 시험 서버만)
 update.github.token-env=             # 선택. 비공개 저장소면 토큰을 담은 런처 환경변수 이름. 이 변수는 어느 앱 · hook 에도 물려주지 않는다
+update.github.download-hosts=github.com,*.githubusercontent.com   # 내려받기가 리다이렉트되어 갈 수 있는 호스트(https 만). API 호스트는 늘 허용. 적으면 기본을 대신한다
 update.folder.path=                  # source=folder 일 때: jar + .sha256 을 넣는 폴더
 update.folder.asset=                 # 폴더에서 찾을 파일 이름. 기본은 jar.name
 update.check=cron:0 9 * * *          # cron:<식> | interval:<기간>(1m 이상) | manual
@@ -240,6 +241,7 @@ update.apply=manual                  # manual | auto
 update.keep-versions=3
 update.verify.build-info=true        # jar 안 build-info.properties 의 build.version = 릴리즈 버전
 update.max-size-mb=1024              # 받을 jar 의 크기 상한(MB)
+update.signature.public-key=         # 선택. Ed25519 공개키 PEM 파일(home 기준). 설정하면 릴리즈마다 <jar>.sha256.sig 가 있어야 하고 맞아야 한다(§7.8)
 
 # ── 정지 확인 (§7.3) ──
 stop-check.url=                      # 선택. GET → {"ready":true|false,"reason":"…"}. 없으면 묻지 않는다. 루프백 주소만
@@ -463,7 +465,7 @@ check ─► (새 버전 있음) ─► AVAILABLE ──apply(수동/자동)─�
 |---|---|---|---|
 | check | 소스에서 최신 버전 조회(§7.8). 현재보다 높고 받을 파일이 있으면 `AVAILABLE` | 기록만, 다음 주기에 다시 | 실행 중 |
 | download | `.launcher/staging/` 에 `.part` 로 받고 완료 후 이름 변경. 크기 상한(`update.max-size-mb`, 기본 1GB). 미리 빈 공간을 재지는 않는다 — 모자라면 쓰기가 실패해 거절된다. GitHub 에서 받을 때 60초 동안 데이터가 오지 않거나(응답 헤더 대기도 60초) 파일 하나가 30분을 넘기면 끊는다 | `rejected: download-failed` | 실행 중 |
-| verify | SHA-256 = 체크섬 파일, (선택) jar 안 `build.version` = 릴리즈 버전, jar 가 열리고 `Main-Class`/`Start-Class` 가 있다 | `rejected: <사유>` | 실행 중 |
+| verify | (서명을 요구하면) 체크섬 파일의 Ed25519 서명이 고정한 공개키로 맞다(§7.8), SHA-256 = 체크섬 파일, (선택) jar 안 `build.version` = 릴리즈 버전, jar 가 열리고 `Main-Class`/`Start-Class` 가 있다 | `rejected: <사유>` | 실행 중 |
 | stop-check | §7.3. `stop-check.url` 에 `ready:true` 가 나올 때까지 `stop-check.interval`(10초)마다 묻는다 | `stop-check.timeout` 초과 → `rejected: busy-timeout` / 취소 → `rejected: cancelled` | 실행 중 |
 | pre-update hook | (선택) `cmd:` hook. 앱이 아직 돌고 있다 | `rejected: pre-update-hook-failed` | 실행 중 |
 | backup 공간 확인 | `backup.paths` 의 크기 합 × 1.1 + 100MB 가 백업 위치의 빈 공간보다 크면 멈추지 않는다 | `rejected: no-space-for-backup` | 실행 중 |
@@ -587,13 +589,25 @@ record Release(Version version, String jarName, String jar, String checksum, lon
 - `GET https://api.github.com/repos/{repo}/releases/latest` (초안·사전 릴리즈 제외).
 - 받을 파일: `update.github.asset` 패턴에 맞는 jar 와 같은 이름 `.sha256`. 업로드가 끝난(`state=uploaded`) 것만.
 - 내려받기 주소: 토큰(`update.github.token-env`)이 없으면 첨부 파일의 `browser_download_url`(`https://github.com/{repo}/releases/download/` 아래만), 있으면 비공개 저장소도 받을 수 있는 API 주소(`{api-base}/repos/{repo}/releases/assets/{id}`, `Accept: application/octet-stream`). 저장소 이름은 대소문자를 가리지 않는다.
-- 두 주소 모두 파일 저장소(CDN)로 리다이렉트된다. 런처는 리다이렉트를 직접 따라가며 https 로만 가고, **토큰은 API 호스트에만** 싣는다 — CDN 으로 넘기면 토큰이 새고, 서명된 주소는 두 번째 인증을 거절한다. CDN 의 호스트 이름은 정해 두지 않는다; 받은 파일이 맞는지는 같은 릴리즈의 `.sha256` 으로 확인한다.
+- 두 주소 모두 파일 저장소(CDN)로 리다이렉트된다. 런처는 리다이렉트를 직접 따라가며 https 로만 가고, **토큰은 API 호스트에만** 싣는다 — CDN 으로 넘기면 토큰이 새고, 서명된 주소는 두 번째 인증을 거절한다. 리다이렉트로 갈 수 있는 호스트는 API 호스트와 `update.github.download-hosts`(기본 `github.com`, `*.githubusercontent.com`)뿐이다 — 그 밖이면 내려받기를 거절한다(`download-failed`). GitHub 가 파일 저장소 이름을 바꾸면 이 키에 더한다.
 - 응답 본문 1MB, 릴리즈 노트 4,000자 상한. 비인증 한도(시간당 60회)를 고려해 수동 확인은 10초 간격 제한.
 
 **folder** (폐쇄망용)
 - `update.folder.path` 에 `xxx-1.2.3.jar` + `xxx-1.2.3.jar.sha256` 을 넣으면, 패턴에 맞고 현재보다 높은 것 중 가장 높은 버전을 고른다.
 - 체크섬 파일이 없거나 형식이 틀리면 그 파일은 후보가 아니다(사유를 상태에 보인다).
 - 받은 파일은 지우지 않는다(같은 폴더를 여러 서버가 공유할 수 있다).
+
+**릴리즈 서명** (선택, `update.signature.public-key`)
+- `.sha256` 은 같은 곳(같은 릴리즈·같은 폴더)에서 오므로 전송 오류만 잡는다. 저장소·토큰·공유 폴더를 빼앗긴 경우에도 남의 jar 를 설치하지 않으려면 운영자가 공개키를 **런처 PC 에 고정**하고 서명을 요구한다.
+- 형식: Ed25519. 서명하는 대상은 jar 가 아니라 **체크섬 파일** `<jar>.sha256` 이고, 서명은 `<jar>.sha256.sig`(64바이트 그대로 또는 Base64 한 줄)에 둔다 — 체크섬 파일이 jar 의 해시와 이름을 담으므로 이것으로 jar 까지 묶이고, 큰 jar 를 메모리에 올리지 않는다. 공개키는 PEM(`BEGIN PUBLIC KEY`) 파일이다.
+- 키를 설정하면: github 는 릴리즈에 `.sha256.sig` 첨부가 없으면 확인 오류, folder 는 `.sha256.sig` 가 없는 jar 를 후보에서 뺀다. verify 단계에서 서명이 없으면 `rejected: signature-missing`, 맞지 않으면 `rejected: signature-invalid`. 키 파일을 읽을 수 없거나 Ed25519 공개키가 아니면 앱이 `CONFIG_ERROR`.
+- 앱 저장소의 릴리즈 절차에서 OpenSSL 로 만든다(비밀키는 릴리즈하는 곳에만 둔다):
+
+  ```sh
+  openssl genpkey -algorithm ed25519 -out release-key.pem                # 한 번 — 비밀키
+  openssl pkey -in release-key.pem -pubout -out release-key.pub.pem       # 한 번 — 런처 PC 에 둘 공개키
+  openssl pkeyutl -sign -inkey release-key.pem -rawin -in app-1.2.3.jar.sha256 -out app-1.2.3.jar.sha256.sig   # 릴리즈마다
+  ```
 
 **버전 비교** — 숫자 2~4개 + 선택 한정자. 숫자 하나뿐인 것(`2026-11-16`, `v7`)은 버전이 아니다. 같은 번호에서 정식 > 한정자 있음(`0.5.6` > `0.5.6-SNAPSHOT`). 앞의 `v` 는 떼고 읽는다.
 
