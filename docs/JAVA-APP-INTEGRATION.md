@@ -16,7 +16,7 @@ Java 연동 라이브러리는 `app-launcher-integration` 단일 jar다. 앱은 
 | 다른 언어·프레임워크 | 라이브러리 없이 [HTTP API 참조](TARGET-APP-API.md)의 계약을 직접 구현한다 |
 
 연동은 선택 사항이다. 업데이트 기능이 필요하지 않으면 앱용 API 클라이언트/UI 없이 실행할 수
-있다. 앱은 `health.url`이 있으면 liveness 응답을 제공해야 하고, 긴 작업을 업데이트 중 끊지
+있다. 라이브러리를 넣은 앱은 런처 밖에서 실행되면 런처에 **스스로 등록**한다 — 런처 설정 파일을 직접 쓰지 않아도 된다(3.4). 앱은 `health.url`이 있으면 liveness 응답을 제공해야 하고, 긴 작업을 업데이트 중 끊지
 않으려면 정지 확인 guard를 등록한다.
 
 ## 2. 라이브러리 가져오기
@@ -154,9 +154,11 @@ guard에서 예외가 발생하면 라이브러리는 안전한 정지를 확인
 |---|---|
 | `GET /internal/launcher/stop-check` | 등록된 모든 `StopGuard`를 평가하고 `{"ready":true}` 또는 `{"ready":false,"reason":"..."}` 반환 |
 | `POST /internal/launcher/shutdown` | `202 Accepted`를 반환한 뒤 Spring 애플리케이션을 정상 종료 |
+| `GET /internal/launcher/health` | `200 {"status":"UP"}` — 자동 등록(3.4)한 앱의 상태 확인 URL 기본값. 토큰 없음 |
 
-종료 요청은 앱 토큰과 루프백 요청을 확인한다. 앱 토큰이 없거나 연동이 꺼져 있으면 `404`,
-토큰이 틀렸거나 비루프백·프록시 요청이면 `403`을 반환한다.
+정지 확인·종료 요청은 앱 토큰과 요청한 주소를 확인한다. 앱 토큰이 없거나 연동이 꺼져 있으면 `404`,
+토큰이 틀렸거나 런처일 수 없는 주소(루프백이 아니고, 다른 PC 의 런처에 등록했다면 그 런처 주소도 아닌 곳)·프록시 요청이면 `403`을
+반환한다. 상태 확인은 같은 주소 규칙만 보고 토큰은 보지 않는다.
 
 ### 3.3 앱용 API 클라이언트 설정
 
@@ -175,12 +177,41 @@ app-launcher.shutdown-delay-millis=300   # 종료 요청에 202를 보낸 뒤 �
 ```
 
 `app-launcher.enabled=false`면 스타터 자동 설정 전체를 비활성화한다. `endpoints-enabled=false`는
-정지 확인·종료 endpoint만 비활성화하고 `LauncherClient`는 유지한다.
+정지 확인·종료·상태 확인 endpoint만 비활성화하고 `LauncherClient`는 유지한다.
 
-앱이 Spring Security를 사용하면 스타터는 자체 endpoint 두 경로(`stop-check`, `shutdown`)에만 전용 보안 체인을
+앱이 Spring Security를 사용하면 스타터는 자체 endpoint 세 경로(`stop-check`, `shutdown`, `health`)에만 전용 보안 체인을
 등록한다. `/internal/launcher` 아래에 앱이 다른 endpoint를 두면 그 경로는 앱의 보안 규칙을 그대로 따른다.
 앱의 사용자 정의 필터가 모든 요청을 가로막는다면 `/internal/launcher/**` 경로를 해당 필터에서
 제외해야 한다. 스타터는 앱의 로그인 정책이나 관리자 권한을 대신 설정하지 않는다.
+
+### 3.4 런처에 자동 등록
+
+스타터는 앱이 준비되면(`ApplicationReadyEvent` — 웹 서버가 열린 뒤) 런처에 등록 요청(`POST /register`)을 보낸다. 런처가 띄운 앱
+(`LAUNCHER_APP_TOKEN`이 있는 앱)은 보내지 않는다. 연결이 안 되면 런처가 없는 것으로 보고 1분마다 다시 보낸다.
+
+```properties
+# 비면 괄호의 환경변수, 그것도 없으면 기본값
+app-launcher.register.enabled=        # APP_LAUNCHER_REGISTER, 기본 true
+app-launcher.register.host=           # APP_LAUNCHER_HOST, 기본 127.0.0.1 (IP 주소만)
+app-launcher.register.port=           # APP_LAUNCHER_PORT, 기본 7070
+app-launcher.register.health-url=     # APP_LAUNCHER_HEALTH_URL, 기본 http://127.0.0.1:<포트>/internal/launcher/health
+app-launcher.register.env=            # APP_LAUNCHER_REGISTER_ENV — 런처가 다시 띄울 때도 줄 환경변수 이름(쉼표)
+app-launcher.register.github-repo=    # APP_LAUNCHER_GITHUB_REPO — 공개 저장소 owner/name. 있으면 업데이트 설정까지
+app-launcher.register.github-asset=   # APP_LAUNCHER_GITHUB_ASSET — 기본은 실행 중인 jar 이름의 버전을 {version}으로
+app-launcher.register.update-apply=   # APP_LAUNCHER_UPDATE_APPLY, 기본 manual (auto 면 승인 뒤 자동 적용)
+app-launcher.register.retry-interval=1m
+# 앱 id: app-launcher.app-id → APP_LAUNCHER_APP_ID → spring.application.name(소문자, [a-z0-9-] 밖은 '-', 40자까지)
+```
+
+- **같은 PC 의 런처**(기본): `java -jar <jar 하나>` 로 실행됐을 때만 등록한다. pid, jar, java 경로, JVM 인자(디버거 옵션은 런처가 뺀다),
+  앱 인자, `register.env` 에 적은 환경변수, 상태 확인·정지 확인·종료 URL 을 보낸다. 작업 폴더가 앱 home 이 된다. 런처는 승인
+  (`--ctl approve <id>`) 전에는 감시와 종료만 한다.
+- **같은 서브넷의 다른 PC 의 런처**(`register.host=<런처 PC 의 LAN IP>`, 런처는 `register.remote=true`): 상태 확인·종료 URL 과 버전만
+  보낸다. 런처는 감시와 정상 종료 요청만 한다. 앱은 런처 PC 에서 닿는 주소로 열려 있어야 한다.
+- 받은 앱 토큰과 런처 주소는 메모리에만 둔다. 그 뒤로 정지 확인·종료 요청 확인과 `LauncherClient` 가 그 값을 쓴다 — 런처가 띄운
+  앱과 같다. 런처가 앱용 API 를 열지 않은 앱(업데이트 설정도 `app-api.allow-restart` 도 없는 앱)은 `LauncherClient` 가 계속
+  "런처로 실행되지 않음"으로 보인다.
+- 결과는 앱 로그의 `[app-launcher]` 줄에 남는다. 운영 절차·제약·거절 사유는 [설치·운영 가이드 7절](INSTALLATION.md)을 본다.
 
 ## 4. 앱의 업데이트 화면 연결
 
@@ -251,7 +282,7 @@ final class UpdateService {
 
 `check()`·`apply()`·`cancel()`·`restart()`가 거절되거나 런처에 연결하지 못하면 `LauncherException`이
 발생할 수 있다. HTTP 응답은 예외의 `status()`와 설명 메시지를 사용해 앱의 API 응답으로
-변환한다. `LauncherClient`는 런처 주소가 루프백이 아닐 경우 토큰이 다른 호스트로 전송되지
+변환한다. `LauncherClient`는 런처 주소가 이 PC(루프백·이 PC 의 IP)나 같은 서브넷의 IP 주소가 아니면 토큰이 바깥으로 전송되지
 않도록 호출을 거부한다. 연동이 꺼져 있거나 설정 오류가 있거나 런처로 실행되지 않았으면 런처에 요청하지 않고,
 `status()`는 그 사실을 `Mode`로 알려 준다.
 
@@ -279,10 +310,29 @@ LauncherClient.Status status = launcher.status();
 응답을 작성하는 웹 프레임워크 연결과 graceful shutdown은 앱에서 구현해야 한다. 보안 규칙과
 상태 코드 세부사항은 [API 참조](TARGET-APP-API.md)를 따른다.
 
+자동 등록은 `LauncherRegistration` 으로 한다. 설정은 환경변수(3.4 의 괄호 안 이름)에서 읽고, URL 과 앱 인자는 앱이 넘긴다.
+
+```java
+import com.applauncher.client.LauncherRegistration;
+import com.applauncher.client.RegistrationSettings;
+
+RegistrationSettings rs = RegistrationSettings.fromEnvironment("my-tool");        // 앱 id
+LauncherRegistration registration = new LauncherRegistration(rs,
+        new LauncherRegistration.Urls("http://127.0.0.1:9000/health", null, "http://127.0.0.1:9000/shutdown"),
+        java.util.List.of(args));
+registration.start(result -> {                                                   // 백그라운드 — 런처가 답하면 한 번
+    if (result.accepted()) {
+        guard.useRegistration(result.token(), result.remote() ? rs.host() : null);
+        launcher.useRegistration(result.apiUrl(), result.token(), result.appId());
+    }
+});
+```
+
 ## 6. 연동 확인 체크리스트
 
 - [ ] 앱 빌드에서 `app-launcher-integration:0.1.1`을 resolve할 수 있다.
-- [ ] 런처 앱 설정의 `id`가 앱의 `LAUNCHER_APP_ID`와 일치한다.
+- [ ] 런처 앱 설정의 `id`가 앱의 `LAUNCHER_APP_ID`와 일치한다(자동 등록이면 앱 로그의 `[app-launcher] registered as <id>`).
+- [ ] 자동 등록을 쓰면 `--ctl status` 에 앱이 보이고, 승인(`--ctl approve <id>`)했다.
 - [ ] 앱 포트에 설정한 `health.url`이 런처에서 접근 가능하고 건강할 때 HTTP `200`을 반환한다.
 - [ ] 스타터 사용 시 `stop-check.url`과 `shutdown.url`이 `/internal/launcher` 기본 경로와 일치한다.
 - [ ] 긴 작업마다 `StopGuard`가 등록되어 있고, 바쁜 동안 이유와 `ready:false`가 반환된다.

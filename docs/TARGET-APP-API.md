@@ -16,6 +16,7 @@
 | 런처 → 앱 | 정상 종료 | 선택. 특히 Windows에서 권장 |
 | 앱 서버 → 런처 | 자기 앱의 업데이트 조회·확인·적용·취소 | 선택. 앱의 업데이트 화면에 사용 |
 | 앱 서버 → 런처 | 자기 앱 재시작 요청 | 선택. LLM 등 설정 변경을 재시작으로 적용할 때 |
+| 앱 → 런처 | 스스로 등록(4.7) | 선택. 런처 설정 파일을 사람이 쓰지 않을 때 |
 
 Java 앱은 이 문서의 계약을 직접 구현하는 대신 연동 라이브러리 `app-launcher-integration`을 쓸 수 있다 — jar 하나에
 JDK 전용 클라이언트와 Spring Boot 자동 설정(스타터)이 함께 들어 있다([Java 앱 연동 가이드](JAVA-APP-INTEGRATION.md), [설계 문서](DESIGN.md) §9.5). 스타터는 정지 확인·종료 엔드포인트
@@ -26,7 +27,8 @@ JDK 전용 클라이언트와 Spring Boot 자동 설정(스타터)이 함께 들
 앱이 구현하는 세 URL의 경로는 정해져 있지 않다. 운영자가 앱별 설정의 `health.url`,
 `stop-check.url`, `shutdown.url`에 실제 주소를 적는다. 앱은 런처 없이도 실행할 수 있어야 한다.
 `stop-check.url`과 `shutdown.url`은 앱 토큰을 싣고 가므로 같은 PC의 루프백 주소(`127.0.0.1`, `[::1]`, `localhost`)만
-받는다 — 그 밖의 주소면 런처가 그 앱을 설정 오류로 등록하지 않는다. `health.url`은 다른 주소도 된다.
+받는다 — 그 밖의 주소면 런처가 그 앱을 설정 오류로 등록하지 않는다. `health.url`은 다른 주소도 된다. 예외는 같은 서브넷의 다른 PC 에서
+스스로 등록한 원격 앱(4.7)으로, `health.url`·`shutdown.url` 이 그 앱의 PC 주소다.
 
 ## 2. 실행 시 전달되는 환경변수
 
@@ -50,7 +52,8 @@ JDK 전용 클라이언트와 Spring Boot 자동 설정(스타터)이 함께 들
 ### 공통 보안과 시간 제한
 
 - 정지 확인과 종료 API는 직접 연결한 클라이언트가 루프백인지 확인하고 프록시를 거친 요청을
-  거절한다. 단순히 `X-Forwarded-For` 같은 헤더만 신뢰해서는 안 된다.
+  거절한다. 단순히 `X-Forwarded-For` 같은 헤더만 신뢰해서는 안 된다. 다른 PC 의 런처에 스스로 등록한 앱(4.7)은 그 런처의 주소에서 온
+  요청도 받는다.
 - 두 API에서 `X-Launcher-Token`을 `LAUNCHER_APP_TOKEN`과 상수 시간으로 비교한다.
   앱 토큰이 설정되지 않았거나 연동이 꺼져 있으면 엔드포인트가 없는 것처럼 `404`를 반환한다.
   토큰이 틀렸거나 루프백 직접 연결이 아니거나 프록시를 거친 요청이면 `403`을 반환하고 동작하지 않는다.
@@ -290,10 +293,75 @@ shutdown.url=http://127.0.0.1:8080/internal/launcher/shutdown
 | `401` | `unauthorized` | 토큰이 없거나 유효하지 않음. 다른 앱 ID로 호출해도 발생할 수 있음 |
 | `403` | `forbidden` | 해당 경로나 확인·적용·재시작 권한이 없음 |
 | `404` | `unknown-app`, `not-found` | 앱 또는 경로가 없음 |
-| `409` | `no-update-source`, `busy`, `dependency-not-running`, `not-newer`, `not-waiting`, `locked` | 현재 상태에서는 요청할 수 없음(`locked`: 다른 런처가 이 앱을 관리한다) |
+| `409` | `no-update-source`, `busy`, `dependency-not-running`, `not-newer`, `not-waiting`, `locked`, `not-approved`, `remote-app` | 현재 상태에서는 요청할 수 없음(`locked`: 다른 런처가 이 앱을 관리한다, `not-approved`: 스스로 등록한 앱이 아직 승인 전, `remote-app`: 다른 PC 의 앱이라 런처가 띄우거나 업데이트하지 않는다) |
 | `429` | `too-many-checks`, `too-many-restarts` | 확인·재시작 요청 간격 제한 |
 | `500` | `internal` | 런처 내부 오류. `message` 에는 런처 로그에서 찾을 참조 번호만 있다 |
 | `503` | `check-failed` | 적용 전 버전 확인 실패 |
+
+### 4.7 런처에 스스로 등록
+
+런처 밖에서 실행된 앱이 같은 PC(또는 같은 서브넷의 PC)의 런처에 스스로 등록한다. Java 앱은 연동 라이브러리가 해 준다
+([Java 앱 연동 가이드](JAVA-APP-INTEGRATION.md) 3.4). 다른 언어의 앱은 아래 계약대로 보낸다. 설계는 [설계 문서](DESIGN.md) §9.6.
+
+```http
+POST /register
+Content-Type: application/json
+```
+
+- **토큰이 없다.** 런처는 대신 요청이 이 PC(루프백 · 이 PC 의 IP) 또는 런처 PC 와 같은 서브넷에서 왔는지 보고, `Origin` 헤더가 있는
+  요청(브라우저)과 JSON 이 아닌 본문, 64KB 넘는 본문을 거절한다. 런처가 띄운 앱(`LAUNCHER_APP_TOKEN` 이 있다)은 보내지 않는다.
+- 앱이 준비된 뒤(요청을 받을 수 있을 때) 한 번 보낸다. 연결이 안 되면 런처가 없는 것이다 — 간격(예: 1분)을 두고 다시 보낸다.
+  `429`·`5xx` 도 다시 보낸다. 그 밖의 답을 받으면 멈춘다.
+
+같은 PC 의 런처에 보내는 본문:
+
+```json
+{
+  "id": "my-app",
+  "pid": 12345,
+  "version": "1.2.3",
+  "home": "C:/apps/my-app",
+  "jar": "C:/apps/my-app/my-app-1.2.3.jar",
+  "javaBin": "C:/Program Files/Java/jdk-21/bin/java.exe",
+  "javaOpts": ["-Xmx1g"],
+  "args": ["--server.port=8080"],
+  "env": { "DATA_DIR": "C:/apps/my-app/data" },
+  "healthUrl": "http://127.0.0.1:8080/health",
+  "stopCheckUrl": "http://127.0.0.1:8080/internal/launcher/stop-check",
+  "shutdownUrl": "http://127.0.0.1:8080/internal/launcher/shutdown",
+  "github": { "repo": "owner/my-app", "asset": "my-app-{version}.jar", "apply": "manual" }
+}
+```
+
+- `home` 은 작업 폴더, `jar` 는 `java -jar` 로 실행한 jar 의 절대 경로다. 런처는 나중에 `home` 에서
+  `{javaBin} {javaOpts} -jar {jar} {args}` 로 앱을 다시 띄운다. `env` 는 다시 띄울 때도 줄 환경변수만 싣는다. `github` 은 선택이다.
+- 런처는 `apps/<id>.properties` 를 만들고(`approved=false`) `pid` 의 프로세스에 붙는다. 관리자가 승인하기 전에는 감시와 종료만 한다.
+
+같은 서브넷의 다른 PC 의 런처(런처가 `register.remote=true` 일 때)에는 `id` · `version` · `home` · `healthUrl` · `shutdownUrl` ·
+`github` 만 보낸다. 런처는 URL 의 호스트를 요청이 온 주소로 바꿔 적고, 감시와 정상 종료 요청만 한다. 앱은 런처 PC 에서 닿는 주소로
+열려 있어야 하고, 정지 확인·종료·상태 확인은 그 런처 주소에서 온 요청에 답한다.
+
+응답:
+
+```json
+201 {"result":"registered","appId":"my-app","token":"<앱 토큰>","apiUrl":null,"approved":false,"remote":false,
+     "state":"starting","warnings":[]}
+```
+
+| HTTP · `result`/`code` | 뜻 |
+|---|---|
+| `201 registered` | 새로 등록했다. `token` 이 이 프로세스의 앱 토큰이다 |
+| `200 adopted` | 이미 등록된 자동 등록 앱 — 이 프로세스에 다시 붙었다. 새 `token` |
+| `200 known` | 사람이 쓴 설정이거나 `enabled=false` — 런처는 이 프로세스를 감시하지 않는다. `token` 없음 |
+| `400 bad-request` | 본문의 값이 잘못됐거나 설정 파일로 옮길 수 없다 |
+| `403 register-disabled` · `remote-disabled` · `not-local` · `browser` | 런처가 등록을 받지 않는다 / 다른 PC 의 등록을 받지 않는다 / 서브넷 밖 / 브라우저발 |
+| `409 id-taken` · `home-taken` · `jar-mismatch` · `already-running` · `updating` · `config-error` | 같은 id·폴더의 다른 등록, 런처가 띄우는 jar 와 다름, 이미 감시 중, 업데이트 중, 그 앱 설정 오류 |
+| `415` · `413` | JSON 이 아님 · 64KB 초과 |
+| `429 too-many-registrations` | 1분에 새 등록 5개 상한 |
+
+- `token` 은 메모리에만 두고 `LAUNCHER_APP_TOKEN` 처럼 쓴다 — 정지 확인·종료 요청의 `X-Launcher-Token` 확인과 앱용 API 호출.
+- `apiUrl` 은 앱용 API 를 쓸 수 있는 앱(업데이트 설정이 있거나 `app-api.allow-restart=true`)에만 온다 — `LAUNCHER_API_URL` 처럼 쓴다.
+- 원격 앱(`"remote": true`)의 토큰은 `GET /apps/{id}/update` 만 부를 수 있다(그 밖은 `403`).
 
 ## 5. 등록 예와 체크리스트
 

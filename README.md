@@ -147,11 +147,12 @@ class IndexingStopGuard implements StopGuard {          // 끊으면 안 되는 
 .\launcher.cmd --ctl update apply <id> --version X.Y.Z [--force]   # --force: 앱의 정지 확인을 기다리지 않는다
 .\launcher.cmd --ctl logs <id> [--tail N]                    # 앱 stdout 의 끝부분
 .\launcher.cmd --ctl rotate-app-token <id>                   # 앱 토큰 교체 — 그 앱을 재시작해야 새 토큰을 받는다
+.\launcher.cmd --ctl approve <id> [--yes]                    # 스스로 등록한 앱 승인 — 그 뒤로 런처가 시작·재시작한다
 ```
 
 jar 를 직접 실행할 때는 `java -jar app-launcher-<버전>.jar <명령> [--home DIR]` 이다. 이때 `--home` 의 기본은 **현재 폴더**다.
 옛 이름 `run`, `ctl`, `add-app`, `validate`(앞의 `--` 없이)도 호환을 위해 받는다. 설정 검사부터 서비스 등록까지는
-[INSTALLATION.md §5–§8](docs/INSTALLATION.md).
+[INSTALLATION.md §5–§9](docs/INSTALLATION.md).
 
 ## 스크립트
 
@@ -183,6 +184,11 @@ health.url=http://127.0.0.1:9000/health  # 없으면 health.ready-delay(기본 5
 
 업데이트하는 앱은 `update.source=github|folder` 와 `health.url`(새 버전 시험용)이 필요하다. 다른 앱보다 늦게 떠야 하면 `depends-on=<id>`.
 키 전체와 기본값은 DESIGN §4.2.
+
+**자동 등록** — 연동 라이브러리를 넣은 앱은 런처 밖에서 `java -jar` 로 한 번 실행하면 런처를 찾아(`APP_LAUNCHER_HOST`·`APP_LAUNCHER_PORT`,
+기본 `127.0.0.1:7070`) 스스로 등록하고, 런처가 `apps/<id>.properties` 를 만든다. 승인(`--ctl approve <id>`) 전에는 감시·종료만 하고,
+죽으면 다시 띄우지 않고 감시를 멈췄다가(`OFFLINE`) 앱이 다시 실행되면 이어서 감시한다. 같은 서브넷의 다른 PC 의 앱도 받을 수 있다
+(`register.remote=true`, 감시·종료 요청만). 절차와 제약은 [INSTALLATION.md §7](docs/INSTALLATION.md).
 
 ## 업데이트 흐름
 
