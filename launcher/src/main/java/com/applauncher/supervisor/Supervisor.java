@@ -1167,7 +1167,7 @@ public final class Supervisor {
             m.put("home", layout.home().toString());
             m.put("crashesInWindow", crashes.size());
             m.put("restartAt", state == AppState.RESTARTING && restartAt != null ? restartAt.toString() : null);
-            m.put("logFile", p == null || p.logFile() == null ? latestLogFile() : p.logFile().toString());
+            m.put("logFile", logFilePath());
             m.put("update", updateStatus(false, false));
         }
         return m;
@@ -1213,6 +1213,12 @@ public final class Supervisor {
         m.put("canCheck", canCheck);
         m.put("canApply", canApply);
         return m;
+    }
+
+    /** 지금 프로세스의 출력 파일, 없으면 가장 최근 것 — 로그 API 가 상태 전체를 만들지 않고 부른다. 없으면 null. */
+    String logFilePath() {
+        AppProcess p = proc;
+        return p == null || p.logFile() == null ? latestLogFile() : p.logFile().toString();
     }
 
     private String latestLogFile() {

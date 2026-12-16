@@ -404,8 +404,7 @@ public final class AppManager implements Peers {
     public Optional<String> logFile(String id) {
         Supervisor s = sups.get(id);
         if (s == null) return Optional.empty();
-        Object f = s.status(true).get("logFile");
-        return Optional.ofNullable(f == null ? null : f.toString());
+        return Optional.ofNullable(s.logFilePath());
     }
 
     public Map<String, String> configErrors() {
