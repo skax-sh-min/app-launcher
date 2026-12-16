@@ -56,7 +56,7 @@ public final class LauncherService {
         Log.info(null, "app-launcher " + Main.version() + " starting in " + home);
         settings.permissionWarnings().forEach(w -> Log.warn(null, w));
         String adminToken = Tokens.readOrCreate(settings.tokenFile());
-        AppSet set = AppSet.load(settings.appsDir(), home);
+        AppSet set = AppSet.load(settings.appsDir(), home, settings.monitor());
         Log.info(null, set.apps().size() + " app(s) registered " + set.apps().keySet()
                 + (set.errors().isEmpty() ? "" : ", " + set.errors().size() + " with configuration errors " + set.errors().keySet()));
         manager = new AppManager(settings, set);

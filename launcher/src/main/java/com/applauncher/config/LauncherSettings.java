@@ -24,7 +24,10 @@ public record LauncherSettings(
         int logKeepDays,
         boolean stopAppsOnShutdown,
         ZoneId timeZone,
-        Duration tick) {
+        Duration tick,
+        boolean registerEnabled,
+        boolean registerRemote,
+        MonitorDefaults monitor) {
 
     public static LauncherSettings load(Path home) throws IOException {
         Path file = home.resolve("launcher.properties");
@@ -65,12 +68,47 @@ public record LauncherSettings(
         } catch (IllegalArgumentException e) {
             errors.add("tick: " + e.getMessage());
         }
+        // ── 앱 자동 등록 (DESIGN §9.6) ──
+        boolean registerEnabled = bool(m, "register.enabled", true, errors);
+        boolean registerRemote = bool(m, "register.remote", false, errors);
+        Duration monitorInterval = MonitorDefaults.DEFAULT.interval();
+        try {
+            monitorInterval = Durations.parse(m.getOrDefault("monitor.interval", "10m"));
+            if (monitorInterval.isZero()) throw new IllegalArgumentException("must be greater than 0");
+        } catch (IllegalArgumentException e) {
+            errors.add("monitor.interval: " + e.getMessage());
+        }
+        int threshold = MonitorDefaults.DEFAULT.failureThreshold();
+        try {
+            threshold = Integer.parseInt(m.getOrDefault("monitor.failure-threshold", "3").strip());
+            if (threshold < 1 || threshold > 100) throw new NumberFormatException();
+        } catch (NumberFormatException e) {
+            errors.add("monitor.failure-threshold must be a whole number 1-100");
+        }
+        String updateCheck = m.getOrDefault("monitor.update-check", MonitorDefaults.DEFAULT.updateCheck()).strip();
+        List<String> scheduleErrors = new ArrayList<>();
+        AppConfigParser.parseSchedule(updateCheck, "monitor.update-check", scheduleErrors);
+        errors.addAll(scheduleErrors);
         if (!errors.isEmpty()) throw new ConfigException(errors);
         return new LauncherSettings(home, bind, port,
                 home.resolve(m.getOrDefault("api.token-file", "launcher.token")).normalize(),
                 home.resolve(m.getOrDefault("apps.dir", "apps")).normalize(),
                 home.resolve(m.getOrDefault("log.dir", "logs")).normalize(),
-                keep, onShutdown.equals("stop-apps"), zone, tick);
+                keep, onShutdown.equals("stop-apps"), zone, tick, registerEnabled, registerRemote,
+                new MonitorDefaults(monitorInterval, threshold, updateCheck));
+    }
+
+    private static boolean bool(Map<String, String> m, String key, boolean def, List<String> errors) {
+        String v = m.get(key);
+        if (v == null || v.isBlank()) return def;
+        return switch (v.strip().toLowerCase(java.util.Locale.ROOT)) {
+            case "true", "yes", "on" -> true;
+            case "false", "no", "off" -> false;
+            default -> {
+                errors.add(key + " must be true or false: '" + v + "'");
+                yield def;
+            }
+        };
     }
 
     /**

@@ -21,7 +21,18 @@ public record AppConfig(
         AppApi appApi,
         StopCheck stopCheck,
         Backup backup,
-        Hooks hooks) {
+        Hooks hooks,
+        Registration registration) {
+
+    /** 다른 PC 의 자동 등록 앱인가({@code run.type=remote}) — 런처가 띄우지 않고 감시·정상 종료 요청만 한다(DESIGN §9.6). */
+    public boolean remote() {
+        return registration.remote();
+    }
+
+    /** 런처가 이 앱의 프로세스를 새로 띄워도 되는가 — 원격 앱은 띄울 수 없고, {@code approved=false} 면 승인 전이다. */
+    public boolean launchable() {
+        return !remote() && registration.approved();
+    }
 
     /** 업데이트를 쓰는 앱인가 (DESIGN §4.4 — none 이면 실행·중지만). */
     public boolean updatable() {
@@ -101,5 +112,28 @@ public record AppConfig(
     }
 
     public record Hooks(HookSpec preUpdate, HookSpec postUpdate, HookSpec rollback, Duration timeout) {
+    }
+
+    /** {@code origin} — 사람이 쓴 설정인가, 자동 등록이 만든 설정인가(DESIGN §9.6). */
+    public enum Origin { CONFIG, REGISTERED }
+
+    /** {@code on-down} — 앱이 죽었을 때(예상하지 않은 종료, 연속 실패): 다시 띄운다 | 감시를 멈추고(OFFLINE) 앱의 다시 알림을 기다린다. */
+    public enum OnDown { RESTART, PAUSE }
+
+    /**
+     * 자동 등록 관련 값 — DESIGN §4.2, §9.6.
+     *
+     * @param approved   false 면 런처가 이 앱의 프로세스를 새로 띄우지 않는다(감시·종료는 한다)
+     * @param remoteHost {@code run.type=remote} 일 때 그 앱의 PC 주소(IP 리터럴), 아니면 null
+     * @param remoteHome 원격 앱의 그 PC 의 작업 폴더 — 보이기와 다시 알림 대조용. 없으면 빈 값
+     */
+    public record Registration(Origin origin, boolean approved, OnDown onDown, String remoteHost, String remoteHome) {
+        public boolean remote() {
+            return remoteHost != null;
+        }
+
+        public boolean registered() {
+            return origin == Origin.REGISTERED;
+        }
     }
 }

@@ -131,7 +131,7 @@ public final class Main {
         Path home = home(args);
         try {
             LauncherSettings s = LauncherSettings.load(home);
-            AppSet set = AppSet.load(s.appsDir(), home);
+            AppSet set = AppSet.load(s.appsDir(), home, s.monitor());
             out.println("launcher.properties: ok (api " + s.apiBind() + ":" + s.apiPort() + ")");
             s.permissionWarnings().forEach(w -> out.println("  warning " + w));
             set.apps().keySet().forEach(id -> out.println("  ok      " + id));

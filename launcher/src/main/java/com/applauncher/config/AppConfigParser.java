@@ -5,6 +5,9 @@ import com.applauncher.config.AppConfig.Backup;
 import com.applauncher.config.AppConfig.Deps;
 import com.applauncher.config.AppConfig.Health;
 import com.applauncher.config.AppConfig.Hooks;
+import com.applauncher.config.AppConfig.OnDown;
+import com.applauncher.config.AppConfig.Origin;
+import com.applauncher.config.AppConfig.Registration;
 import com.applauncher.config.AppConfig.OnDependencyFailure;
 import com.applauncher.config.AppConfig.OnHealthFailure;
 import com.applauncher.config.AppConfig.Restart;
@@ -16,6 +19,7 @@ import com.applauncher.config.AppConfig.Update;
 import com.applauncher.config.AppConfig.UpdateSource;
 import com.applauncher.util.Cron;
 import com.applauncher.util.Durations;
+import com.applauncher.util.Networks;
 import com.applauncher.util.Signatures;
 import java.io.IOException;
 import java.net.InetAddress;
@@ -45,7 +49,7 @@ public final class AppConfigParser {
     private static final Pattern DOWNLOAD_HOST = Pattern.compile("(\\*\\.)?[a-z0-9-]+(\\.[a-z0-9-]+)+");
 
     private static final Set<String> KNOWN = Set.of(
-            "id", "enabled", "home",
+            "id", "enabled", "home", "origin", "approved", "on-down", "remote.host", "remote.home",
             "run.type", "java.bin", "java.opts", "args", "jar.name", "jar.path", "env-file", "start.on-launcher-start",
             "depends-on", "depends-on.timeout", "depends-on.on-failure",
             "health.url", "health.ready-delay", "health.startup-timeout", "health.interval", "health.timeout",
@@ -60,20 +64,27 @@ public final class AppConfigParser {
             "backup.paths", "backup.keep", "backup.dir",
             "hook.pre-update", "hook.post-update", "hook.rollback", "hook.timeout");
     private static final Pattern ENV_REF = Pattern.compile("\\$\\{env\\.([^}]*)}");
+    /** 원격 앱(run.type=remote)에 쓸 수 없는 키 — 런처가 그 PC 에서 앱을 띄우거나 파일을 만지지 않으므로 쓸 곳이 없다(DESIGN §9.6). */
+    private static final Set<String> NOT_FOR_REMOTE = Set.of("java.bin", "java.opts", "args", "jar.name", "jar.path", "env-file",
+            "stop-check.url", "stop-check.interval", "stop-check.timeout", "backup.paths", "backup.keep", "backup.dir",
+            "hook.pre-update", "hook.post-update", "hook.rollback", "hook.timeout",
+            "depends-on", "depends-on.timeout", "depends-on.on-failure");
 
     private final Map<String, String> raw;
     private final String fileId;
     private final Path launcherHome;
+    private final MonitorDefaults monitor;
     private final List<String> errors = new ArrayList<>();
     private final List<String> warnings = new ArrayList<>();
     private String id = "";
     private Path h;
     private final Map<String, String> env = new LinkedHashMap<>();
 
-    private AppConfigParser(Map<String, String> raw, String fileId, Path launcherHome) {
+    private AppConfigParser(Map<String, String> raw, String fileId, Path launcherHome, MonitorDefaults monitor) {
         this.raw = raw;
         this.fileId = fileId;
         this.launcherHome = launcherHome;
+        this.monitor = monitor;
     }
 
     public record Parsed(AppConfig config, List<String> warnings) {
@@ -84,7 +95,12 @@ public final class AppConfigParser {
      * @param launcherHome 상대 경로 {@code home} 의 기준
      */
     public static Parsed parse(Map<String, String> raw, String fileId, Path launcherHome) {
-        AppConfigParser p = new AppConfigParser(raw, fileId, launcherHome);
+        return parse(raw, fileId, launcherHome, MonitorDefaults.DEFAULT);
+    }
+
+    /** @param monitor 자동 등록 앱({@code origin=registered})의 감시 주기 기본값 — {@code launcher.properties} 의 {@code monitor.*} */
+    public static Parsed parse(Map<String, String> raw, String fileId, Path launcherHome, MonitorDefaults monitor) {
+        AppConfigParser p = new AppConfigParser(raw, fileId, launcherHome, monitor);
         AppConfig c = p.build();
         if (!p.errors.isEmpty()) throw new ConfigException(p.errors);
         return new Parsed(c, List.copyOf(p.warnings));
@@ -111,9 +127,42 @@ public final class AppConfigParser {
 
         boolean enabled = bool("enabled", true);
 
-        // ── 실행 ──
+        // ── 자동 등록 (DESIGN §9.6) ──
+        Origin origin = enumOf("origin", "config", Origin.class);
+        boolean registered = origin == Origin.REGISTERED;
         String runType = str("run.type", "java-jar");
-        if (!runType.equals("java-jar")) errors.add("run.type '" + runType + "' is not supported yet (java-jar)");
+        boolean remote = runType.equals("remote");
+        if (!runType.equals("java-jar") && !remote) errors.add("run.type must be java-jar or remote: '" + runType + "'");
+        String remoteHost = null;
+        if (remote) {
+            remoteHost = str("remote.host", "");
+            if (remoteHost.isEmpty()) {
+                errors.add("remote.host is required when run.type=remote");
+            } else {
+                Networks.Where where = Networks.classify(remoteHost);
+                if (Networks.literal(remoteHost).isEmpty()) {
+                    errors.add("remote.host must be an IP address (names are not resolved): '" + remoteHost + "'");
+                } else if (where == Networks.Where.THIS_MACHINE) {
+                    errors.add("remote.host is this machine - register it as a local app (run.type=java-jar): '" + remoteHost + "'");
+                } else if (where != Networks.Where.SAME_SUBNET) {
+                    errors.add("remote.host must be in a subnet of this machine - the launcher sends the app token to it: '" + remoteHost + "'");
+                }
+            }
+            for (String k : raw.keySet()) {
+                if (NOT_FOR_REMOTE.contains(k) || k.startsWith("env.")) {
+                    errors.add(k + " cannot be used with run.type=remote - the launcher does not run that app");
+                }
+            }
+        } else if (raw.containsKey("remote.host") || raw.containsKey("remote.home")) {
+            warnings.add("remote.host and remote.home are ignored unless run.type=remote");
+        }
+        Registration registration = new Registration(origin, bool("approved", true),
+                enumOf("on-down", registered || remote ? "pause" : "restart", OnDown.class), remoteHost, str("remote.home", ""));
+        if (remote && registration.onDown() == OnDown.RESTART) {
+            errors.add("on-down=restart cannot be used with run.type=remote - the launcher cannot start an app on another PC");
+        }
+
+        // ── 실행 ──
         String javaBinText = str("java.bin", "");
         Path javaBin = javaBinText.isEmpty() ? null : Path.of(s(javaBinText));
         String jarName = str("jar.name", "{id}-{version}.jar").replace("{id}", id);
@@ -139,11 +188,22 @@ public final class AppConfigParser {
 
         // ── 상태 확인 ──
         URI healthUrl = httpUrl("health.url");
+        // 자동 등록 앱은 감시 주기·한도를 런처 전체 설정(monitor.*)에서 — 앱 설정에 적으면 그 값
+        String intervalDefault = registered ? Durations.format(monitor.interval()) : "10s";
+        int thresholdDefault = registered ? monitor.failureThreshold() : 3;
         Health health = new Health(healthUrl, dur("health.ready-delay", "5s"), dur("health.startup-timeout", "180s"),
-                positive("health.interval", "10s"), positive("health.timeout", "3s"), intIn("health.failure-threshold", 3, 1, 100),
+                positive("health.interval", intervalDefault), positive("health.timeout", "3s"),
+                intIn("health.failure-threshold", thresholdDefault, 1, 100),
                 enumOf("health.on-failure", "restart", OnHealthFailure.class));
+        if (remote) {
+            if (healthUrl == null) errors.add("health.url is required when run.type=remote - it is the only way to watch the app");
+            else if (remoteHost != null && !sameHost(healthUrl, remoteHost)) {
+                errors.add("health.url must point to remote.host " + remoteHost + ": '" + healthUrl + "'");
+            }
+        }
 
-        Shutdown shutdown = new Shutdown(loopbackUrl("shutdown.url"), dur("shutdown.timeout", "30s"));
+        Shutdown shutdown = new Shutdown(remote ? remoteUrl("shutdown.url", remoteHost) : loopbackUrl("shutdown.url"),
+                dur("shutdown.timeout", "30s"));
         Restart restart = new Restart(dur("restart.delay", "5s"), intIn("restart.crash-limit", 5, 1, 1000),
                 positive("restart.crash-window", "300s"), bool("restart.on-clean-exit", false));
 
@@ -165,9 +225,13 @@ public final class AppConfigParser {
             else folder = h.resolve(s(f)).normalize();
             if (!folderAsset.contains("{version}")) errors.add("update.folder.asset must contain {version}");
         }
-        Schedule check = schedule(source == UpdateSource.NONE ? "manual" : str("update.check", "cron:0 9 * * *"));
+        Schedule check = schedule(source == UpdateSource.NONE ? "manual"
+                : str("update.check", registered ? monitor.updateCheck() : "cron:0 9 * * *"));
         String apply = str("update.apply", "manual");
         if (!apply.equals("manual") && !apply.equals("auto")) errors.add("update.apply must be manual or auto: '" + apply + "'");
+        if (remote && apply.equals("auto")) {
+            errors.add("update.apply=auto cannot be used with run.type=remote - the launcher only reports new versions of an app on another PC");
+        }
         List<String> downloadHosts = downloadHosts();
         PublicKey signatureKey = null;
         String keyFile = str("update.signature.public-key", "");
@@ -186,15 +250,15 @@ public final class AppConfigParser {
         AppApi appApi = new AppApi(bool("app-api.enabled", true), bool("app-api.allow-check", true),
                 bool("app-api.allow-apply", false), bool("app-api.allow-restart", false));
 
-        StopCheck stopCheck = new StopCheck(loopbackUrl("stop-check.url"), positive("stop-check.interval", "10s"),
+        StopCheck stopCheck = new StopCheck(remote ? null : loopbackUrl("stop-check.url"), positive("stop-check.interval", "10s"),
                 str("stop-check.timeout", "30m").equals("0") ? Duration.ZERO : dur("stop-check.timeout", "30m"));   // 0 = 무제한
-        Backup backup = backup();
+        Backup backup = remote ? new Backup(List.of(), 3, h.resolve(".launcher").resolve("backups")) : backup();
 
         Hooks hooks = new Hooks(hook("hook.pre-update"), hook("hook.post-update"), hook("hook.rollback"),
                 positive("hook.timeout", "120s"));
 
         // ── 조합 규칙 ──
-        if (source != UpdateSource.NONE) {
+        if (source != UpdateSource.NONE && !remote) {
             if (jarPath != null) errors.add("jar.path cannot be used with update.source=" + source.name().toLowerCase(Locale.ROOT)
                     + " - updates install into versions/ (remove jar.path or set update.source=none)");
             if (healthUrl == null) errors.add("health.url is required when updates are enabled (the new version is trialled with it)");
@@ -208,7 +272,8 @@ public final class AppConfigParser {
         if (appApi.allowRestart() && !appApi.enabled()) {
             warnings.add("app-api.allow-restart is ignored because app-api.enabled=false");
         }
-        return new AppConfig(id, enabled, home, run, health, shutdown, restart, dependsOn, update, appApi, stopCheck, backup, hooks);
+        return new AppConfig(id, enabled, home, run, health, shutdown, restart, dependsOn, update, appApi, stopCheck, backup, hooks,
+                registration);
     }
 
     /**
@@ -367,6 +432,25 @@ public final class AppConfigParser {
         return u;
     }
 
+    /**
+     * 원격 앱의 정상 종료 주소 — 호스트가 {@code remote.host} 여야 한다. 앱 토큰이 내부망을 평문으로 지나므로 그 앱의 PC 말고 다른 곳으로 가지
+     * 않게 한다(DESIGN §4.3 의 예외, §9.6).
+     */
+    private URI remoteUrl(String key, String remoteHost) {
+        URI u = httpUrl(key);
+        if (u != null && remoteHost != null && !sameHost(u, remoteHost)) {
+            errors.add(key + " must point to remote.host " + remoteHost + " - the launcher sends the app token to it: '" + str(key, "") + "'");
+            return null;
+        }
+        return u;
+    }
+
+    private static boolean sameHost(URI u, String host) {
+        var a = Networks.literal(u.getHost());
+        var b = Networks.literal(host);
+        return a.isPresent() && b.isPresent() && a.get().equals(b.get());
+    }
+
     private URI apiBase(String v) {
         try {
             URI u = URI.create(v.endsWith("/") ? v.substring(0, v.length() - 1) : v);
@@ -396,6 +480,11 @@ public final class AppConfigParser {
     }
 
     private Schedule schedule(String v) {
+        return parseSchedule(v, "update.check", errors);
+    }
+
+    /** {@code manual} · {@code interval:<기간>}(1m 이상) · {@code cron:<5 필드>}. 잘못되면 {@code errors} 에 더하고 manual. */
+    static Schedule parseSchedule(String v, String key, List<String> errors) {
         if (v.equals("manual")) return Schedule.MANUAL;
         if (v.startsWith("interval:")) {
             try {
@@ -403,7 +492,7 @@ public final class AppConfigParser {
                 if (d.compareTo(Duration.ofMinutes(1)) < 0) throw new IllegalArgumentException("at least 1m");
                 return new Schedule("interval", d, null);
             } catch (IllegalArgumentException e) {
-                errors.add("update.check interval: " + e.getMessage());
+                errors.add(key + " interval: " + e.getMessage());
                 return Schedule.MANUAL;
             }
         }
@@ -412,11 +501,11 @@ public final class AppConfigParser {
                 Cron.parse(v.substring(5));
                 return new Schedule("cron", null, v.substring(5).strip());
             } catch (IllegalArgumentException e) {
-                errors.add("update.check cron: " + e.getMessage());
+                errors.add(key + " cron: " + e.getMessage());
                 return Schedule.MANUAL;
             }
         }
-        errors.add("update.check must be manual, interval:<duration> or cron:<5 fields>: '" + v + "'");
+        errors.add(key + " must be manual, interval:<duration> or cron:<5 fields>: '" + v + "'");
         return Schedule.MANUAL;
     }
 

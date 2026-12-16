@@ -44,6 +44,11 @@ public final class AppSet {
 
     /** {@code dir} 의 {@code *.properties} 를 모두 읽는다. 폴더가 없으면 빈 묶음. */
     public static AppSet load(Path dir, Path launcherHome) throws IOException {
+        return load(dir, launcherHome, MonitorDefaults.DEFAULT);
+    }
+
+    /** @param monitor 자동 등록 앱의 감시 주기 기본값({@code monitor.*}) */
+    public static AppSet load(Path dir, Path launcherHome, MonitorDefaults monitor) throws IOException {
         Map<String, Map<String, String>> raw = new TreeMap<>();
         Map<String, String> readErrors = new LinkedHashMap<>();
         if (Files.isDirectory(dir)) {
@@ -59,19 +64,23 @@ public final class AppSet {
                 }
             }
         }
-        AppSet set = of(raw, launcherHome);
+        AppSet set = of(raw, launcherHome, monitor);
         set.errors.putAll(readErrors);
         return set;
     }
 
     /** 이미 읽은 키-값들로 — 테스트와 {@link #load} 가 쓴다. */
     public static AppSet of(Map<String, Map<String, String>> rawById, Path launcherHome) {
+        return of(rawById, launcherHome, MonitorDefaults.DEFAULT);
+    }
+
+    public static AppSet of(Map<String, Map<String, String>> rawById, Path launcherHome, MonitorDefaults monitor) {
         Map<String, AppConfig> ok = new LinkedHashMap<>();
         Map<String, String> errors = new LinkedHashMap<>();
         Map<String, List<String>> warnings = new LinkedHashMap<>();
         rawById.forEach((fileId, raw) -> {
             try {
-                AppConfigParser.Parsed p = AppConfigParser.parse(raw, fileId, launcherHome);
+                AppConfigParser.Parsed p = AppConfigParser.parse(raw, fileId, launcherHome, monitor);
                 ok.put(fileId, p.config());
                 if (!p.warnings().isEmpty()) warnings.put(fileId, p.warnings());
             } catch (ConfigException e) {
@@ -176,6 +185,20 @@ public final class AppSet {
             }
         }
         return out;
+    }
+
+    /**
+     * 앱 하나를 더한 새 묶음 — 자동 등록(DESIGN §9.6)이 실행 중에 앱을 더할 때. 선후 관계가 없는 앱만 받으므로 그래프 검증은 필요 없다. 원래 묶음은
+     * 그대로다(읽는 쪽이 옛 묶음을 들고 있어도 안전하게).
+     */
+    public AppSet plus(AppConfig c, List<String> appWarnings) {
+        if (!c.deps().dependsOn().isEmpty()) throw new IllegalArgumentException("an app added at runtime cannot have depends-on");
+        if (apps.containsKey(c.id()) || errors.containsKey(c.id())) throw new IllegalArgumentException("app " + c.id() + " already exists");
+        Map<String, AppConfig> a = new LinkedHashMap<>(apps);
+        a.put(c.id(), c);
+        Map<String, List<String>> w = new LinkedHashMap<>(warnings);
+        if (!appWarnings.isEmpty()) w.put(c.id(), List.copyOf(appWarnings));
+        return new AppSet(a, new LinkedHashMap<>(errors), w);
     }
 
     // ── 조회 ──
