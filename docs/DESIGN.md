@@ -744,7 +744,7 @@ java -jar app-launcher.jar --version
 | `POST /apps/{id}/update/check` | 즉시 확인 (10초 간격 제한, 넘으면 429) | `app-api.allow-check` |
 | `POST /apps/{id}/update/apply?version=X` | 적용 요청. **202 를 먼저 돌려준 뒤** 진행한다(진행 중에 런처가 이 앱을 멈추므로). 앱 토큰으로는 `force` 를 쓸 수 없다(400) | `app-api.allow-apply` |
 | `POST /apps/{id}/update/cancel` | stop-check 대기 중인 업데이트 취소 | `app-api.allow-apply` |
-| `POST /apps/{id}/restart` | 자기 앱 재시작 요청 — 설정(LLM 등) 변경 적용. **202 를 먼저 돌려주고 5초 뒤** 그 앱만 정상 종료 후 다시 띄운다(런처는 재시작하지 않는다). 정지 확인은 묻지 않는다. 앱 토큰은 30초 간격 제한(넘으면 429). 관리자 토큰은 즉시·제한 없음 | `app-api.allow-restart` |
+| `POST /apps/{id}/restart` | 자기 앱 재시작 요청 — 설정(LLM 등) 변경 적용. **202 를 먼저 돌려주고 5초 뒤** 그 앱만 정상 종료 후 다시 띄운다(런처는 재시작하지 않는다). 그 5초 사이에 관리자가 멈췄거나 업데이트가 시작됐으면 하지 않는다. 정지 확인은 묻지 않는다. 앱 토큰은 30초 간격 제한(넘으면 429). 관리자 토큰은 즉시·제한 없음 | `app-api.allow-restart` |
 
 응답 예:
 

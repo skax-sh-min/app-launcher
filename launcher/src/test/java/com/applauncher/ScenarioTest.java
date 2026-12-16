@@ -711,6 +711,25 @@ class ScenarioTest {
     }
 
     @Test
+    void anAdminStopWinsOverAPendingRestartRequestedByTheApp() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path home = h.app("svc", "env.STUB_PORT", String.valueOf(port), "health.url", url(port, "/health"),
+                    "health.interval", "100ms", "shutdown.url", url(port, "/shutdown"), "app-api.allow-restart", "true");
+            StubJars.write(home.resolve("svc-1.0.0.jar"), "1.0.0");
+            h.start();
+            h.awaitState("svc", "running", T);
+            String token = Files.readString(home.resolve(".launcher/app.token")).strip();
+            assertEquals(202, h.call("POST", "/apps/svc/restart", token).status());
+            assertEquals(202, h.post("/apps/svc/stop").status());     // 앱의 재시작이 실행되기 전(5초 안)에 관리자가 멈춘다
+            h.awaitState("svc", "stopped", T);
+            Thread.sleep(6500);                                        // 앱이 요청한 재시작이 실행될 시각을 넘긴다
+            assertEquals("stopped", h.state("svc"), "the app the admin stopped stays stopped");
+            assertTrue(h.consoleText().contains("restart requested by the app skipped"), h.consoleText());
+        }
+    }
+
+    @Test
     void appRestartIsRefusedWhenNotAllowed() throws Exception {
         try (LauncherHarness h = new LauncherHarness(tmp)) {
             int port = LauncherHarness.freePort();

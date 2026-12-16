@@ -206,7 +206,7 @@ public final class AppManager implements Peers {
                 Thread.currentThread().interrupt();
                 return;
             }
-            s.submit(s::doRestart);
+            s.submit(s::doRestartRequestedByApp);
         });
         return OpResult.accepted("restarting " + id + " (requested by the app)");
     }

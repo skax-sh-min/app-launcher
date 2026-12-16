@@ -370,6 +370,22 @@ public final class Supervisor {
         doStart();
     }
 
+    /**
+     * 앱이 요청한 재시작 — 요청을 받고 {@code APP_RESTART_DELAY} 뒤에 온다. 그 사이 관리자가 멈췄거나(멈춘 앱을 되살리지 않는다), 프로세스가
+     * 없어졌거나, 업데이트가 시작됐으면 하지 않고 로그만 남긴다.
+     */
+    void doRestartRequestedByApp() {
+        if (busy) {
+            Log.info(cfg.id(), "restart requested by the app skipped — an update started meanwhile");
+            return;
+        }
+        if (desiredStopped || proc == null) {
+            Log.info(cfg.id(), "restart requested by the app skipped — the app was stopped meanwhile (" + state.lower() + ")");
+            return;
+        }
+        doRestart();
+    }
+
     /** 선행 앱의 상태 변화 — {@code depends-on.on-failure}. */
     void onDependencyChanged(String dep, boolean up) {
         OnDependencyFailure policy = cfg.deps().onFailure();
