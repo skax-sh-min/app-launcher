@@ -224,7 +224,10 @@ public final class DataBackup {
                 }
             }
         }
-        done.sort(Comparator.comparing(DataBackup::createdAt).reversed());
+        // 만든 시각은 폴더마다 한 번만 읽는다 — 정렬 비교마다 매니페스트를 다시 읽지 않게
+        Map<Path, Instant> created = new java.util.HashMap<>();
+        for (Path d : done) created.put(d, createdAt(d));
+        done.sort(Comparator.comparing(created::get, Comparator.reverseOrder()));
         for (int i = Math.max(1, keep); i < done.size(); i++) {
             Path d = done.get(i);
             if (protect.contains(d)) continue;
