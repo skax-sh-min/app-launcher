@@ -39,6 +39,7 @@ public class LauncherEndpoints {
     private final ObjectProvider<StopGuard> stopGuards;
     private final LauncherShutdown shutdown;
     private final ApplicationEventPublisher events;
+    private final java.util.concurrent.atomic.AtomicBoolean shutdownStarted = new java.util.concurrent.atomic.AtomicBoolean();
 
     public LauncherEndpoints(LauncherRequestGuard guard, ObjectProvider<StopGuard> stopGuards, LauncherShutdown shutdown,
                              ApplicationEventPublisher events) {
@@ -61,8 +62,11 @@ public class LauncherEndpoints {
     public ResponseEntity<String> shutdown(HttpServletRequest req) {
         ResponseEntity<String> denied = deny(req);
         if (denied != null) return denied;
-        events.publishEvent(new LauncherShutdownRequestedEvent(this, req.getRemoteAddr()));
-        shutdown.exitLater("app-launcher requested a graceful shutdown");
+        // 종료는 한 번만 시작한다 — 런처가 다시 보내거나 요청이 겹쳐도 종료 작업(스레드·이벤트)이 늘지 않게. 두 번째부터도 202 다.
+        if (shutdownStarted.compareAndSet(false, true)) {
+            events.publishEvent(new LauncherShutdownRequestedEvent(this, req.getRemoteAddr()));
+            shutdown.exitLater("app-launcher requested a graceful shutdown");
+        }
         return ResponseEntity.status(HttpStatus.ACCEPTED).contentType(TEXT).body("bye\n");
     }
 

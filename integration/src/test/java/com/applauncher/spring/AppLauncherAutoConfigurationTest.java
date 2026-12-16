@@ -106,6 +106,9 @@ class AppLauncherAutoConfigurationTest {
             AppConfig.BUSY.set(false);
 
             mvc.perform(post("/internal/launcher/shutdown").header("X-Launcher-Token", TOKEN)).andExpect(status().isAccepted());
+            // 다시 보내도 202 지만 종료는 한 번만 시작한다
+            mvc.perform(post("/internal/launcher/shutdown").header("X-Launcher-Token", TOKEN)).andExpect(status().isAccepted());
+            mvc.perform(post("/internal/launcher/shutdown").header("X-Launcher-Token", TOKEN)).andExpect(status().isAccepted());
             Recorder r = ctx.getBean(Recorder.class);
             assertThat(r.exits).hasSize(1);
             assertThat(r.events).containsExactly("127.0.0.1");

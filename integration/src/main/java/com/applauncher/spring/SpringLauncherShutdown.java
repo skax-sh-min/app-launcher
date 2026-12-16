@@ -15,6 +15,7 @@ public class SpringLauncherShutdown implements LauncherShutdown {
 
     private final ApplicationContext context;
     private final long delayMillis;
+    private final java.util.concurrent.atomic.AtomicBoolean started = new java.util.concurrent.atomic.AtomicBoolean();
 
     public SpringLauncherShutdown(ApplicationContext context, long delayMillis) {
         this.context = context;
@@ -23,6 +24,7 @@ public class SpringLauncherShutdown implements LauncherShutdown {
 
     @Override
     public void exitLater(String reason) {
+        if (!started.compareAndSet(false, true)) return;   // 이미 종료 중 — 종료 스레드는 하나만
         Thread t = new Thread(() -> {
             try {
                 Thread.sleep(delayMillis);
