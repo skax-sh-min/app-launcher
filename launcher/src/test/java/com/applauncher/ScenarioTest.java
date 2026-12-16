@@ -70,6 +70,27 @@ class ScenarioTest {
     }
 
     @Test
+    void aSlowHealthCheckDoesNotHoldUpAStop() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path slow = tmp.resolve("slow-health");
+            Path home = h.app("app", "env.STUB_PORT", String.valueOf(port), "env.STUB_SLOW_HEALTH_FILE", slow.toString().replace('\\', '/'),
+                    "health.url", url(port, "/health"), "health.interval", "100ms", "health.timeout", "6s",
+                    "shutdown.url", url(port, "/shutdown"));
+            StubJars.write(home.resolve("app-1.0.0.jar"), "1.0.0");
+            h.start();
+            h.awaitState("app", "running", T);
+            Files.writeString(slow, "4000");      // 다음 health 는 4초 뒤에야 답한다
+            Thread.sleep(400);                    // 그 요청이 나가 있을 때
+            long t0 = System.nanoTime();
+            assertEquals(202, h.post("/apps/app/stop").status());
+            h.awaitState("app", "stopped", T);
+            long ms = Duration.ofNanos(System.nanoTime() - t0).toMillis();
+            assertTrue(ms < 2500, "stop took " + ms + "ms — it waited for the health check");
+        }
+    }
+
+    @Test
     void fixedJarPathRunsWithoutVersions() throws Exception {
         try (LauncherHarness h = new LauncherHarness(tmp)) {
             Path home = h.app("fixed", "jar.path", "bin/tool.jar", "health.ready-delay", "100ms");

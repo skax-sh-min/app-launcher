@@ -21,6 +21,7 @@ import java.util.Properties;
  * STUB_HEALTHY_AFTER_MS  기동 후 이만큼 지나야 /health 가 200
  * STUB_EXIT_AFTER_MS     이만큼 뒤 STUB_EXIT_CODE(기본 1)로 끝난다
  * STUB_UNHEALTHY_FILE    이 파일이 있으면 /health 가 503
+ * STUB_SLOW_HEALTH_FILE  이 파일이 있으면 /health 가 그 안의 밀리초만큼 기다렸다 답한다
  * STUB_BROKEN_VERSIONS   쉼표 목록 — 자기 버전이 있으면 데이터를 망가뜨리고(STUB_DATA_DIR) 코드 3 으로 바로 끝난다
  * STUB_DATA_DIR          망가뜨릴 데이터 폴더: app.db 덮어쓰기 · app.db-wal 만들기 · new.txt 만들기 · old.txt 지우기
  * STUB_BUSY_FILE         이 파일이 있으면 /stop-check 가 ready:false (사유 = 파일 내용)
@@ -54,10 +55,19 @@ public final class StubApp {
         }
         long healthyAfter = Long.parseLong(env("STUB_HEALTHY_AFTER_MS", "0"));
         String unhealthyFile = System.getenv("STUB_UNHEALTHY_FILE");
+        String slowHealthFile = System.getenv("STUB_SLOW_HEALTH_FILE");
         String portText = System.getenv("STUB_PORT");
         if (portText != null) {
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", Integer.parseInt(portText)), 16);
+            server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());   // 느린 /health 가 다른 요청을 막지 않게
             server.createContext("/health", ex -> {
+                if (slowHealthFile != null && Files.exists(Path.of(slowHealthFile))) {
+                    try {
+                        Thread.sleep(Long.parseLong(Files.readString(Path.of(slowHealthFile)).strip()));
+                    } catch (InterruptedException | NumberFormatException ignored) {
+                        // 그냥 답한다
+                    }
+                }
                 boolean ok = System.currentTimeMillis() - started >= healthyAfter
                         && (unhealthyFile == null || !Files.exists(Path.of(unhealthyFile)));
                 reply(ex, ok ? 200 : 503, ok ? "ok " + version : "not yet");

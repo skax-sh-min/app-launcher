@@ -88,6 +88,8 @@ public final class Supervisor {
     private volatile boolean desiredStopped;
     private volatile String lockProblem;
     private Instant nextHealthAt = Instant.EPOCH;
+    /** health 를 묻는 중인 프로세스 — 결과가 돌아오기 전에 또 묻지 않게. */
+    private AppProcess healthFor;
     private Instant nextCheckAt;
     private volatile boolean exitLoop;
     private volatile boolean shuttingDown;
@@ -439,14 +441,7 @@ public final class Supervisor {
             return;
         }
         if (cfg.health().url() != null) {
-            if (!now.isBefore(nextHealthAt)) {
-                lastHealth = HealthChecker.check(cfg.health().url(), cfg.health().timeout());
-                nextHealthAt = Instant.now().plus(min(cfg.health().interval(), Duration.ofSeconds(1)));
-                if (lastHealth.ok()) {
-                    becomeRunning();
-                    return;
-                }
-            }
+            if (!now.isBefore(nextHealthAt)) startHealthCheck();
         } else if (Duration.between(startedAt, now).compareTo(cfg.health().readyDelay()) >= 0) {
             becomeRunning();
             return;
@@ -471,16 +466,53 @@ public final class Supervisor {
             return;
         }
         if (cfg.health().url() == null || now.isBefore(nextHealthAt)) return;
-        lastHealth = HealthChecker.check(cfg.health().url(), cfg.health().timeout());
-        nextHealthAt = Instant.now().plus(cfg.health().interval());
-        if (lastHealth.ok()) {
+        startHealthCheck();
+    }
+
+    /**
+     * health 요청을 루프 밖(가상 스레드)에서 보낸다 — 느린 앱이 이 앱의 중지·재시작·업데이트 명령을 {@code health.timeout} 만큼 붙잡지
+     * 않게. 결과는 루프로 돌아와 {@link #onHealth} 가 처리한다. 지금 프로세스에 대해 이미 묻는 중이면 또 묻지 않는다.
+     */
+    private void startHealthCheck() {
+        AppProcess p = proc;
+        if (p == null || healthFor == p) return;
+        healthFor = p;
+        Thread.ofVirtual().name("health-" + cfg.id()).start(() -> {
+            HealthChecker.Result r = HealthChecker.check(cfg.health().url(), cfg.health().timeout());
+            submit(() -> onHealth(p, r));
+        });
+    }
+
+    /** health 결과(루프에서). 그 사이 프로세스가 바뀌었거나(중지·재시작) 상태가 달라졌으면 버린다. */
+    private void onHealth(AppProcess p, HealthChecker.Result r) {
+        if (healthFor == p) healthFor = null;
+        if (p != proc || busy || !p.alive()) return;   // 죽은 프로세스는 다음 tick 이 크래시로 다룬다
+        switch (state) {
+            case STARTING -> {
+                lastHealth = r;
+                nextHealthAt = Instant.now().plus(min(cfg.health().interval(), Duration.ofSeconds(1)));
+                if (r.ok()) becomeRunning();
+            }
+            case RUNNING, UNHEALTHY -> {
+                lastHealth = r;
+                nextHealthAt = Instant.now().plus(cfg.health().interval());
+                runningHealthResult(r);
+            }
+            default -> {
+                // 그 사이 멈췄다
+            }
+        }
+    }
+
+    private void runningHealthResult(HealthChecker.Result r) {
+        if (r.ok()) {
             consecutiveFailures = 0;
             if (state == AppState.UNHEALTHY) setState(AppState.RUNNING, "healthy again");
             return;
         }
         consecutiveFailures++;
         if (consecutiveFailures < cfg.health().failureThreshold()) return;
-        String why = "health failed " + consecutiveFailures + " times (" + lastHealth.error() + ")";
+        String why = "health failed " + consecutiveFailures + " times (" + r.error() + ")";
         if (cfg.health().onFailure() == OnHealthFailure.RESTART) {
             Log.warn(cfg.id(), why + " — restarting");
             ProcessControl.stop(cfg, proc, runningToken);
