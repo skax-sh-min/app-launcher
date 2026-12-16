@@ -107,6 +107,40 @@ public final class LauncherHarness implements AutoCloseable {
         return new Res(r.statusCode(), body instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of("value", body));
     }
 
+    public int port() {
+        return svc.port();
+    }
+
+    /**
+     * 토큰 없이 JSON 을 보낸다 — 자동 등록 요청. 소켓을 직접 열어 보내는 쪽 주소({@code from}, 예: 127.0.0.2)를 고를 수 있다. 헤더는 이름·값을
+     * 번갈아 준다({@code Content-Type} 을 주지 않으면 application/json).
+     */
+    @SuppressWarnings("unchecked")
+    public Res rawPost(String from, String path, String json, String... headers) throws IOException {
+        byte[] body = json.getBytes(StandardCharsets.UTF_8);
+        StringBuilder head = new StringBuilder("POST " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n"
+                + "Content-Length: " + body.length + "\r\n");
+        boolean type = false;
+        for (int i = 0; i + 1 < headers.length; i += 2) {
+            head.append(headers[i]).append(": ").append(headers[i + 1]).append("\r\n");
+            type |= headers[i].equalsIgnoreCase("Content-Type");
+        }
+        if (!type) head.append("Content-Type: application/json\r\n");
+        head.append("\r\n");
+        try (java.net.Socket s = new java.net.Socket(java.net.InetAddress.getByName("127.0.0.1"), svc.port(),
+                java.net.InetAddress.getByName(from), 0)) {
+            s.setSoTimeout(60_000);
+            s.getOutputStream().write(head.toString().getBytes(StandardCharsets.ISO_8859_1));
+            s.getOutputStream().write(body);
+            s.getOutputStream().flush();
+            String all = new String(s.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            int status = Integer.parseInt(all.substring(9, 12));
+            String text = all.substring(all.indexOf("\r\n\r\n") + 4);
+            Object parsed = text.isBlank() ? Map.of() : Json.parse(text);
+            return new Res(status, parsed instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of("value", parsed));
+        }
+    }
+
     public Map<String, Object> app(String id) throws Exception {
         return get("/apps/" + id).body();
     }

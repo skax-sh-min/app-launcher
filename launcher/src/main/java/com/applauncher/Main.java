@@ -29,6 +29,7 @@ public final class Main {
             "  java -jar app-launcher.jar --ctl [--home DIR] update status <id>",
             "  java -jar app-launcher.jar --ctl [--home DIR] logs <id> [--tail N]",
             "  java -jar app-launcher.jar --ctl [--home DIR] rotate-app-token <id>",
+            "  java -jar app-launcher.jar --ctl [--home DIR] approve <id> [--yes]",
             "  java -jar app-launcher.jar --version | -v",
             "",
             "DIR defaults to the current directory. It holds launcher.properties, apps/*.properties and logs/.");

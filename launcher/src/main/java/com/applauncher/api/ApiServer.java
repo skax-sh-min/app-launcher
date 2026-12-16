@@ -9,7 +9,9 @@ import com.applauncher.util.Tokens;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.io.RandomAccessFile;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
@@ -71,6 +73,10 @@ public final class ApiServer {
             List<String> seg = new ArrayList<>(Arrays.asList(path.replaceAll("^/+|/+$", "").split("/")));
             if (seg.size() == 1 && seg.get(0).isEmpty()) seg.clear();
             String token = bearer(ex);
+            if (seg.size() == 1 && seg.get(0).equals("register")) {
+                register(ex, method);          // 토큰이 없는 앱의 자동 등록 — 인증 대신 자기 규칙(DESIGN §9.6)
+                return;
+            }
             String appId = seg.size() >= 2 && seg.get(0).equals("apps") ? seg.get(1) : null;
             Caller caller = Tokens.equal(adminToken, token) ? Caller.ADMIN
                     : appId != null && manager.appTokenValid(appId, token) ? Caller.APP : Caller.NONE;
@@ -99,6 +105,12 @@ public final class ApiServer {
         boolean restartPath = seg.size() == 3 && seg.get(0).equals("apps") && seg.get(2).equals("restart") && method.equals("POST");
         if (caller == Caller.APP && !updatePath && !restartPath) {
             send(ex, 403, Map.of("code", "forbidden", "message", "an app token may only use /apps/{its id}/update and /apps/{its id}/restart"));
+            return;
+        }
+        // 다른 PC 의 원격 앱 토큰은 조회 전용 — 내부망을 평문으로 지나는 토큰이다(DESIGN §9.6)
+        if (caller == Caller.APP && manager.config(seg.get(1)).map(AppConfig::remote).orElse(false)
+                && !(method.equals("GET") && seg.size() == 3 && updatePath)) {
+            send(ex, 403, Map.of("code", "forbidden", "message", "an app on another PC may only read /apps/{its id}/update"));
             return;
         }
         String key = method + " /" + String.join("/", seg.stream().map(s -> s.isEmpty() ? s : "*").toList());
@@ -161,6 +173,10 @@ public final class ApiServer {
                             op(ex, () -> manager.rotateAppToken(id));
                             return;
                         }
+                        case "approve" -> {
+                            op(ex, () -> manager.approve(id));
+                            return;
+                        }
                         default -> {
                         }
                     }
@@ -169,6 +185,10 @@ public final class ApiServer {
                     Optional<Map<String, Object>> u = manager.updateStatus(id);
                     if (u.isEmpty()) send(ex, 404, Map.of("code", "unknown-app", "message", "no app named " + id));
                     else send(ex, 200, u.get());
+                    return;
+                }
+                if (seg.get(0).equals("apps") && method.equals("GET") && seg.get(2).equals("approve")) {
+                    op(ex, () -> manager.approvalInfo(id));
                     return;
                 }
                 if (seg.get(0).equals("apps") && method.equals("GET") && seg.get(2).equals("logs")) {
@@ -219,6 +239,50 @@ public final class ApiServer {
             }
         }
         send(ex, 404, Map.of("code", "not-found", "message", "no such endpoint: " + key));
+    }
+
+    /** 등록 요청 본문의 상한. */
+    static final int MAX_REGISTER_BYTES = 64 * 1024;
+
+    /**
+     * {@code POST /register} — 브라우저에서 온 요청({@code Origin} 헤더)과 JSON 이 아닌 본문은 받지 않는다: JSON 본문은 브라우저가 CORS 사전 요청을
+     * 먼저 보내는데 이 서버는 그것에 답하지 않으므로, 웹 페이지의 스크립트가 등록을 보낼 수 없다. 이 PC · 서브넷 판정과 나머지는 {@link AppManager#register}.
+     */
+    private void register(HttpExchange ex, String method) throws IOException {
+        if (!method.equals("POST")) {
+            send(ex, 405, Map.of("code", "method-not-allowed", "message", "POST /register"));
+            return;
+        }
+        if (ex.getRequestHeaders().getFirst("Origin") != null) {
+            send(ex, 403, Map.of("code", "browser", "message", "registrations from a web page are not taken"));
+            return;
+        }
+        String type = ex.getRequestHeaders().getFirst("Content-Type");
+        if (type == null || !type.strip().toLowerCase(java.util.Locale.ROOT).startsWith("application/json")) {
+            send(ex, 415, Map.of("code", "unsupported-media-type", "message", "Content-Type must be application/json"));
+            return;
+        }
+        byte[] raw;
+        try (InputStream in = ex.getRequestBody()) {
+            raw = in.readNBytes(MAX_REGISTER_BYTES + 1);
+        }
+        if (raw.length > MAX_REGISTER_BYTES) {
+            send(ex, 413, Map.of("code", "too-large", "message", "the registration is larger than " + MAX_REGISTER_BYTES + " bytes"));
+            return;
+        }
+        Map<String, Object> body;
+        try {
+            body = Json.parseObject(new String(raw, StandardCharsets.UTF_8));
+        } catch (Json.JsonException e) {
+            send(ex, 400, Map.of("code", "bad-request", "message", "the body is not a JSON object"));
+            return;
+        }
+        InetAddress from = ex.getRemoteAddress().getAddress();
+        InetSocketAddress local = ex.getLocalAddress();
+        String host = local.getAddress().getHostAddress().replaceAll("%.*", "");
+        String seen = "http://" + (host.contains(":") ? "[" + host + "]" : host) + ":" + local.getPort();
+        OpResult r = manager.register(body, from, seen);
+        send(ex, r.status(), r.body());
     }
 
     private void op(HttpExchange ex, Supplier<OpResult> action) throws IOException {

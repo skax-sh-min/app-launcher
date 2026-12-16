@@ -39,8 +39,11 @@ public final class AppManager implements Peers {
     static final Duration APP_RESTART_DELAY = Duration.ofSeconds(5);
 
     private final LauncherSettings settings;
-    private final AppSet set;
-    private final Map<String, Supervisor> sups = new LinkedHashMap<>();
+    /** 앱 묶음과 supervisor 들 — 자동 등록이 실행 중에 앱을 더하므로 통째로 바꿔 끼운다(읽는 쪽은 받은 사본을 그대로 쓴다). */
+    private volatile AppSet set;
+    private volatile Map<String, Supervisor> sups = new LinkedHashMap<>();
+    private final Object addLock = new Object();
+    private final Registrar registrar;
     private final List<FileLock> locks = new ArrayList<>();
     private final List<FileChannel> channels = new ArrayList<>();
     private final Map<String, String> appTokens = new ConcurrentHashMap<>();   // API 스레드가 읽고 rotate 가 쓴다
@@ -54,6 +57,7 @@ public final class AppManager implements Peers {
         this.set = set;
         this.inheritedEnvToDrop = Set.copyOf(set.apps().values().stream().map(c -> c.update().githubTokenEnv())
                 .filter(n -> n != null && !n.isBlank()).toList());
+        this.registrar = new Registrar(this, settings);
     }
 
     // ═════════════════════════ 기동 · 종료 ═════════════════════════
@@ -61,6 +65,15 @@ public final class AppManager implements Peers {
     /** 앱마다 잠금을 잡고 토큰을 준비하고 supervisor 를 만든다. 잠금을 못 잡은 앱은 FAILED 로만 남는다. */
     public void open() {
         for (AppConfig cfg : set.apps().values()) {
+            sups.put(cfg.id(), prepare(cfg));
+        }
+        set.errors().forEach((id, why) -> Log.error(id, "not registered - " + why));
+        set.warnings().forEach((id, ws) -> ws.forEach(w -> Log.warn(id, w)));
+    }
+
+    /** 잠금 · 앱 토큰 · supervisor — 기동 때와 자동 등록 때. */
+    private Supervisor prepare(AppConfig cfg) {
+        {
             AppLayout layout = new AppLayout(cfg);
             String token = null;
             String lockProblem = null;
@@ -91,10 +104,136 @@ public final class AppManager implements Peers {
                 Log.error(cfg.id(), lockProblem);
             }
             if (token != null) appTokens.put(cfg.id(), token);
-            sups.put(cfg.id(), s);
+            return s;
         }
-        set.errors().forEach((id, why) -> Log.error(id, "not registered - " + why));
-        set.warnings().forEach((id, ws) -> ws.forEach(w -> Log.warn(id, w)));
+    }
+
+    // ═════════════════════════ 자동 등록 (DESIGN §9.6) ═════════════════════════
+
+    /** {@code POST /register} — 판정과 파일 만들기는 {@link Registrar}. */
+    public OpResult register(Map<String, Object> body, java.net.InetAddress from, String apiUrlSeen) {
+        return registrar.register(body, from, apiUrlSeen);
+    }
+
+    /** 설정 파일을 만든 새 앱을 실행 중에 더한다 — 잠금·토큰·supervisor 를 만들고 루프를 시작한다. */
+    Supervisor addRegistered(AppConfig cfg, List<String> warnings) {
+        synchronized (addLock) {
+            Supervisor s = prepare(cfg);
+            Map<String, Supervisor> next = new LinkedHashMap<>(sups);
+            next.put(cfg.id(), s);
+            set = set.plus(cfg, warnings);
+            sups = next;
+            warnings.forEach(w -> Log.warn(cfg.id(), w));
+            s.startLoop();
+            return s;
+        }
+    }
+
+    Supervisor supervisor(String id) {
+        return sups.get(id);
+    }
+
+    Iterable<Supervisor> supervisors() {
+        return sups.values();
+    }
+
+    boolean hasConfigError(String id) {
+        return set.errors().containsKey(id);
+    }
+
+    LauncherSettings settings() {
+        return settings;
+    }
+
+    /**
+     * 등록·다시 알림 — 앱 토큰을 새로 만들고(프로세스마다 새 토큰) 요청한 프로세스(원격 앱이면 새 감시 회차)에 붙는다.
+     *
+     * @return 새 토큰, 붙지 못했으면 {@link IllegalStateException}(사유)
+     */
+    String announce(Supervisor s, long pid, String version) throws IOException {
+        String token = Tokens.create(s.layout.appTokenFile());
+        String bad;
+        try {
+            bad = s.call(() -> s.announce(pid, version, token)).get(30, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            bad = e.toString();
+        }
+        // 실패해도 파일은 이미 새 값이다 — 비교 값도 맞춘다(다음 기동에 그 값을 넘긴다)
+        appTokens.put(s.cfg.id(), token);
+        if (bad == null) return token;
+        s.rotateAppToken(token);
+        throw new IllegalStateException(bad);
+    }
+
+    /** {@code GET /apps/{id}/approve} — 무엇을 승인하는지(DESIGN §9.6): 실행할 jar 와 명령, 다른 사용자가 바꿀 수 있는지. */
+    public OpResult approvalInfo(String id) {
+        Supervisor s = sups.get(id);
+        if (s == null) return OpResult.error(404, "unknown-app", "no app named " + id);
+        AppConfig c = s.cfg;
+        if (c.remote()) return OpResult.error(409, "remote-app", id + " runs on another PC - there is nothing to approve");
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", id);
+        m.put("approved", c.registration().approved());
+        m.put("home", c.home().toString());
+        List<String> warnings = new ArrayList<>();
+        try {
+            Optional<java.nio.file.Path> jar = s.layout.runJar();
+            m.put("jar", jar.map(Object::toString).orElse(null));
+            if (jar.isPresent() && Files.isRegularFile(jar.get())) {
+                m.put("jarBytes", Files.size(jar.get()));
+                m.put("jarSha256", com.applauncher.util.Jars.sha256(jar.get()));
+                m.put("jarOwner", Files.getOwner(jar.get()).getName());
+                List<String> who = com.applauncher.util.FilePermissions.othersWhoCanWrite(jar.get());
+                if (!who.isEmpty()) warnings.add(jar.get() + " can be changed by " + String.join(", ", who));
+            }
+        } catch (IOException e) {
+            warnings.add("cannot read the jar: " + e.getMessage());
+        }
+        List<String> homeWho = com.applauncher.util.FilePermissions.othersWhoCanWrite(c.home());
+        if (!homeWho.isEmpty()) warnings.add(c.home() + " can be changed by " + String.join(", ", homeWho));
+        m.put("javaBin", c.run().javaBin() == null ? "(the launcher's java)" : c.run().javaBin().toString());
+        m.put("javaOpts", c.run().javaOpts());
+        m.put("args", c.run().args());
+        m.put("warnings", warnings);
+        return OpResult.ok("approving lets the launcher start this jar as its own service account").with("app", m);
+    }
+
+    /**
+     * 승인 — 앱 설정의 {@code approved} 한 줄을 {@code true} 로 바꿔 쓰고(임시 파일 → 원자적 이동) 바로 반영한다. 다른 줄은 건드리지 않는다.
+     */
+    public OpResult approve(String id) {
+        Supervisor s = sups.get(id);
+        if (s == null) return OpResult.error(404, "unknown-app", "no app named " + id);
+        if (s.cfg.remote()) return OpResult.error(409, "remote-app", id + " runs on another PC - there is nothing to approve");
+        if (s.cfg.registration().approved()) return OpResult.ok(id + " is already approved");
+        java.nio.file.Path file = settings.appsDir().resolve(id + ".properties");
+        try {
+            List<String> lines = new ArrayList<>(Files.readAllLines(file, java.nio.charset.StandardCharsets.UTF_8));
+            boolean found = false;
+            for (int i = 0; i < lines.size(); i++) {
+                if (lines.get(i).strip().matches("approved\\s*=.*")) {
+                    lines.set(i, "approved=true");
+                    found = true;
+                }
+            }
+            if (!found) lines.add("approved=true");
+            java.nio.file.Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+            Files.writeString(tmp, String.join("\n", lines) + "\n", java.nio.charset.StandardCharsets.UTF_8);
+            com.applauncher.util.ConfFile.moveReplacing(tmp, file);
+        } catch (IOException e) {
+            return OpResult.error(500, "io", "cannot update " + file + ": " + e.getMessage());
+        }
+        AppConfig approved = s.cfg.withApproved(true);
+        try {
+            s.call(() -> {
+                s.approve(approved);
+                return null;
+            }).get(30, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            return OpResult.error(500, "internal", "approved in the file but not applied: " + e);
+        }
+        Log.info(id, "approved - the launcher may start it from now on");
+        return OpResult.ok("approved " + id + " - the launcher may now start, restart and update it");
     }
 
     public void setApiUrl(String url) {
