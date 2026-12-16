@@ -720,7 +720,7 @@ java -jar app-launcher.jar --add-app                  # 대화형으로 앱 설�
 java -jar app-launcher.jar --version
 ```
 
-모든 명령은 `--home DIR` 을 받는다(기본: 현재 폴더). 옛 이름 `run`·`ctl`·`add-app`·`validate`(앞의 `--` 없이)도 받는다.
+모든 명령은 `--home DIR` 을 받는다(기본: 현재 폴더). `--home` 뒤에 폴더가 없으면 어느 명령이든 사용법 오류(종료 코드 2)다 — 현재 폴더로 읽어 엉뚱한 곳에 런처를 띄우지 않게. 옛 이름 `run`·`ctl`·`add-app`·`validate`(앞의 `--` 없이)도 받는다.
 
 `--ctl` 은 같은 home 의 `launcher.properties`·`launcher.token` 을 읽어 API 를 부른다. Windows 용으로 이것을 감싸는 `launcher.cmd` 를, Linux/macOS 용으로 `launcher.sh`(POSIX sh) 를 둔다(PowerShell 스크립트는 만들지 않는다).
 

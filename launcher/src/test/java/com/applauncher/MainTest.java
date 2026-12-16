@@ -42,6 +42,20 @@ class MainTest {
     }
 
     @Test
+    void homeWithoutAFolderIsAUsageErrorForEveryCommand() {
+        String[][] cases = {
+                {"--run", "--home"}, {"--validate", "--home"}, {"--ctl", "status", "--home"},
+                {"--install", "--home"}, {"--add-app", "--home"}, {"--run", "--home", "--validate"}, {"run", "--home"}};
+        for (String[] args : cases) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            int exit = Main.run(args, new PrintStream(out, true, StandardCharsets.UTF_8));
+            String text = out.toString(StandardCharsets.UTF_8);
+            assertEquals(2, exit, String.join(" ", args) + " -> " + text);
+            assertTrue(text.contains("--home needs a folder"), String.join(" ", args) + " -> " + text);
+        }
+    }
+
+    @Test
     void localApiUrlBracketsIpv6AndMapsWildcardsToLoopback() throws Exception {
         assertEquals("http://127.0.0.1:7070", settingsWithBind("127.0.0.1").localApiUrl(7070));
         assertEquals("http://127.0.0.1:7070", settingsWithBind("0.0.0.0").localApiUrl(7070));
