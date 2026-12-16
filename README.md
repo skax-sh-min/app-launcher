@@ -49,7 +49,7 @@ Maven 다중 모듈이다 — 런처 본체(`launcher`)와 앱에 넣는 연동 
 Maven 은 따로 설치하지 않아도 된다 — 프로젝트의 Maven Wrapper(`mvnw`, `mvnw.cmd`)가 고정된 버전을 받아 쓴다.
 
 ```
-.\mvnw.cmd package                 # 두 모듈 모두, 테스트 포함(런처 시나리오 약 1분)
+.\mvnw.cmd package                 # 두 모듈 모두, 테스트 포함(런처 시나리오 1~2분)
 .\mvnw.cmd package -DskipTests
 .\mvnw.cmd install -DskipTests     # 라이브러리를 로컬 Maven 저장소(~/.m2)에 넣는다 — 앱이 의존성으로 쓰려면
 .\mvnw.cmd package -pl launcher    # 런처만
@@ -171,7 +171,7 @@ health.url=http://127.0.0.1:9000/health  # 없으면 health.ready-delay(기본 5
 
 ## 업데이트 흐름
 
-확인 → 받기 → 검증(SHA-256 · jar 안 `build.version` · 시작 클래스) → 정지 확인(`stop-check.url` 이 `ready:true` 일 때까지) →
+확인 → 받기 → 검증((선택) 서명 · SHA-256 · jar 안 `build.version` · 시작 클래스) → 정지 확인(`stop-check.url` 이 `ready:true` 일 때까지) →
 `pre-update` hook → 앱 중지 → 데이터 백업(`backup.paths`) → 설치 → `current.txt` 교체 →
 새 버전이 `health.startup-timeout` 안에 200 이면 완료, 아니면 데이터를 백업 시점으로 되돌리고 이전 버전으로 돌아간 뒤 `rollback` hook(`cmd:` 만).
 진행 단계는 `.launcher/update-job.properties` 에 남아, 중간에 런처가 죽어도 다음 기동이 이어서 하거나 버린다. 자세히는 DESIGN §7.

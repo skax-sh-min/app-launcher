@@ -170,6 +170,8 @@ app-launcher.token=                  # 비면 LAUNCHER_APP_TOKEN
 app-launcher.app-id=                 # 비면 LAUNCHER_APP_ID, 그 다음 spring.application.name
 app-launcher.base-path=/internal/launcher
 app-launcher.endpoints-enabled=true  # false면 stop-check/shutdown만 비활성화
+app-launcher.shutdown-delay-millis=300   # 종료 요청에 202를 보낸 뒤 종료를 시작하기까지
+# app-launcher.security-order=<정수>     # 스타터 보안 체인 순서. 기본 Ordered.HIGHEST_PRECEDENCE + 100
 ```
 
 `app-launcher.enabled=false`면 스타터 자동 설정 전체를 비활성화한다. `endpoints-enabled=false`는

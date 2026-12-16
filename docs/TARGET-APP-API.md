@@ -289,8 +289,9 @@ shutdown.url=http://127.0.0.1:8080/internal/launcher/shutdown
 | `401` | `unauthorized` | 토큰이 없거나 유효하지 않음. 다른 앱 ID로 호출해도 발생할 수 있음 |
 | `403` | `forbidden` | 해당 경로나 확인·적용·재시작 권한이 없음 |
 | `404` | `unknown-app`, `not-found` | 앱 또는 경로가 없음 |
-| `409` | `no-update-source`, `busy`, `dependency-not-running`, `not-newer`, `not-waiting` | 현재 상태에서는 요청할 수 없음 |
+| `409` | `no-update-source`, `busy`, `dependency-not-running`, `not-newer`, `not-waiting`, `locked` | 현재 상태에서는 요청할 수 없음(`locked`: 다른 런처가 이 앱을 관리한다) |
 | `429` | `too-many-checks`, `too-many-restarts` | 확인·재시작 요청 간격 제한 |
+| `500` | `internal` | 런처 내부 오류. `message` 에는 런처 로그에서 찾을 참조 번호만 있다 |
 | `503` | `check-failed` | 적용 전 버전 확인 실패 |
 
 ## 5. 등록 예와 체크리스트

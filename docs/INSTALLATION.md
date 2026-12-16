@@ -132,6 +132,7 @@ apps.dir=apps
 log.dir=logs
 log.keep-days=30
 on-shutdown=leave-running
+time-zone=                 # 비면 시스템 시간대. update.check 의 cron 과 로그 시각에 쓴다(예: Asia/Seoul)
 ```
 
 상대 경로는 런처 home 기준이다. `on-shutdown=leave-running`이면 런처 서비스가 종료되어도 앱은
@@ -182,7 +183,11 @@ backup.paths=data
 
 앱이 제공하는 `health.url`, `stop-check.url`, `shutdown.url`의 포트는 **타깃 앱의 포트**다.
 런처 관리 API의 기본 포트 `7070`과 혼동하지 않는다. 업데이트 앱은 `health.url`이 필수이며,
-배포 소스에는 jar와 체크섬 파일이 필요하다. 정지 확인·정상 종료 endpoint 구현은
+배포 소스에는 jar와 체크섬 파일이 필요하다. 저장소나 공유 폴더를 빼앗겨도 남의 jar를 설치하지 않으려면
+`update.signature.public-key`에 Ed25519 공개키를 지정해 릴리즈 서명(`<jar>.sha256.sig`)을 요구할 수 있다
+([DESIGN.md §7.8](DESIGN.md)). GitHub 내려받기는 `github.com`과 `*.githubusercontent.com`으로만 리다이렉트를
+따라가므로, GitHub Enterprise처럼 파일 저장소 호스트가 다르면 `update.github.download-hosts`에 적는다.
+정지 확인·정상 종료 endpoint 구현은
 [Java 앱 연동 가이드](JAVA-APP-INTEGRATION.md)를 참고한다. 전체 키와 제약은
 [DESIGN.md §4](DESIGN.md)를 확인한다.
 
@@ -385,7 +390,7 @@ WinSW가 서비스 중지 때 자식 프로세스를 함께 종료하는지는 �
 서비스 기동 뒤 설치 경로의 wrapper 또는 jar로 앱 상태를 확인한다.
 
 ```text
-launcher.cmd --ctl status                 # Windows
+.\launcher.cmd --ctl status               # Windows
 ./launcher.sh --ctl status                # Linux/macOS
 ```
 

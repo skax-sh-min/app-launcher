@@ -113,6 +113,7 @@
 | JSON 읽기 (GitHub API 응답, 앱 요청 본문) | **직접 구현** (최소 파서: 객체·배열·문자열·숫자·불린·null) | 200줄 안팎. 입력 상한(1MB)·깊이 상한을 두고 테스트 표로 검증한다 |
 | cron 식 | 직접 구현 (분·시·일·월·요일, `*` `,` `-` `/` 만) | 필요한 부분이 작다. 초 필드·특수 문자(`L`, `W`, `#`)는 지원하지 않는다 |
 | SHA-256, 난수 토큰 | JDK `MessageDigest`, `SecureRandom` | — |
+| 릴리즈 서명 확인 (선택, §7.8) | JDK `Signature`(Ed25519), `KeyFactory` + PEM 은 Base64 로 직접 읽기 | OpenSSL 로 만든 키·서명을 그대로 받는다 |
 | 프로세스 트리, pid·시작 시각 | JDK `ProcessHandle` | — |
 | 파일 잠금, 원자적 이동, 트리 복사 | JDK NIO (`Files.walkFileTree`) | — |
 | 로그 회전 | 직접 구현 (날짜별 파일 + 보존 일수) | 단순하다 |
@@ -151,15 +152,16 @@ C:/apps/rag-agent/
     stdout-20261209-091500.log   # 기동 1회 = 파일 1개
   .launcher/
     lock                     # 이 앱을 감독하는 런처가 쥐는 잠금
+    app.token                # 앱 토큰 (§9.3) — 잠금을 쥔 런처가 만들고, 소유자만 읽고 쓰게 권한을 좁힌다
     state.properties         # pid, 시작 시각, 버전, 상태 (§5.4 다시 붙기에 쓴다)
     update-job.properties    # 진행 중인 업데이트의 단계 기록 (§7.9)
     result.properties        # 마지막 업데이트 결과
     staging/                 # 받는 중인 파일 (.part)
     backups/                 # 업데이트 전 데이터 백업 (§7.4) — backup.dir 로 바꿀 수 있다
-      0.5.7-20261209090000/
-        manifest.properties
-        data/memory.db ...     # backup.paths 의 모양 그대로
-        rejected/              # 롤백 때 옮겨 둔 새 버전의 데이터 (§7.5)
+      0.5.7-20261209090000/    # 만드는 중에는 0.5.7-20261209090000.part
+        manifest.properties    # 경로마다 원래 위치 · 종류(dir/file/absent) · 저장 위치 · 짝 파일 · 파일 수 · 바이트
+        items/0/data/...       # backup.paths 의 n 번째 경로의 사본(items/<n>/<이름>). 짝 파일(-wal 등)도 같은 폴더
+        rejected/0/...         # 롤백 때 옮겨 둔 새 버전의 데이터 (§7.5). 두 번째 롤백 시도면 rejected-2/
 ```
 
 - `versions/` + `current.txt` 는 **RAG-Agent 런처와 같은 배치**다. 기존 RAG-Agent 설치본은 앱 설정만 만들면 그대로 등록된다(§10).
@@ -297,7 +299,7 @@ health.url=http://127.0.0.1:28091/health          # 없으면 health.ready-delay
 |---|---|---|
 | jar 위치 | `versions/<v>/{jar.name}` + `current.txt` | `jar.path` 고정 경로 (또는 버전 배치를 그대로 쓰되 `update.source=none`) |
 | `health.url` | 필수 (새 버전 시험에 쓴다) | 선택. 없으면 `health.ready-delay` 동안 살아 있으면 정상, 이후에는 프로세스 생존만 본다 |
-| 업데이트 API · 앱용 API | 사용 | `GET /apps/{id}/update` 는 `"source":"none"`, `available:false` 를 돌려주고 check/apply 는 409. 앱에 `LAUNCHER_APP_TOKEN` 을 넘기지 않는다 — 단 `app-api.allow-restart=true` 면 재시작 요청용으로 토큰과 `LAUNCHER_API_URL` 을 넘긴다 |
+| 업데이트 API · 앱용 API | 사용 | `GET /apps/{id}/update` 는 `"source":"none"`, `available:false` 를 돌려주고 check/apply 는 409. `LAUNCHER_APP_TOKEN` 은 `shutdown.url` 이 있으면(종료 요청 인증용) 또는 `app-api.allow-restart=true` 면 넘기고, 뒤의 경우에만 `LAUNCHER_API_URL` 도 넘긴다(§5.2) |
 | stop-check · backup · hook | 사용 | 무시 |
 | 버전 표시 | `current.txt` | jar 안 `build-info.properties` 의 `build.version` → 매니페스트 `Implementation-Version` → 없으면 `unknown` |
 
@@ -362,7 +364,7 @@ health.url=http://127.0.0.1:28091/health          # 없으면 health.ready-delay
 3. 남아 있으면 **자손부터** `destroyForcibly()`, 그다음 본 프로세스. (RAG-Agent 런처의 `stopChild` 와 같은 순서 — 래퍼 뒤에 남은 자식이 포트·파일을 쥐지 않게)
 4. Windows 에서 `shutdown.url` 이 없으면 런처 로그에 한 번 경고한다("정상 종료 수단 없음 — 강제 종료됨").
 
-> 구현: 종료 요청에는 `X-Launcher-Token: <앱 토큰>` 헤더가 붙는다 — 앱은 이 값이 `LAUNCHER_APP_TOKEN` 과 같을 때만 종료하면 된다(아무나 앱을 끄지 못하게). 경고는 "한 번"이 아니라 그런 종료마다 남는다.
+> 구현: 종료 요청에는 `X-Launcher-Token: <앱 토큰>` 헤더가 붙는다 — 앱은 이 값이 `LAUNCHER_APP_TOKEN` 과 같을 때만 종료하면 된다(아무나 앱을 끄지 못하게). 종료 요청은 응답 전체를 5초 안에 받아야 하고 2xx 여야 받아들여진 것으로 본다 — 그렇지 않으면 곧바로 `destroy()` 한 뒤 2·3단계로 간다(Windows 에서는 강제 종료가 된다). 경고는 "한 번"이 아니라 그런 종료마다 남는다.
 
 런처 서비스가 멈출 때(OS 서비스 중지)는 기본적으로 **앱을 멈추지 않는다**(§5.4). 앱까지 멈추려면 `launcher --ctl stop --all` 을 먼저 하거나 `launcher.properties` 의 `on-shutdown=stop-apps` (기본 `leave-running`).
 
@@ -429,8 +431,9 @@ health.url=http://127.0.0.1:28091/health          # 없으면 health.ready-delay
 
 - 판정: `GET health.url` → **200 이면 정상**. 그 밖의 상태 코드, 연결 실패, `health.timeout` 초과는 실패. 제한은 응답 전체(헤더와 본문)에 걸린다 — 헤더만 보내고 본문을 멈춘 응답도 실패다.
 - 두 구간:
-  - **시작 대기**: 프로세스 시작 후 `health.startup-timeout` 안에 첫 200. 이 구간의 실패는 세지 않는다(뜨는 중).
+  - **시작 대기**: 프로세스 시작 후 `health.startup-timeout` 안에 첫 200. `health.interval` 과 1초 중 짧은 간격으로 묻는다. 이 구간의 실패는 세지 않는다(뜨는 중).
   - **운영 감시**: `health.interval` 마다. 연속 `health.failure-threshold` 회 실패면 `UNHEALTHY` → `on-failure` 에 따라 재시작.
+- 요청은 감독 루프 밖(가상 스레드)에서 보내고 결과만 루프로 돌아온다 — 느린 앱이 그 앱의 중지·재시작·업데이트 명령을 `health.timeout` 만큼 붙잡지 않는다. 한 프로세스에 대해 한 번에 하나만 묻고, 결과가 오기 전에 프로세스가 바뀌었으면(중지·재시작) 그 결과는 버린다. 업데이트 시험(trial, §7.5)의 확인은 업데이트 절차가 직접 한다.
 - 마지막 확인 시각·결과·응답 시간과 최근 연속 실패 수를 상태로 들고 있고 API 로 보인다.
 - 1단계는 상태 코드만 본다. 응답 본문 해석(예: `{"status":"DOWN"}`)은 필요해지면 `health.expect-body` 같은 선택 항목으로 넣는다.
 
@@ -514,12 +517,12 @@ backup.dir=                                    # 비면 {home}/.launcher/backups
 1. `backup.dir/<작업 id>/` (작업 id = `<버전>-<yyyyMMddHHmmss>`) 를 `.part` 이름으로 만든다.
 2. 경로마다 그대로 복사한다(폴더는 트리 전체, 속성·수정 시각 유지, 심볼릭 링크는 따라가지 않고 링크로 복사). SQLite 의 `-wal`/`-shm` 같은 짝 파일은 **파일을 지정했을 때 같은 이름으로 시작하는 짝(`<이름>-wal`, `<이름>-shm`, `<이름>-journal`)도 함께** 복사한다.
 3. 지정한 경로가 없으면 오류가 아니라 "없었음"으로 기록한다 — 복원 때 그 경로에 생긴 것을 치운다.
-4. `manifest.properties` 에 경로마다 원래 위치·종류(dir/file/absent)·파일 수·바이트 수를 쓴다.
+4. `manifest.properties` 에 경로마다 원래 위치·종류(dir/file/absent)·저장 위치(`items/<n>/<이름>`)·짝 파일·파일 수·바이트 수를 쓴다. 복원은 이 기록을 그대로 믿지 않고 지금 설정과 대조한다(§7.5).
 5. 다 되면 `.part` 를 떼는 이름 변경으로 확정하고 job 에 `backup=<폴더>` 를 기록한다. 이름이 확정된 백업만 복원에 쓴다.
 
 **보존** — 성공한 업데이트 뒤 최근 `backup.keep` 개만 남긴다(만든 시각 순). 롤백에 쓴 백업은 그 결과를 알아볼 수 있게 남겨 두고 개수에 넣는다. 거절된 업데이트(설치 실패 등 포인터를 바꾸기 전의 실패)의 백업은 바로 지운다 — 데이터를 바꾸지 않았으니 쓸 일이 없다. 끝나지 않은 `.part` 는 다음 업데이트 때 지운다.
 
-**한계** — 백업은 롤백을 위한 것이지 정기 백업이 아니다. 앱 자체의 정기 백업(RAG-Agent 의 DB 백업 등)은 그대로 둔다. 백업하는 동안 앱이 멈춰 있으므로 다운타임이 데이터 크기만큼 늘어난다 — 큰 폴더(업로드 원본 등)는 넣을지 따져서 정한다.
+**한계** — 백업은 롤백을 위한 것이지 정기 백업이 아니다. 앱 자체의 정기 백업(RAG-Agent 의 DB 백업 등)은 그대로 둔다. 백업(복사)하는 동안 앱이 멈춰 있으므로 다운타임이 데이터 크기만큼 늘어난다 — 큰 폴더(업로드 원본 등)는 넣을지 따져서 정한다. 크기를 재는 공간 확인은 앱을 멈추기 전에 하므로 다운타임에 들지 않는다.
 
 ### 7.5 롤백
 
@@ -565,7 +568,9 @@ trial 이 실패하면(시간 안에 200 이 없거나 그 사이 프로세스�
 - 앱은 이 요청에서 **상태를 바꾸지 않는다**(백업하지 않고, 새 작업을 막지도 않는다) — 여러 번 불려도 같은 답이어야 한다.
 - `toVersion` 은 정보용이다.
 
-**정상 종료** — `POST {shutdown.url}` → `202` 를 **먼저** 돌려주고 잠시 뒤 정상 종료한다. 그 자리에서 종료하면 응답이 나가기 전에 연결이 끊긴다. 런처는 응답 코드와 관계없이 프로세스가 끝나기를 `shutdown.timeout` 동안 기다린다.
+**정상 종료** — `POST {shutdown.url}` → `202` 를 **먼저** 돌려주고 잠시 뒤 정상 종료한다. 그 자리에서 종료하면 응답이 나가기 전에 연결이 끊긴다. 같은 요청이 다시 와도 `202` 를 돌려주되 종료는 한 번만 시작한다.
+
+> 구현: 처음 설계는 "응답 코드와 관계없이 `shutdown.timeout` 동안 기다린다"였다. 지금은 2xx 응답 전체를 5초 안에 받아야 정상 종료 요청이 받아들여진 것으로 보고 `shutdown.timeout` 동안 기다린다. 그 밖(다른 코드, 연결 실패, 5초 초과)이면 곧바로 프로세스 종료(`destroy()`, Windows 에서는 강제 종료)로 넘어간다(§5.3). 그래서 앱은 인증 뒤 곧바로 `202` 를 돌려줘야 한다.
 
 ### 7.7 배치와 원자성
 
@@ -654,7 +659,7 @@ Hook 은 업데이트 절차에 **앱별 추가 작업**을 끼우는 선택 기
 
 ### 8.1 형식과 시점
 
-형식은 `cmd:<명령>` 하나다. 작업 폴더는 `home`, 셸로 실행한다(Windows `cmd.exe /c`, 그 밖 `/bin/sh -c`) — 리다이렉트·`&&` 를 쓸 수 있다. 값 안의 `${version}`·`${from-version}`·`${id}`·`${home}` 은 실행 때 채운다.
+형식은 `cmd:<명령>` 하나다. 작업 폴더는 `home`, 셸로 실행한다(Windows `cmd.exe /c`, 그 밖 `/bin/sh -c`) — 리다이렉트·`&&` 를 쓸 수 있다. 값 안의 `${version}`·`${from-version}`·`${id}`·`${home}`·`${backup-dir}`(이번 업데이트의 백업 폴더, 없으면 빈 값) 은 실행 때 채운다.
 
 | hook | 언제 | 앱 | 실패하면 |
 |---|---|---|---|
@@ -683,7 +688,7 @@ Hook 은 업데이트 절차에 **앱별 추가 작업**을 끼우는 선택 기
 | 메서드 · 경로 | 내용 |
 |---|---|
 | `GET /apps` | 앱 목록과 요약 상태 (상태, 버전, pid, 마지막 health, 업데이트 가능 여부) |
-| `GET /apps/{id}` | 상세: 설정 요약(비밀 값 제외), 크래시 기록, 마지막 업데이트 결과 |
+| `GET /apps/{id}` | 상세: 요약 상태에 더해 앱 home, 크래시 창 안의 횟수(`crashesInWindow`), 다음 재시작 시각, 출력 파일(`logFile`), 업데이트 상태(§9.3 본문 — 마지막 결과 포함), `requiredBy` |
 | `POST /apps/{id}/start` · `/stop` · `/restart` | 수명주기 조작. `FAILED` 는 `start` 로 풀린다. `start` 는 멈춘 선행 앱을 함께 시작한다. `stop` 은 기대는 앱이 돌고 있으면 409, `?cascade=true` 면 그 앱들을 먼저 멈춘다(§5.6) |
 | `POST /apps/start-all` · `/apps/stop-all` | 선후 관계 순서(중지는 역순)로 전체 시작·중지 |
 | `POST /apps/{id}/update/check` | 즉시 확인 |
@@ -710,8 +715,12 @@ java -jar app-launcher.jar --ctl update status <id>
 java -jar app-launcher.jar --ctl logs <id> [--tail N]
 java -jar app-launcher.jar --ctl rotate-app-token <id>
 java -jar app-launcher.jar --validate                 # 설정만 검사하고 끝냄
+java -jar app-launcher.jar --install                  # home 기본 구조(launcher.properties · apps/ · logs/). 있는 파일은 두고
+java -jar app-launcher.jar --add-app                  # 대화형으로 앱 설정 초안 만들기
 java -jar app-launcher.jar --version
 ```
+
+모든 명령은 `--home DIR` 을 받는다(기본: 현재 폴더). 옛 이름 `run`·`ctl`·`add-app`·`validate`(앞의 `--` 없이)도 받는다.
 
 `--ctl` 은 같은 home 의 `launcher.properties`·`launcher.token` 을 읽어 API 를 부른다. Windows 용으로 이것을 감싸는 `launcher.cmd` 를, Linux/macOS 용으로 `launcher.sh`(POSIX sh) 를 둔다(PowerShell 스크립트는 만들지 않는다).
 
@@ -724,7 +733,7 @@ java -jar app-launcher.jar --version
 - 앱을 띄울 때 `LAUNCHER_API_URL`, `LAUNCHER_APP_TOKEN` 환경변수로 넘긴다(§5.2).
 
 > 구현: 토큰 교체(`rotate-app-token`)는 즉시 파일과 런처의 비교 값을 바꾼다. 실행 중인 앱은 옛 토큰을 쥐고 있으므로 **다음 기동까지 401** 이다 — 교체 뒤 앱을 재시작할 것. 그 재시작(정상 종료)과 정지 확인은 앱이 쥔 옛 토큰으로 보내고, 다시 띄우는 앱에 새 토큰을 넘긴다. 다른 런처가 잡은 앱의 토큰은 바꾸지 않는다(409). 앱에는 `LAUNCHER_APP_VERSION`(실행 중인 버전)도 넘어간다.
-- 이 토큰으로는 **자기 앱의 `/update` 경로와 `POST /apps/{id}/restart`** 만 부를 수 있다. 다른 앱 경로나 그 밖의 수명주기 조작(start/stop)은 403. 관리자 토큰(`launcher.token`)과 섞이지 않는다.
+- 이 토큰으로는 **자기 앱의 `/update` 경로와 `POST /apps/{id}/restart`** 만 부를 수 있다. 자기 앱의 다른 경로(start/stop 등)는 403, 다른 앱의 경로는 그 앱의 토큰이 아니므로 401 이다. 관리자 토큰(`launcher.token`)과 섞이지 않는다.
 - 토큰을 바꾸려면 `launcher --ctl rotate-app-token <id>` → 다음 앱 기동부터 새 값.
 
 **엔드포인트** (앱 토큰 또는 관리자 토큰)
@@ -742,6 +751,7 @@ java -jar app-launcher.jar --version
 ```json
 {
   "appId": "rag-agent",
+  "source": "github",
   "current": "0.5.6",
   "latest": "0.5.7",
   "available": true,
@@ -794,7 +804,7 @@ jar 하나(`com.applauncher:app-launcher-integration`, Java 17 — Spring Boot 3
 | 클래스 | 역할 |
 |---|---|
 | `LauncherSettings` | 런처가 넘긴 환경변수(`LAUNCHER_API_URL`·`LAUNCHER_APP_TOKEN`·`LAUNCHER_APP_ID`·`LAUNCHER_APP_VERSION`)와 앱 설정 값을 합친다. 설정 값이 비면 환경변수 |
-| `LauncherClient` | §9.3 앱용 API — `status()`(30초 캐시) · `refresh()` · `check()` · `apply(version)` · `cancel()`. 주소는 **루프백만**(IP 리터럴·`localhost`, 이름을 풀지 않는다 — 아니면 `CONFIG_ERROR` 로 아무 요청도 하지 않는다), 연결·읽기 3초(확인은 런처가 결과를 저장할 때까지 35초). 상태는 `Mode` 다섯(`OFF`·`UNMANAGED`·`CONFIG_ERROR`·`UNREACHABLE`·`OK`). 런처의 거절은 상태 코드와 런처가 준 `message` 를 담은 `LauncherException` |
+| `LauncherClient` | §9.3 앱용 API — `status()`(30초 캐시, 만료 순간 동시에 불려도 런처에는 한 번만 묻는다) · `refresh()` · `check()` · `apply(version)` · `cancel()` · `restart()`. 주소는 **루프백만**(IP 리터럴·`localhost`, 이름을 풀지 않는다 — 아니면 `CONFIG_ERROR` 로 아무 요청도 하지 않는다), 연결·읽기 3초(확인은 런처가 결과를 저장할 때까지 35초, 적용은 런처가 버전을 다시 확인할 수 있어 40초). 상태는 `Mode` 다섯(`OFF`·`UNMANAGED`·`CONFIG_ERROR`·`UNREACHABLE`·`OK`). 런처의 거절은 상태 코드와 런처가 준 `message` 를 담은 `LauncherException` |
 | `LauncherRequestGuard` | 런처가 보낸 요청인가 — 원격 주소가 루프백, `X-Forwarded-For` 없음, `X-Launcher-Token` 상수 시간 비교. 결과는 `ALLOW` / `NOT_FOUND`(앱 토큰이 없다 — 런처로 실행되지 않음) / `FORBIDDEN` |
 | `StopGuard` | 앱이 구현하는 한 가지 — "지금 멈추면 안 되면 사유, 괜찮으면 빈 값". 여러 개를 둘 수 있다 |
 | `StopCheck` | `StopGuard` 들을 물어 `{"ready":…,"reason":…}` 를 만든다. 첫 "바쁨" 의 사유를 쓴다. guard 가 예외를 던지면 **바쁨**으로 본다(판정할 수 없으면 멈추지 않는다, §7.3) |
@@ -815,6 +825,8 @@ jar 하나(`com.applauncher:app-launcher-integration`, Java 17 — Spring Boot 3
   app-launcher.app-id=                    # 비면 LAUNCHER_APP_ID, 그것도 없으면 spring.application.name
   app-launcher.base-path=/internal/launcher
   app-launcher.endpoints-enabled=true     # 엔드포인트·보안 체인만 끈다(클라이언트는 남는다)
+  # app-launcher.security-order=<정수>    # 보안 체인 순서. 기본 Ordered.HIGHEST_PRECEDENCE + 100
+  app-launcher.shutdown-delay-millis=300  # 종료 요청에 202 를 보낸 뒤 종료를 시작하기까지
   ```
 - 앱이 할 일: 의존성 추가 · `StopGuard` 빈(바쁜 작업마다) · (선택) 업데이트 카드 — `LauncherClient` 를 주입받아 관리자 전용 엔드포인트에서 부른다. 앱 전용 필터(예: 모든 URL 에 걸린 자동 로그인 필터)가 `{base-path}/**` 를 막으면 앱이 그 필터에서 그 경로를 빼야 한다 — 스타터는 앱의 필터를 알 수 없다.
 - 하지 않는 것: 화면(카드)·관리자 권한 판정 — 앱마다 화면 기술과 권한 모델이 다르다.
@@ -946,12 +958,12 @@ RAG-Agent 런처의 방식을 이어 간다.
   - 선후 관계: A→B 기동 순서, B 만 시작하면 A 도 시작, A 중지 409 / cascade 역순 중지, `on-failure` 세 값(ignore·stop·restart), 선행 앱 timeout → `FAILED`, 관계없는 앱의 동시 시작, A 업데이트 중 B 영향(기본 없음), A 가 멈춘 상태에서 B 업데이트 409
   - 업데이트 없는 앱: `jar.path` 로 실행·중지·재시작, `health.url` 없이 `ready-delay` 판정, update API 409/`source:none`, 앱 토큰 미전달
 - **설정 검증 단위**: 순환·없는 id·자기 참조가 관련 앱만 `CONFIG_ERROR` 로 만드는지, `jar.path` + `update.source≠none` 거절, 업데이트 사용인데 `health.url` 없음 거절, `backup.paths` 의 금지 위치·서로 포함 거절, `cmd:` 아닌 hook 거절, `${env.X}` 치환
-  - 앱 범위 토큰: 자기 `/update` 만 통과, 다른 앱 경로·수명주기 조작은 403, `allow-apply=false` 면 적용 403, 앱이 요청한 적용이 202 뒤 그 앱을 멈추고 교체
+  - 앱 범위 토큰: 자기 `/update`·`/restart` 만 통과, 자기 앱의 수명주기 조작은 403, 다른 앱 경로는 401, `allow-apply=false` 면 적용 403, 앱이 요청한 적용이 202 뒤 그 앱을 멈추고 교체
 - **직접 구현 부품**: JSON 파서(정상·깨진 입력 표, 깊이·크기 상한), cron 식(경계 시각 표) — 라이브러리 대신 직접 만든 만큼 표 기반 테스트를 두껍게 둔다.
 - 소스 테스트: github 는 로컬 HTTP 서버로 API·다운로드를 흉내 낸다. folder 는 임시 폴더.
 - 시나리오 테스트는 느리므로 태그로 나눠 평소 빌드에서 빼고 릴리즈 빌드에서 돌린다(RAG-Agent 의 `long-running` 관례).
 
-> 구현: 지금 시나리오 27개가 약 1분이라 평소 `mvnw test` 에 포함한다(태그 `scenario` — 빼려면 `-Dtest.excludedGroups=scenario`). 몇 분 단위로 늘면 그때 기본 제외로 바꾼다. 아직 없는 시나리오: 런처를 job 단계마다 실제로 죽이기(지금은 job 파일을 미리 써 두고 복구만 본다), 정상 종료 URL 무시 → 트리 강제 종료, 선행 앱 timeout, 두 앱 동시 업데이트.
+> 구현: 지금 시나리오 33개가 1~2분이라 평소 `mvnw test` 에 포함한다(태그 `scenario` — 빼려면 `-Dtest.excludedGroups=scenario`). 몇 분 단위로 늘면 그때 기본 제외로 바꾼다. 아직 없는 시나리오: 런처를 job 단계마다 실제로 죽이기(지금은 job 파일을 미리 써 두고 복구만 본다), 정상 종료 URL 무시 → 트리 강제 종료, 선행 앱 timeout, 두 앱 동시 업데이트.
 
 ---
 
