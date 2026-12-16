@@ -672,7 +672,7 @@ Hook 은 업데이트 절차에 **앱별 추가 작업**을 끼우는 선택 기
 | `POST /apps/{id}/start` · `/stop` · `/restart` | 수명주기 조작. `FAILED` 는 `start` 로 풀린다. `start` 는 멈춘 선행 앱을 함께 시작한다. `stop` 은 기대는 앱이 돌고 있으면 409, `?cascade=true` 면 그 앱들을 먼저 멈춘다(§5.6) |
 | `POST /apps/start-all` · `/apps/stop-all` | 선후 관계 순서(중지는 역순)로 전체 시작·중지 |
 | `POST /apps/{id}/update/check` | 즉시 확인 |
-| `POST /apps/{id}/update/apply?version=X[&force=true]` | 적용 (진행 중이면 409, 버전 불일치면 400). `force=true` 는 stop-check 대기를 건너뛴다 — 관리자 토큰만(§7.3) |
+| `POST /apps/{id}/update/apply?version=X[&force=true]` | 적용 (진행 중이면 409, 버전 불일치면 400). 마지막으로 확인한 최신 버전과 다르면 소스를 다시 확인하되, 마지막 확인이 10초 안이면 그 결과로 답한다(틀린 버전을 거듭 보내 GitHub 호출 한도를 쓰지 못하게). `force=true` 는 stop-check 대기를 건너뛴다 — 관리자 토큰만(§7.3) |
 | `POST /apps/{id}/update/cancel` | stop-check 대기 중인 업데이트 취소(`rejected: cancelled`). 대기 단계가 아니면 409 — 정지 뒤에는 취소할 수 없다 |
 | `GET /apps/{id}/logs?tail=200` | 최근 stdout 파일의 끝부분 |
 | `GET /launcher` | 런처 버전, 기동 시각, 설정 오류 목록 |

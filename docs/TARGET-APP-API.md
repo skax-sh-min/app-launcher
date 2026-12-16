@@ -237,7 +237,7 @@ POST /apps/{id}/update/apply?version=0.5.7
 Authorization: Bearer <LAUNCHER_APP_TOKEN>
 ```
 
-`app-api.allow-apply=true`가 필요하다. 상태 조회에서 확인한 `latest` 버전을 명시한다.
+`app-api.allow-apply=true`가 필요하다. 상태 조회에서 확인한 `latest` 버전을 명시한다. 런처가 알고 있는 최신 버전과 다르면 소스를 다시 확인하지만, 마지막 확인이 10초 안이면 다시 확인하지 않고 `400`/`version-mismatch`로 답한다.
 `202 Accepted`는 요청 접수이지 업데이트 성공이 아니다. 이후 앱이 종료되고 새 버전으로
 기동될 수 있으므로 화면은 연결 끊김과 재연결을 처리하고, 다시 연결되면 `lastResult`를 조회해
 성공·롤백·거절을 구분한다. 앱 토큰으로 `force=true`는 사용할 수 없다.

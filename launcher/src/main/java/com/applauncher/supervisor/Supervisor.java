@@ -206,6 +206,15 @@ public final class Supervisor {
         return lastManualCheck;
     }
 
+    /** 마지막으로 끝난 확인(어떤 이유로든)의 시각. 아직 없으면 null. */
+    Instant lastCheckedAt() {
+        return checkedAt;
+    }
+
+    String lastCheckError() {
+        return checkError;
+    }
+
     // ═════════════════════════ 루프 ═════════════════════════
 
     private void loop() {

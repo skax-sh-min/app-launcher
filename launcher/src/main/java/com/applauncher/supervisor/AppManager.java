@@ -320,12 +320,21 @@ public final class AppManager implements Peers {
         }
         Release r = s.latestRelease();
         if (r == null || !r.version().equals(want.get())) {
-            try {
-                s.requestCheck(false).get(30, TimeUnit.SECONDS);
-            } catch (Exception e) {
-                return OpResult.error(503, "check-failed", "could not check for updates: " + e);
+            // 모르는 버전이면 소스를 다시 확인한다. 단 마지막 확인이 CHECK_GAP 안이면 그 결과를 쓴다 — 틀린 버전으로 apply 를 거듭 불러
+            // GitHub 호출 한도(비인증 시간당 60회)를 써 버리지 못하게(즉시 확인과 같은 간격).
+            Instant last = s.lastCheckedAt();
+            boolean fresh = last != null && Duration.between(last, Instant.now()).compareTo(CHECK_GAP) < 0;
+            if (fresh && s.lastCheckError() != null) {
+                return OpResult.error(503, "check-failed", "could not check for updates: " + s.lastCheckError());
             }
-            r = s.latestRelease();
+            if (!fresh) {
+                try {
+                    s.requestCheck(false).get(30, TimeUnit.SECONDS);
+                } catch (Exception e) {
+                    return OpResult.error(503, "check-failed", "could not check for updates: " + e);
+                }
+                r = s.latestRelease();
+            }
         }
         if (r == null || !r.version().equals(want.get())) {
             return OpResult.error(400, "version-mismatch", "the latest version is " + (r == null ? "unknown" : r.version())

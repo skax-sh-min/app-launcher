@@ -788,4 +788,44 @@ class ScenarioTest {
             gh.stop(0);
         }
     }
+
+    @Test
+    void applyWithAWrongVersionDoesNotHammerTheSource() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger lookups = new java.util.concurrent.atomic.AtomicInteger();
+        HttpServer gh = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 8);
+        int ghPort = gh.getAddress().getPort();
+        gh.createContext("/repos/me/app/releases/latest", ex -> {
+            lookups.incrementAndGet();
+            String dl = "http://127.0.0.1:" + ex.getLocalAddress().getPort() + "/me/app/releases/download/v1.2.0/";
+            byte[] b = Json.write(Map.of("tag_name", "v1.2.0", "draft", false, "prerelease", false, "body", "",
+                    "assets", List.of(
+                            Map.of("name", "app-1.2.0.jar", "state", "uploaded", "size", 10, "browser_download_url", dl + "app-1.2.0.jar"),
+                            Map.of("name", "app-1.2.0.jar.sha256", "state", "uploaded", "size", 64,
+                                    "browser_download_url", dl + "app-1.2.0.jar.sha256")))).getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        gh.start();
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path home = h.app("app", "env.STUB_PORT", String.valueOf(port), "health.url", url(port, "/health"),
+                    "update.source", "github", "update.github.repo", "me/app",
+                    "update.github.api-base", "http://127.0.0.1:" + ghPort, "update.check", "manual",
+                    "start.on-launcher-start", "false");
+            StubJars.write(home.resolve("app-1.0.0.jar"), "1.0.0");
+            h.start();
+            assertEquals(400, h.post("/apps/app/update/apply?version=9.9.9").status());
+            int afterFirst = lookups.get();
+            assertEquals(1, afterFirst, "the first unknown version is looked up");
+            for (int i = 0; i < 5; i++) {
+                Res r = h.post("/apps/app/update/apply?version=9.9." + i);
+                assertEquals(400, r.status(), r.toString());
+                assertEquals("version-mismatch", r.str("code"));
+            }
+            assertEquals(afterFirst, lookups.get(), "repeated wrong versions within 10s reuse the last lookup");
+        } finally {
+            gh.stop(0);
+        }
+    }
 }
