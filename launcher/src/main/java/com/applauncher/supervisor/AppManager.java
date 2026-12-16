@@ -65,7 +65,7 @@ public final class AppManager implements Peers {
             String lockProblem = null;
             try {
                 Files.createDirectories(layout.metaDir());
-                token = Tokens.readOrCreate(layout.appTokenFile());
+                // 잠금을 먼저 잡는다 — 다른 런처가 관리하는 앱의 토큰 파일은 만들지도 권한을 바꾸지도 않는다
                 FileChannel ch = FileChannel.open(layout.lockFile(), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
                 FileLock lock;
                 try {
@@ -79,6 +79,7 @@ public final class AppManager implements Peers {
                 } else {
                     channels.add(ch);
                     locks.add(lock);
+                    token = Tokens.readOrCreate(layout.appTokenFile());
                 }
             } catch (IOException e) {
                 lockProblem = "cannot prepare " + layout.metaDir() + ": " + e.getMessage();

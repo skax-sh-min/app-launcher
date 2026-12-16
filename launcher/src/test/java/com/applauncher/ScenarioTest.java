@@ -689,6 +689,23 @@ class ScenarioTest {
         }
     }
 
+    @Test
+    void launcherThatCannotLockAnAppLeavesItsTokenFileAlone() throws Exception {
+        try (LauncherHarness a = new LauncherHarness(tmp.resolve("a")); LauncherHarness b = new LauncherHarness(tmp.resolve("b"))) {
+            Path shared = a.app("shared", "start.on-launcher-start", "false");
+            a.start();
+            Path token = shared.resolve(".launcher/app.token");
+            assertTrue(Files.isRegularFile(token), "the launcher that holds the lock made the token");
+            Files.delete(token);   // a 는 토큰을 메모리에 들고 있다 — b 가 새 파일을 만들면 a 의 앱과 어긋난다
+
+            b.app("shared", "home", shared.toString(), "start.on-launcher-start", "false");
+            b.start();
+            Map<String, Object> m = b.app("shared");
+            assertTrue(String.valueOf(m.get("reason")).contains("locked-by-other-launcher"), m.toString());
+            assertFalse(Files.exists(token), "a launcher without the lock must not create the app token");
+        }
+    }
+
     // ── GitHub 소스 (로컬 서버) ──
 
     @Test
