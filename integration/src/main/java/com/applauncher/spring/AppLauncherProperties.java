@@ -26,6 +26,110 @@ public class AppLauncherProperties {
     private int securityOrder = Ordered.HIGHEST_PRECEDENCE + 100;
     /** 종료 요청에 202 를 돌려준 뒤 실제로 종료를 시작하기까지 — 응답이 먼저 나가게. */
     private long shutdownDelayMillis = 300;
+    /** 자동 등록 — 런처 밖에서 실행됐을 때 같은 PC(또는 서브넷)의 런처에 스스로 등록한다(DESIGN §9.6). */
+    private final Register register = new Register();
+
+    public Register getRegister() {
+        return register;
+    }
+
+    /**
+     * {@code app-launcher.register.*} — 비면 환경변수({@code APP_LAUNCHER_REGISTER} · {@code APP_LAUNCHER_HOST} · {@code APP_LAUNCHER_PORT} ·
+     * {@code APP_LAUNCHER_APP_ID} · {@code APP_LAUNCHER_HEALTH_URL} · {@code APP_LAUNCHER_REGISTER_ENV} · {@code APP_LAUNCHER_GITHUB_REPO} ·
+     * {@code APP_LAUNCHER_GITHUB_ASSET} · {@code APP_LAUNCHER_UPDATE_APPLY}), 그것도 없으면 기본값.
+     */
+    public static class Register {
+        /** 비면 APP_LAUNCHER_REGISTER, 그것도 없으면 true. */
+        private Boolean enabled;
+        /** 런처 주소(IP). 비면 APP_LAUNCHER_HOST, 그것도 없으면 127.0.0.1. */
+        private String host = "";
+        /** 런처 API 포트. 0 이면 APP_LAUNCHER_PORT, 그것도 없으면 7070. */
+        private int port;
+        /** 런처가 쓸 상태 확인 URL. 비면 APP_LAUNCHER_HEALTH_URL, 그것도 없으면 이 스타터의 {base-path}/health. */
+        private String healthUrl = "";
+        /** 런처 설정 env.* 로 옮길 환경변수 이름(쉼표). 비면 APP_LAUNCHER_REGISTER_ENV. */
+        private String env = "";
+        /** 공개 GitHub 저장소 owner/name — 있으면 첫 등록 때 업데이트 설정까지. 비면 APP_LAUNCHER_GITHUB_REPO. */
+        private String githubRepo = "";
+        /** 릴리즈 첨부 파일 이름 패턴. 비면 APP_LAUNCHER_GITHUB_ASSET, 그것도 없으면 실행 중인 jar 이름에서. */
+        private String githubAsset = "";
+        /** manual | auto. 비면 APP_LAUNCHER_UPDATE_APPLY, 그것도 없으면 manual. */
+        private String updateApply = "";
+        /** 런처를 못 찾았을 때 다시 묻는 간격. */
+        private java.time.Duration retryInterval = java.time.Duration.ofMinutes(1);
+
+        public Boolean getEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(Boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getHost() {
+            return host;
+        }
+
+        public void setHost(String host) {
+            this.host = host;
+        }
+
+        public int getPort() {
+            return port;
+        }
+
+        public void setPort(int port) {
+            this.port = port;
+        }
+
+        public String getHealthUrl() {
+            return healthUrl;
+        }
+
+        public void setHealthUrl(String healthUrl) {
+            this.healthUrl = healthUrl;
+        }
+
+        public String getEnv() {
+            return env;
+        }
+
+        public void setEnv(String env) {
+            this.env = env;
+        }
+
+        public String getGithubRepo() {
+            return githubRepo;
+        }
+
+        public void setGithubRepo(String githubRepo) {
+            this.githubRepo = githubRepo;
+        }
+
+        public String getGithubAsset() {
+            return githubAsset;
+        }
+
+        public void setGithubAsset(String githubAsset) {
+            this.githubAsset = githubAsset;
+        }
+
+        public String getUpdateApply() {
+            return updateApply;
+        }
+
+        public void setUpdateApply(String updateApply) {
+            this.updateApply = updateApply;
+        }
+
+        public java.time.Duration getRetryInterval() {
+            return retryInterval;
+        }
+
+        public void setRetryInterval(java.time.Duration retryInterval) {
+            this.retryInterval = retryInterval;
+        }
+    }
 
     public boolean isEnabled() {
         return enabled;
