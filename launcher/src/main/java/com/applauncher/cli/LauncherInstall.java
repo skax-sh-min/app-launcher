@@ -23,6 +23,8 @@ public final class LauncherInstall {
             log.dir=logs
             log.keep-days=30
             on-shutdown=leave-running
+            register.enabled=true
+            register.remote=false
             """;
 
     private LauncherInstall() {
