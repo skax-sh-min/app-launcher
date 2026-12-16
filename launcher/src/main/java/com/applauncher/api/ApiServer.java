@@ -86,7 +86,7 @@ public final class ApiServer {
             Log.error(null, "api error [" + ref + "] " + ex.getRequestMethod() + " " + ex.getRequestURI().getPath() + ": " + e
                     + (st.length > 0 ? " at " + st[0] : ""));
             try {
-                send(ex, 500, Map.of("code", "internal", "message", "internal error — see the launcher log (ref " + ref + ")"));
+                send(ex, 500, Map.of("code", "internal", "message", "internal error - see the launcher log (ref " + ref + ")"));
             } catch (IOException ignored) {
                 // 연결이 이미 닫혔다
             }
@@ -199,7 +199,7 @@ public final class ApiServer {
                         boolean force = "true".equals(q.get("force"));
                         if (force && caller == Caller.APP) {
                             send(ex, 400, Map.of("code", "force-not-allowed", "message",
-                                    "an app token cannot skip stop-check (force) — only the admin token can"));
+                                    "an app token cannot skip stop-check (force) - only the admin token can"));
                             return;
                         }
                         op(ex, () -> manager.applyUpdate(id, q.get("version"), force));

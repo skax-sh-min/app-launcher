@@ -133,7 +133,7 @@ public final class HookRunner {
     public static void log(AppConfig cfg, String name, Result r) {
         String out = r.output() == null ? "" : r.output().strip();
         if (out.length() > LOG_OUTPUT * 2) out = out.substring(0, LOG_OUTPUT) + " … " + out.substring(out.length() - LOG_OUTPUT);
-        String tail = out.isEmpty() ? "" : " — output: " + out.replaceAll("[\r\n]+", " | ");
+        String tail = out.isEmpty() ? "" : " - output: " + out.replaceAll("[\r\n]+", " | ");
         if (r.ok()) Log.info(cfg.id(), "hook " + name + " ok (" + r.message() + ")" + tail);
         else Log.warn(cfg.id(), "hook " + name + " failed: " + r.message() + tail);
     }

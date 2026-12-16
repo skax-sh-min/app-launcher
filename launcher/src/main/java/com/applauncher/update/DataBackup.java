@@ -191,7 +191,7 @@ public final class DataBackup {
             if (raw == null || raw.isBlank()) throw new IOException("backup manifest: path." + n + " is missing");
             Path target = Path.of(raw).toAbsolutePath().normalize();
             if (!allowed.contains(target)) {
-                throw new IOException("backup manifest: " + raw + " is not in backup.paths — not restoring");
+                throw new IOException("backup manifest: " + raw + " is not in backup.paths - not restoring");
             }
             if (!seen.add(target)) throw new IOException("backup manifest: " + raw + " is listed twice");
             String kind = m.getOrDefault("kind." + n, "absent");

@@ -109,8 +109,8 @@ public class LauncherClient {
         }
         this.base = error == null ? parsed : null;
         this.configError = error;
-        if (error != null) LOG.log(Level.SEVERE, "[app-launcher] {0} — the launcher is not called", error);
-        else if (managed()) LOG.log(Level.INFO, "[app-launcher] running under app-launcher — app id {0}, launcher {1}", new Object[] {settings.appId(), base});
+        if (error != null) LOG.log(Level.SEVERE, "[app-launcher] {0} - the launcher is not called", error);
+        else if (managed()) LOG.log(Level.INFO, "[app-launcher] running under app-launcher - app id {0}, launcher {1}", new Object[] {settings.appId(), base});
     }
 
     public LauncherSettings settings() {

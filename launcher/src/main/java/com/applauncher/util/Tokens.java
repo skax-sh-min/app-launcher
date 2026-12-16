@@ -51,7 +51,7 @@ public final class Tokens {
         try {
             FilePermissions.restrictToOwner(file);
         } catch (IOException | RuntimeException e) {
-            Log.warn(null, "cannot limit " + file + " to its owner (" + e + ") — protect it by hand (docs/INSTALLATION.md)");
+            Log.warn(null, "cannot limit " + file + " to its owner (" + e + ") - protect it by hand (docs/INSTALLATION.md)");
         }
     }
 

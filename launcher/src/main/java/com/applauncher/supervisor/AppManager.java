@@ -92,7 +92,7 @@ public final class AppManager implements Peers {
             if (token != null) appTokens.put(cfg.id(), token);
             sups.put(cfg.id(), s);
         }
-        set.errors().forEach((id, why) -> Log.error(id, "not registered — " + why));
+        set.errors().forEach((id, why) -> Log.error(id, "not registered - " + why));
         set.warnings().forEach((id, ws) -> ws.forEach(w -> Log.warn(id, w)));
     }
 
@@ -161,7 +161,7 @@ public final class AppManager implements Peers {
         List<String> running = set.allDependents(id).stream().filter(d -> !sups.get(d).locked() && sups.get(d).state().active()).toList();
         if (!running.isEmpty() && !cascade) {
             return OpResult.error(409, "has-running-dependents", id + " is required by running apps " + running
-                    + " — stop them first or use cascade").with("dependents", running);
+                    + " - stop them first or use cascade").with("dependents", running);
         }
         for (String d : running) {
             if (sups.get(d).busy()) return OpResult.error(409, "busy", d + " is being updated");
@@ -426,12 +426,12 @@ public final class AppManager implements Peers {
     public OpResult rotateAppToken(String id) {
         Supervisor s = sups.get(id);
         if (s == null) return OpResult.error(404, "unknown-app", "no app named " + id);
-        if (s.locked()) return OpResult.error(409, "locked", "locked by another launcher — its token belongs to that launcher");
+        if (s.locked()) return OpResult.error(409, "locked", "locked by another launcher - its token belongs to that launcher");
         try {
             String t = Tokens.create(s.layout.appTokenFile());
             appTokens.put(id, t);
             s.rotateAppToken(t);
-            return OpResult.ok("rotated — the app receives the new token on its next start (restart it)");
+            return OpResult.ok("rotated - the app receives the new token on its next start (restart it)");
         } catch (IOException e) {
             return OpResult.error(500, "io", e.getMessage());
         }

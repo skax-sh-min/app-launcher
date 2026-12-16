@@ -21,10 +21,10 @@ public record HookSpec(String command, String raw) {
             return new HookSpec(cmd, s);
         }
         if (s.startsWith("http:") || s.startsWith("builtin:")) {
-            throw new IllegalArgumentException("http: and builtin: hooks were removed — the launcher backs up and restores data itself "
+            throw new IllegalArgumentException("http: and builtin: hooks were removed - the launcher backs up and restores data itself "
                     + "(backup.paths) and asks the app before stopping (stop-check.url); hooks are cmd:<command> only: " + raw);
         }
-        throw new IllegalArgumentException("hook must be cmd:<command> — " + raw);
+        throw new IllegalArgumentException("hook must be cmd:<command> - " + raw);
     }
 
     /** {@code ${name}} 를 값으로 바꾼다. 모르는 이름은 빈 문자열. */

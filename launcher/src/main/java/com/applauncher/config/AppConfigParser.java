@@ -196,7 +196,7 @@ public final class AppConfigParser {
         // ── 조합 규칙 ──
         if (source != UpdateSource.NONE) {
             if (jarPath != null) errors.add("jar.path cannot be used with update.source=" + source.name().toLowerCase(Locale.ROOT)
-                    + " — updates install into versions/ (remove jar.path or set update.source=none)");
+                    + " - updates install into versions/ (remove jar.path or set update.source=none)");
             if (healthUrl == null) errors.add("health.url is required when updates are enabled (the new version is trialled with it)");
         }
         if (source == UpdateSource.NONE && (hooks.preUpdate() != null || hooks.postUpdate() != null || hooks.rollback() != null)) {
@@ -360,7 +360,7 @@ public final class AppConfigParser {
     private URI loopbackUrl(String key) {
         URI u = httpUrl(key);
         if (u != null && !isLoopback(u.getHost())) {
-            errors.add(key + " must point to this machine (127.0.0.1, [::1] or localhost) — the launcher sends the app token to it: '"
+            errors.add(key + " must point to this machine (127.0.0.1, [::1] or localhost) - the launcher sends the app token to it: '"
                     + str(key, "") + "'");
             return null;
         }

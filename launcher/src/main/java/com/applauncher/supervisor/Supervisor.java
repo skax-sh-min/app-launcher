@@ -314,7 +314,7 @@ public final class Supervisor {
         // 업데이트가 이미 앱을 멈췄으면 이전 버전을 다시 띄운다 — start.on-launcher-start=false 여도(DESIGN §7.9)
         boolean stoppedByUpdate = STOPPED_BY_UPDATE.contains(stage) && Boolean.parseBoolean(j.getOrDefault("wasRunning", "true"));
         if (stoppedByUpdate && proc == null && !desiredStopped && cfg.enabled()) {
-            Log.info(cfg.id(), "starting the previous version again — the interrupted update had stopped it");
+            Log.info(cfg.id(), "starting the previous version again - the interrupted update had stopped it");
             submit(this::doStart);
         }
     }
@@ -376,11 +376,11 @@ public final class Supervisor {
      */
     void doRestartRequestedByApp() {
         if (busy) {
-            Log.info(cfg.id(), "restart requested by the app skipped — an update started meanwhile");
+            Log.info(cfg.id(), "restart requested by the app skipped - an update started meanwhile");
             return;
         }
         if (desiredStopped || proc == null) {
-            Log.info(cfg.id(), "restart requested by the app skipped — the app was stopped meanwhile (" + state.lower() + ")");
+            Log.info(cfg.id(), "restart requested by the app skipped - the app was stopped meanwhile (" + state.lower() + ")");
             return;
         }
         doRestart();
@@ -392,7 +392,7 @@ public final class Supervisor {
         if (busy) return;
         if (!up) {
             if (policy == OnDependencyFailure.STOP && proc != null) {
-                Log.info(cfg.id(), "dependency " + dep + " is down — stopping (depends-on.on-failure=stop)");
+                Log.info(cfg.id(), "dependency " + dep + " is down - stopping (depends-on.on-failure=stop)");
                 ProcessControl.stop(cfg, proc, runningToken);
                 proc = null;
                 dependencyHold = true;
@@ -406,7 +406,7 @@ public final class Supervisor {
         }
         if (policy == OnDependencyFailure.RESTART && bouncedDeps.remove(dep) && proc != null
                 && (state == AppState.RUNNING || state == AppState.UNHEALTHY)) {
-            Log.info(cfg.id(), "dependency " + dep + " is back — restarting (depends-on.on-failure=restart)");
+            Log.info(cfg.id(), "dependency " + dep + " is back - restarting (depends-on.on-failure=restart)");
             ProcessControl.stop(cfg, proc, runningToken);
             proc = null;
             spawn();
@@ -533,7 +533,7 @@ public final class Supervisor {
         if (consecutiveFailures < cfg.health().failureThreshold()) return;
         String why = "health failed " + consecutiveFailures + " times (" + r.error() + ")";
         if (cfg.health().onFailure() == OnHealthFailure.RESTART) {
-            Log.warn(cfg.id(), why + " — restarting");
+            Log.warn(cfg.id(), why + " - restarting");
             ProcessControl.stop(cfg, proc, runningToken);
             proc = null;
             crash("health-failed");
@@ -552,7 +552,7 @@ public final class Supervisor {
             writeState();
             return;
         }
-        crash(code.isPresent() ? "exited with code " + code.getAsInt() : "exited (exit code unknown — adopted process)");
+        crash(code.isPresent() ? "exited with code " + code.getAsInt() : "exited (exit code unknown - adopted process)");
     }
 
     private void crash(String why) {
@@ -563,10 +563,10 @@ public final class Supervisor {
         }
         if (crashes.size() >= cfg.restart().crashLimit()) {
             setState(AppState.FAILED, "crashed " + crashes.size() + " times within " + Durations.format(cfg.restart().crashWindow())
-                    + " (last: " + why + ") — start it manually");
+                    + " (last: " + why + ") - start it manually");
         } else {
             restartAt = now.plus(cfg.restart().delay());
-            setState(AppState.RESTARTING, why + " — restarting in " + Durations.format(cfg.restart().delay()));
+            setState(AppState.RESTARTING, why + " - restarting in " + Durations.format(cfg.restart().delay()));
         }
         writeState();
     }
@@ -605,7 +605,7 @@ public final class Supervisor {
         }
         Optional<Path> found = findBootstrapJar();
         if (found.isEmpty()) {
-            setState(AppState.FAILED, "no version installed — put " + cfg.run().jarName() + " in " + layout.home() + " or apply an update");
+            setState(AppState.FAILED, "no version installed - put " + cfg.run().jarName() + " in " + layout.home() + " or apply an update");
             return Optional.empty();
         }
         String v = versionFromName(found.get().getFileName().toString());
@@ -698,7 +698,7 @@ public final class Supervisor {
         checkWaiters.forEach(w -> w.complete(null));
         checkWaiters.clear();
         if (error == null && cfg.update().autoApply() && available() && !busy && depsRunning()) {
-            Log.info(cfg.id(), "update.apply=auto — applying " + found.version());
+            Log.info(cfg.id(), "update.apply=auto - applying " + found.version());
             startUpdate(found, false);
         }
     }
@@ -839,7 +839,7 @@ public final class Supervisor {
             if (p == null || !p.alive()) return null;                // 앱이 이미 멈췄다 — 물을 상대가 없다
             StopChecker.Answer a = StopChecker.ask(sc.url(), j.get("version"), runningToken, cfg.health().timeout());
             if (a.ready()) {
-                if (!first) Log.info(cfg.id(), "the app is ready to stop — continuing the update");
+                if (!first) Log.info(cfg.id(), "the app is ready to stop - continuing the update");
                 return null;
             }
             if (first || !a.reason().equals(lastReason)) {
@@ -975,7 +975,7 @@ public final class Supervisor {
         deleteJob();
         busy = false;
         crashes.clear();
-        Log.info(cfg.id(), "version " + v + " is healthy — update complete");
+        Log.info(cfg.id(), "version " + v + " is healthy - update complete");
         if (!Boolean.parseBoolean(j.getOrDefault("wasRunning", "true"))) {
             ProcessControl.stop(cfg, proc, runningToken);
             proc = null;
@@ -991,7 +991,7 @@ public final class Supervisor {
         busy = true;
         String v = j.get("version");
         String prev = j.getOrDefault("previous", "");
-        Log.warn(cfg.id(), "version " + v + " did not become healthy (" + why + ") — rolling back");
+        Log.warn(cfg.id(), "version " + v + " did not become healthy (" + why + ") - rolling back");
         setState(AppState.UPDATING, "rolling back " + v);
         j.put("rollbackReason", why);
         stage(j, "rolling-back");
@@ -1031,7 +1031,7 @@ public final class Supervisor {
             deleteJob();
             busy = false;
             setState(AppState.FAILED, "restore-failed: update to " + v + " failed (" + why + ") and its data could not be restored from "
-                    + backup + " — fix the data, then start");
+                    + backup + " - fix the data, then start");
             writeState();
             return;
         }

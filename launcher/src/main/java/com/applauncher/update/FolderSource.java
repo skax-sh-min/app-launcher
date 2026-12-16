@@ -62,7 +62,7 @@ public final class FolderSource implements UpdateSource {
                 if (signed) {
                     Path s = Release.signatureFile(sha);
                     if (!Files.isRegularFile(s)) {
-                        skipped.add(name + " (no .sha256.sig — update.signature.public-key is set)");
+                        skipped.add(name + " (no .sha256.sig - update.signature.public-key is set)");
                         continue;
                     }
                     sig = s.toString();

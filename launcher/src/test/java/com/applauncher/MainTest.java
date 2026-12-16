@@ -56,6 +56,17 @@ class MainTest {
     }
 
     @Test
+    void cliMessagesAreAsciiSoAWindowsConsoleShowsThem() {
+        // cp949 같은 콘솔 코드 페이지에 없는 문자(— 등)는 ? 로 찍힌다
+        for (String[] args : new String[][] {{"--ctl", "--home", home.toString(), "status"}, {"--help"}, {"--ctl", "--home", home.toString(), "bogus"}}) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            Main.run(args, new PrintStream(out, true, StandardCharsets.UTF_8));
+            String text = out.toString(StandardCharsets.UTF_8).replace(home.toString(), "HOME");
+            assertTrue(text.chars().allMatch(c -> c < 128), String.join(" ", args) + " -> " + text);
+        }
+    }
+
+    @Test
     void localApiUrlBracketsIpv6AndMapsWildcardsToLoopback() throws Exception {
         assertEquals("http://127.0.0.1:7070", settingsWithBind("127.0.0.1").localApiUrl(7070));
         assertEquals("http://127.0.0.1:7070", settingsWithBind("0.0.0.0").localApiUrl(7070));
