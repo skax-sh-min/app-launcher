@@ -51,6 +51,11 @@ public final class Main {
             return args.length == 0 ? 2 : 0;
         }
         String[] rest = Arrays.copyOfRange(args, 1, args.length);
+        if (homeWithoutFolder(rest)) {
+            // 값이 없는 --home 을 현재 폴더로 읽으면 엉뚱한 곳에 런처를 띄우거나 설정을 만든다 — 어떤 명령이든 먼저 거절한다
+            out.println("--home needs a folder: --home DIR");
+            return 2;
+        }
         return switch (args[0]) {
             case "-v", "--version" -> {
                 out.println("app-launcher " + version());
@@ -77,6 +82,14 @@ public final class Main {
             if (args[i].equals("--home")) return Path.of(args[i + 1]).toAbsolutePath().normalize();
         }
         return Path.of("").toAbsolutePath();
+    }
+
+    /** {@code --home} 뒤에 폴더가 없다 — 맨 끝이거나 바로 다음이 다른 옵션({@code --…}). */
+    static boolean homeWithoutFolder(String[] args) {
+        for (int i = 0; i < args.length; i++) {
+            if (args[i].equals("--home") && (i + 1 >= args.length || args[i + 1].startsWith("--") || args[i + 1].isBlank())) return true;
+        }
+        return false;
     }
 
     private static boolean onlyHomeOption(String[] args) {

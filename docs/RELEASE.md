@@ -59,10 +59,13 @@
 | `-st`, `--skip-test` | 테스트를 건너뜁니다(`-DskipTests`). `--skip-tests` 도 받습니다 |
 | `--next X.Y.Z-SNAPSHOT` | 릴리즈 뒤 이어 갈 개발 버전. 기본은 patch + 1 |
 | `--notes-file F` | 릴리즈 노트를 파일 F 에서 읽습니다. 기본은 GitHub 가 병합된 작업으로 만듭니다 |
-| `--any-branch` | `main` 이 아닌 브랜치에서도 릴리즈합니다 |
 | `-h`, `--help` | 사용법 — 스크립트 머리말 전체가 나옵니다 |
 
-환경변수 `RELEASE_MVN`·`RELEASE_GH`(명령 이름이나 경로), `RELEASE_BRANCH`(기본 `main`)로 바꿀 수 있고, Windows 에서는 `RELEASE_BASH` 로 쓸 bash 를 정할 수 있습니다. Maven 은 `RELEASE_MVN` → 프로젝트의 `./mvnw` → `PATH` 의 `mvn` 순으로 고르고, Java 21 이상이어야 합니다.
+환경변수 `RELEASE_MVN`·`RELEASE_GH`(명령 이름이나 경로)로 바꿀 수 있고, Windows 에서는 `RELEASE_BASH` 로 쓸 bash 를 정할 수 있습니다. Maven 은 `RELEASE_MVN` → 프로젝트의 `./mvnw` → `PATH` 의 `mvn` 순으로 고르고, Java 21 이상이어야 합니다.
+
+**스크립트는 시작하자마자 두 가지를 확인하고, 하나라도 어긋나면 아무것도 하지 않고 멈춥니다**(`--build-only` 포함, 모든 경우).
+- 지금 브랜치가 `main` 이어야 합니다. 다른 브랜치에서 릴리즈하는 옵션(`--any-branch`)과 환경변수(`RELEASE_BRANCH`)는 없앴습니다.
+- 커밋되지 않은 것이 없어야 합니다 — 수정·스테이징된 파일, 새 파일(무시 목록의 `target/` 등은 제외), 진행 중인 merge·rebase·cherry-pick·revert·bisect. 그런 파일은 빌드에는 들어가지만 릴리즈 커밋에는 없어서, 태그로 같은 결과물을 다시 만들 수 없게 됩니다. stash 가 남아 있으면 알려만 줍니다.
 
 ### 어느 경우인가
 
@@ -210,7 +213,7 @@ Get-FileHash app-launcher-0.1.1-install.zip, app-launcher-0.1.1.jar, app-launche
 
 | 상황 | 상태 | 할 일 |
 |---|---|---|
-| 빌드 전 질문에서 아니오 · 사전 점검 실패(`working tree is not clean` · `behind origin` · `tag … already exists` · `branch release/… already exists` · `the poms do not agree` 등) | **아무것도 바뀌지 않음** | 메시지의 원인을 고치고 처음부터 다시 실행합니다(뒤처짐은 `git pull`, 남은 `release/…` 브랜치는 경우 3 의 5번처럼 삭제, pom 버전이 다르면 세 곳을 맞춰 커밋) |
+| 빌드 전 질문에서 아니오 · 사전 점검 실패(`releases are made from 'main' only` · `uncommitted work` · `… is in progress` · `behind origin` · `tag … already exists` · `branch release/… already exists` · `the poms do not agree` 등) | **아무것도 바뀌지 않음** | 메시지의 원인을 고치고 처음부터 다시 실행합니다(다른 브랜치면 `git switch main`, 커밋 안 된 것은 커밋하거나 `git stash -u`, 뒤처짐은 `git pull`, 남은 `release/…` 브랜치는 경우 3 의 5번처럼 삭제, pom 버전이 다르면 세 곳을 맞춰 커밋) |
 | 빌드·테스트·검증 실패, 또는 커밋 전 질문에서 아니오 | 세 pom 이 되돌려짐, git 불변 | 원인을 고치고 다시 실행합니다. 검증 실패(`not releasing`)는 메시지에 어느 파일의 무엇이 틀렸는지 나옵니다 |
 | 경우 1·2 에서 `git push origin main` 이 거절됨(보호된 `main`) | 로컬 `main` 에 커밋 + 태그, 원격은 그대로 | `git branch release/0.1.1` 뒤 `git push origin release/0.1.1 v0.1.1` → 경우 4 의 4번부터 이어서 합니다. 병합 뒤 `git pull` 하면 로컬 `main` 이 원격과 맞춰집니다 |
 | 경우 1·3 에서 `creating the draft release failed` | 브랜치·태그는 푸시됨 | 스크립트가 출력한 `gh release create …` 를 다시 실행하거나, 경우 2 의 4번처럼 웹에서 만듭니다 |

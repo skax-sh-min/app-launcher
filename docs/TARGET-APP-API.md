@@ -126,7 +126,8 @@ X-Launcher-Token: <LAUNCHER_APP_TOKEN>
 
 인증에 성공하면 `202 Accepted`를 **먼저 반환**하고, 응답이 전송된 뒤 비동기로 서버의 정상
 종료를 시작한다. 요청 본문은 없다. 새 요청을 받지 않도록 정리하고 진행 중인 작업과 파일·DB를
-안전하게 마무리한다. 정지 확인을 거치지 않은 관리자 중지에도 대응해야 한다.
+안전하게 마무리한다. 정지 확인을 거치지 않은 관리자 중지에도 대응해야 한다. 같은 요청이 다시 와도
+`202`를 돌려주되 종료는 한 번만 시작한다.
 
 런처는 프로세스가 종료되기를 `shutdown.timeout`(기본 30초) 동안 기다린다. 종료하지 않으면
 프로세스 트리를 강제 종료한다. 종료 API가 없으면 Windows에서는 정상 종료를 보장할 수 없다.
@@ -237,7 +238,7 @@ POST /apps/{id}/update/apply?version=0.5.7
 Authorization: Bearer <LAUNCHER_APP_TOKEN>
 ```
 
-`app-api.allow-apply=true`가 필요하다. 상태 조회에서 확인한 `latest` 버전을 명시한다.
+`app-api.allow-apply=true`가 필요하다. 상태 조회에서 확인한 `latest` 버전을 명시한다. 런처가 알고 있는 최신 버전과 다르면 소스를 다시 확인하지만, 마지막 확인이 10초 안이면 다시 확인하지 않고 `400`/`version-mismatch`로 답한다.
 `202 Accepted`는 요청 접수이지 업데이트 성공이 아니다. 이후 앱이 종료되고 새 버전으로
 기동될 수 있으므로 화면은 연결 끊김과 재연결을 처리하고, 다시 연결되면 `lastResult`를 조회해
 성공·롤백·거절을 구분한다. 앱 토큰으로 `force=true`는 사용할 수 없다.
@@ -265,7 +266,8 @@ LLM 연결 정보처럼 기동 시에만 읽는 설정을 바꾼 뒤, 앱이 **�
 업데이트를 쓰지 않는 앱(`update.source=none`)도 이 설정만으로 토큰과 `LAUNCHER_API_URL`을 받는다.
 
 - 런처는 `202 Accepted`를 **먼저 반환**하고, **5초 뒤** 앱을 정상 종료(`shutdown.url`, 없으면 프로세스 종료)한 다음
-  같은 버전으로 다시 띄운다. 그 사이 앱은 브라우저에 응답을 돌려주고 설정 저장 등을 마무리한다.
+  같은 버전으로 다시 띄운다. 그 사이 앱은 브라우저에 응답을 돌려주고 설정 저장 등을 마무리한다. 그 5초 사이에 관리자가
+  앱을 멈췄거나 업데이트가 시작됐으면 재시작하지 않는다(런처 로그에만 남는다).
 - 관리자 재시작과 같이 정지 확인(`stop-check.url`)은 묻지 않는다. 재시작 전에 끝내야 할 작업은 요청 전에 끝낸다.
 - 재시작 루프를 막기 위해 앱 토큰 요청은 앱마다 30초 간격으로 제한된다(`429`/`too-many-restarts`).
 - 업데이트 진행 중이면 `409`/`busy`. 화면은 연결 끊김 뒤 재연결을 처리하고, 버튼 표시는 상태 조회의 `canRestart`로 판정한다.
@@ -288,8 +290,9 @@ shutdown.url=http://127.0.0.1:8080/internal/launcher/shutdown
 | `401` | `unauthorized` | 토큰이 없거나 유효하지 않음. 다른 앱 ID로 호출해도 발생할 수 있음 |
 | `403` | `forbidden` | 해당 경로나 확인·적용·재시작 권한이 없음 |
 | `404` | `unknown-app`, `not-found` | 앱 또는 경로가 없음 |
-| `409` | `no-update-source`, `busy`, `dependency-not-running`, `not-newer`, `not-waiting` | 현재 상태에서는 요청할 수 없음 |
+| `409` | `no-update-source`, `busy`, `dependency-not-running`, `not-newer`, `not-waiting`, `locked` | 현재 상태에서는 요청할 수 없음(`locked`: 다른 런처가 이 앱을 관리한다) |
 | `429` | `too-many-checks`, `too-many-restarts` | 확인·재시작 요청 간격 제한 |
+| `500` | `internal` | 런처 내부 오류. `message` 에는 런처 로그에서 찾을 참조 번호만 있다 |
 | `503` | `check-failed` | 적용 전 버전 확인 실패 |
 
 ## 5. 등록 예와 체크리스트
@@ -312,7 +315,8 @@ backup.paths=data
 ```
 
 - 실행 가능한 Java jar와 liveness를 준비한다. 업데이트에는 릴리즈 jar와 같은 이름의
-  `.sha256` 파일도 필요하다.
+  `.sha256` 파일도 필요하다. 운영자가 `update.signature.public-key`를 설정했다면 그 체크섬 파일의 Ed25519 서명
+  `<jar>.sha256.sig`도 함께 올린다(만드는 방법은 [설계 문서](DESIGN.md) §7.8).
 - 긴 작업이 있으면 읽기 전용 정지 확인을, 정상 종료가 필요하면 종료 API를 구현한다.
 - 백업이 필요하면 운영자가 `backup.paths`를 설정한다. 런처가 앱을 멈춘 뒤 백업하고 롤백 때
   복원한다. 앱에 백업 API를 요구하지 않는다.

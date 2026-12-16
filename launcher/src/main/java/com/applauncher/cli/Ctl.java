@@ -113,7 +113,7 @@ public final class Ctl {
         try {
             LauncherSettings s = LauncherSettings.load(home);
             if (!Files.isRegularFile(s.tokenFile())) {
-                out.println("no " + s.tokenFile() + " — is the launcher running in " + home + "?");
+                out.println("no " + s.tokenFile() + " - is the launcher running in " + home + "?");
                 return 1;
             }
             String token = Files.readString(s.tokenFile(), StandardCharsets.UTF_8).strip();

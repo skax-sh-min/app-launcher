@@ -51,7 +51,14 @@ public final class GithubSource implements UpdateSource {
 
     private final AppConfig cfg;
     private final Function<String, String> env;
-    private final HttpClient http;
+    /**
+     * 모든 앱이 함께 쓰는 클라이언트 — 확인·내려받기마다 새로 만들면 연결 풀과 선택자 스레드를 매번 새로 띄운다. 리다이렉트는 직접
+     * 따라간다({@link #follow}).
+     */
+    private static final HttpClient HTTP = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(10))
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .build();
     private Duration downloadIdle = DOWNLOAD_IDLE;
 
     public GithubSource(AppConfig cfg) {
@@ -62,10 +69,6 @@ public final class GithubSource implements UpdateSource {
     GithubSource(AppConfig cfg, Function<String, String> env) {
         this.cfg = cfg;
         this.env = env;
-        this.http = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(10))
-                .followRedirects(HttpClient.Redirect.NEVER)      // 직접 따라간다 — follow()
-                .build();
     }
 
     /** 시험용 — 멈춘 내려받기를 빨리 끊어 본다. */
@@ -92,7 +95,7 @@ public final class GithubSource implements UpdateSource {
         URI uri = URI.create(apiBase() + "/repos/" + repo + "/releases/latest");
         // 응답 전체를 제한한다 — 본문이 멈추면 확인 스레드가 끝나지 않아 다음 확인도 영영 시작되지 않는다
         HttpResponse<byte[]> res = follow(uri, "application/vnd.github+json", Duration.ofSeconds(20),
-                req -> HttpCalls.send(http, req, HttpCalls.upTo(MAX_BODY + 1), LOOKUP_LIMIT));
+                req -> HttpCalls.send(HTTP, req, HttpCalls.upTo(MAX_BODY + 1), LOOKUP_LIMIT));
         if (res.statusCode() == 404) {
             throw new SourceException("no published release in " + repo + (token() == null ? " (a private repository needs update.github.token-env)" : ""));
         }
@@ -118,10 +121,19 @@ public final class GithubSource implements UpdateSource {
         String jarUrl = downloadUrl(jar);
         String shaUrl = downloadUrl(sha);
         if (!allowed(jarUrl) || !allowed(shaUrl)) throw new SourceException("release asset URL is outside the repository");
+        String sigUrl = null;
+        if (cfg.update().signatureKey() != null) {
+            Map<String, Object> sig = asset(rel, jarName + ".sha256.sig");
+            if (sig == null) {
+                throw new SourceException("release " + tag + " has no uploaded " + jarName + ".sha256.sig (update.signature.public-key is set)");
+            }
+            sigUrl = downloadUrl(sig);
+            if (!allowed(sigUrl)) throw new SourceException("release asset URL is outside the repository");
+        }
         String notes = Json.str(rel, "body");
         if (notes == null) notes = "";
         if (notes.length() > MAX_NOTES) notes = notes.substring(0, MAX_NOTES) + "…";
-        return Optional.of(new Release(v.get(), jarName, jarUrl, shaUrl, Json.num(jar, "size", -1), notes));
+        return Optional.of(new Release(v.get(), jarName, jarUrl, shaUrl, Json.num(jar, "size", -1), notes, sigUrl));
     }
 
     /** 토큰이 있으면 API 주소(비공개 저장소도 토큰으로 받는다), 없으면 공개 저장소의 내려받기 주소. */
@@ -155,16 +167,30 @@ public final class GithubSource implements UpdateSource {
         return "http".equals(base.getScheme()) && url.startsWith(base + "/");
     }
 
-    /** 리다이렉트로 가도 되는 곳 — https, 또는 테스트용 루프백 api-base 일 때의 루프백 http. */
-    private boolean redirectAllowed(URI next) {
-        if ("https".equals(next.getScheme()) && next.getHost() != null) return true;
-        return "http".equals(apiBase().getScheme()) && "http".equals(next.getScheme()) && AppConfigParser.isLoopback(next.getHost());
+    /**
+     * 리다이렉트를 따라가도 되는 곳 — https 이고 호스트가 API 호스트이거나 {@code update.github.download-hosts} 에 있을 때(기본
+     * {@code github.com}, {@code *.githubusercontent.com}). 시험용 http 루프백 api-base 면 루프백 http 도.
+     */
+    boolean redirectAllowed(URI next) {
+        String host = next.getHost();
+        if (host == null) return false;
+        if ("https".equals(next.getScheme())) return hostAllowed(host.toLowerCase(Locale.ROOT));
+        return "http".equals(apiBase().getScheme()) && "http".equals(next.getScheme()) && AppConfigParser.isLoopback(host);
+    }
+
+    private boolean hostAllowed(String host) {
+        if (host.equalsIgnoreCase(apiBase().getHost())) return true;
+        for (String allowed : cfg.update().githubDownloadHosts()) {
+            if (allowed.startsWith("*.") ? host.endsWith(allowed.substring(1)) : host.equals(allowed)) return true;
+        }
+        return false;
     }
 
     @Override
     public void download(Release release, Path jarTarget, Path checksumTarget, long maxBytes) throws IOException {
         Files.createDirectories(jarTarget.getParent());
         fetch(release.checksum(), checksumTarget, 4096);
+        if (release.signature() != null) fetch(release.signature(), Release.signatureFile(checksumTarget), 4096);
         long limit = release.size() > 0 ? Math.min(release.size(), maxBytes) : maxBytes;
         if (release.size() > maxBytes) throw new IOException("jar is larger than update.max-size-mb");
         fetch(release.jar(), jarTarget, limit);
@@ -177,7 +203,7 @@ public final class GithubSource implements UpdateSource {
     private void fetch(String url, Path target, long maxBytes) throws IOException {
         if (!allowed(url)) throw new IOException("refusing to download from " + url);
         HttpResponse<InputStream> res = follow(URI.create(url), "application/octet-stream", downloadIdle,
-                req -> http.send(req, HttpResponse.BodyHandlers.ofInputStream()));
+                req -> HTTP.send(req, HttpResponse.BodyHandlers.ofInputStream()));
         if (res.statusCode() != 200) {
             res.body().close();
             throw new IOException("download of " + url + " answered " + res.statusCode());

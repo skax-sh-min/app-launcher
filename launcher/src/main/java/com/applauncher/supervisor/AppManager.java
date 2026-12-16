@@ -92,7 +92,7 @@ public final class AppManager implements Peers {
             if (token != null) appTokens.put(cfg.id(), token);
             sups.put(cfg.id(), s);
         }
-        set.errors().forEach((id, why) -> Log.error(id, "not registered — " + why));
+        set.errors().forEach((id, why) -> Log.error(id, "not registered - " + why));
         set.warnings().forEach((id, ws) -> ws.forEach(w -> Log.warn(id, w)));
     }
 
@@ -161,7 +161,7 @@ public final class AppManager implements Peers {
         List<String> running = set.allDependents(id).stream().filter(d -> !sups.get(d).locked() && sups.get(d).state().active()).toList();
         if (!running.isEmpty() && !cascade) {
             return OpResult.error(409, "has-running-dependents", id + " is required by running apps " + running
-                    + " — stop them first or use cascade").with("dependents", running);
+                    + " - stop them first or use cascade").with("dependents", running);
         }
         for (String d : running) {
             if (sups.get(d).busy()) return OpResult.error(409, "busy", d + " is being updated");
@@ -206,7 +206,7 @@ public final class AppManager implements Peers {
                 Thread.currentThread().interrupt();
                 return;
             }
-            s.submit(s::doRestart);
+            s.submit(s::doRestartRequestedByApp);
         });
         return OpResult.accepted("restarting " + id + " (requested by the app)");
     }
@@ -320,12 +320,21 @@ public final class AppManager implements Peers {
         }
         Release r = s.latestRelease();
         if (r == null || !r.version().equals(want.get())) {
-            try {
-                s.requestCheck(false).get(30, TimeUnit.SECONDS);
-            } catch (Exception e) {
-                return OpResult.error(503, "check-failed", "could not check for updates: " + e);
+            // 모르는 버전이면 소스를 다시 확인한다. 단 마지막 확인이 CHECK_GAP 안이면 그 결과를 쓴다 — 틀린 버전으로 apply 를 거듭 불러
+            // GitHub 호출 한도(비인증 시간당 60회)를 써 버리지 못하게(즉시 확인과 같은 간격).
+            Instant last = s.lastCheckedAt();
+            boolean fresh = last != null && Duration.between(last, Instant.now()).compareTo(CHECK_GAP) < 0;
+            if (fresh && s.lastCheckError() != null) {
+                return OpResult.error(503, "check-failed", "could not check for updates: " + s.lastCheckError());
             }
-            r = s.latestRelease();
+            if (!fresh) {
+                try {
+                    s.requestCheck(false).get(30, TimeUnit.SECONDS);
+                } catch (Exception e) {
+                    return OpResult.error(503, "check-failed", "could not check for updates: " + e);
+                }
+                r = s.latestRelease();
+            }
         }
         if (r == null || !r.version().equals(want.get())) {
             return OpResult.error(400, "version-mismatch", "the latest version is " + (r == null ? "unknown" : r.version())
@@ -395,8 +404,7 @@ public final class AppManager implements Peers {
     public Optional<String> logFile(String id) {
         Supervisor s = sups.get(id);
         if (s == null) return Optional.empty();
-        Object f = s.status(true).get("logFile");
-        return Optional.ofNullable(f == null ? null : f.toString());
+        return Optional.ofNullable(s.logFilePath());
     }
 
     public Map<String, String> configErrors() {
@@ -418,12 +426,12 @@ public final class AppManager implements Peers {
     public OpResult rotateAppToken(String id) {
         Supervisor s = sups.get(id);
         if (s == null) return OpResult.error(404, "unknown-app", "no app named " + id);
-        if (s.locked()) return OpResult.error(409, "locked", "locked by another launcher — its token belongs to that launcher");
+        if (s.locked()) return OpResult.error(409, "locked", "locked by another launcher - its token belongs to that launcher");
         try {
             String t = Tokens.create(s.layout.appTokenFile());
             appTokens.put(id, t);
             s.rotateAppToken(t);
-            return OpResult.ok("rotated — the app receives the new token on its next start (restart it)");
+            return OpResult.ok("rotated - the app receives the new token on its next start (restart it)");
         } catch (IOException e) {
             return OpResult.error(500, "io", e.getMessage());
         }

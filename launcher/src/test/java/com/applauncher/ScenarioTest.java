@@ -70,6 +70,59 @@ class ScenarioTest {
     }
 
     @Test
+    void aSlowHealthCheckDoesNotHoldUpAStop() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path slow = tmp.resolve("slow-health");
+            Path home = h.app("app", "env.STUB_PORT", String.valueOf(port), "env.STUB_SLOW_HEALTH_FILE", slow.toString().replace('\\', '/'),
+                    "health.url", url(port, "/health"), "health.interval", "100ms", "health.timeout", "6s",
+                    "shutdown.url", url(port, "/shutdown"));
+            StubJars.write(home.resolve("app-1.0.0.jar"), "1.0.0");
+            h.start();
+            h.awaitState("app", "running", T);
+            Files.writeString(slow, "4000");      // 다음 health 는 4초 뒤에야 답한다
+            Thread.sleep(400);                    // 그 요청이 나가 있을 때
+            long t0 = System.nanoTime();
+            assertEquals(202, h.post("/apps/app/stop").status());
+            h.awaitState("app", "stopped", T);
+            long ms = Duration.ofNanos(System.nanoTime() - t0).toMillis();
+            assertTrue(ms < 2500, "stop took " + ms + "ms — it waited for the health check");
+        }
+    }
+
+    @Test
+    void healthKeepsItsIntervalWhileAnUpdateWaitsForStopCheck() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger hits = new java.util.concurrent.atomic.AtomicInteger();
+        HttpServer health = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 8);
+        health.createContext("/health", ex -> {
+            hits.incrementAndGet();
+            ex.sendResponseHeaders(200, -1);
+            ex.close();
+        });
+        health.start();
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path busy = tmp.resolve("busy");
+            Files.writeString(busy, "indexing");
+            // health 는 시험 쪽 서버가 받아 센다 — 앱은 정지 확인에 계속 "바쁨" 으로 답한다
+            folderApp(h, port, "env.STUB_BUSY_FILE", busy.toString().replace('\\', '/'), "stop-check.url", url(port, "/stop-check"),
+                    "health.url", "http://127.0.0.1:" + health.getAddress().getPort() + "/health", "health.interval", "1s");
+            h.start();
+            h.awaitState("app", "running", T);
+            StubJars.writeWithChecksum(tmp.resolve("drop/app-1.1.0.jar"), "1.1.0", false);
+            assertEquals(200, h.post("/apps/app/update/check").status());
+            assertEquals(202, h.post("/apps/app/update/apply?version=1.1.0").status());
+            awaitJob(h, "waiting-stop");
+            int before = hits.get();
+            Thread.sleep(4000);
+            int during = hits.get() - before;
+            assertTrue(during >= 2 && during <= 6, during + " health requests in 4s with health.interval=1s (tick 50ms)");
+        } finally {
+            health.stop(0);
+        }
+    }
+
+    @Test
     void fixedJarPathRunsWithoutVersions() throws Exception {
         try (LauncherHarness h = new LauncherHarness(tmp)) {
             Path home = h.app("fixed", "jar.path", "bin/tool.jar", "health.ready-delay", "100ms");
@@ -658,6 +711,25 @@ class ScenarioTest {
     }
 
     @Test
+    void anAdminStopWinsOverAPendingRestartRequestedByTheApp() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path home = h.app("svc", "env.STUB_PORT", String.valueOf(port), "health.url", url(port, "/health"),
+                    "health.interval", "100ms", "shutdown.url", url(port, "/shutdown"), "app-api.allow-restart", "true");
+            StubJars.write(home.resolve("svc-1.0.0.jar"), "1.0.0");
+            h.start();
+            h.awaitState("svc", "running", T);
+            String token = Files.readString(home.resolve(".launcher/app.token")).strip();
+            assertEquals(202, h.call("POST", "/apps/svc/restart", token).status());
+            assertEquals(202, h.post("/apps/svc/stop").status());     // 앱의 재시작이 실행되기 전(5초 안)에 관리자가 멈춘다
+            h.awaitState("svc", "stopped", T);
+            Thread.sleep(6500);                                        // 앱이 요청한 재시작이 실행될 시각을 넘긴다
+            assertEquals("stopped", h.state("svc"), "the app the admin stopped stays stopped");
+            assertTrue(h.consoleText().contains("restart requested by the app skipped"), h.consoleText());
+        }
+    }
+
+    @Test
     void appRestartIsRefusedWhenNotAllowed() throws Exception {
         try (LauncherHarness h = new LauncherHarness(tmp)) {
             int port = LauncherHarness.freePort();
@@ -784,6 +856,46 @@ class ScenarioTest {
             assertEquals(202, h.post("/apps/app/update/apply?version=1.2.0").status());
             h.await("app", m -> "running".equals(m.get("state")) && "1.2.0".equals(m.get("version")), T, "to run 1.2.0");
             assertEquals(Jars.sha256(jar), Jars.sha256(home.resolve("versions/1.2.0/app-1.2.0.jar")));
+        } finally {
+            gh.stop(0);
+        }
+    }
+
+    @Test
+    void applyWithAWrongVersionDoesNotHammerTheSource() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger lookups = new java.util.concurrent.atomic.AtomicInteger();
+        HttpServer gh = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 8);
+        int ghPort = gh.getAddress().getPort();
+        gh.createContext("/repos/me/app/releases/latest", ex -> {
+            lookups.incrementAndGet();
+            String dl = "http://127.0.0.1:" + ex.getLocalAddress().getPort() + "/me/app/releases/download/v1.2.0/";
+            byte[] b = Json.write(Map.of("tag_name", "v1.2.0", "draft", false, "prerelease", false, "body", "",
+                    "assets", List.of(
+                            Map.of("name", "app-1.2.0.jar", "state", "uploaded", "size", 10, "browser_download_url", dl + "app-1.2.0.jar"),
+                            Map.of("name", "app-1.2.0.jar.sha256", "state", "uploaded", "size", 64,
+                                    "browser_download_url", dl + "app-1.2.0.jar.sha256")))).getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        gh.start();
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path home = h.app("app", "env.STUB_PORT", String.valueOf(port), "health.url", url(port, "/health"),
+                    "update.source", "github", "update.github.repo", "me/app",
+                    "update.github.api-base", "http://127.0.0.1:" + ghPort, "update.check", "manual",
+                    "start.on-launcher-start", "false");
+            StubJars.write(home.resolve("app-1.0.0.jar"), "1.0.0");
+            h.start();
+            assertEquals(400, h.post("/apps/app/update/apply?version=9.9.9").status());
+            int afterFirst = lookups.get();
+            assertEquals(1, afterFirst, "the first unknown version is looked up");
+            for (int i = 0; i < 5; i++) {
+                Res r = h.post("/apps/app/update/apply?version=9.9." + i);
+                assertEquals(400, r.status(), r.toString());
+                assertEquals("version-mismatch", r.str("code"));
+            }
+            assertEquals(afterFirst, lookups.get(), "repeated wrong versions within 10s reuse the last lookup");
         } finally {
             gh.stop(0);
         }

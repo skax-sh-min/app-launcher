@@ -126,10 +126,10 @@ public final class DataBackup {
      * 백업으로 되돌린다 — 경로마다 지금 있는 것(짝 파일 포함)을 {@code rejected/} 로 옮겨 두고 사본을 복사해 놓는다. {@code absent} 였던 경로는
      * 옮겨 두기만 한다. 다시 불러도 같은 결과다(이미 옮겨 둔 것은 {@code rejected-2/} 처럼 옆에 남는다).
      */
-    public static void restore(Path backup) throws IOException {
+    public static void restore(Path backup, List<Path> allowedPaths) throws IOException {
         Map<String, String> m = ConfFile.readState(backup.resolve("manifest.properties"));
         if (m.isEmpty()) throw new IOException("no manifest in " + backup);
-        int count = Integer.parseInt(m.getOrDefault("count", "0"));
+        int count = checkManifest(m, allowedPaths);
         Path rejected = freeName(backup, "rejected");
         for (int i = 0; i < count; i++) {
             String n = String.valueOf(i);
@@ -167,6 +167,49 @@ public final class DataBackup {
         }
     }
 
+    /**
+     * 복원 전에 매니페스트를 믿을 수 있는지 본다 — 백업 폴더의 파일은 바뀌었을 수 있으므로, 복원이 옮기고 덮는 곳은 <b>지금 설정의</b>
+     * {@code backup.paths} 와 그 짝 파일뿐이고 사본은 백업 폴더의 {@code items/} 안에서만 읽는다. 하나라도 어긋나면 아무것도 건드리지 않고
+     * 거절한다. 경로 수를 돌려준다.
+     */
+    static int checkManifest(Map<String, String> m, List<Path> allowedPaths) throws IOException {
+        Set<Path> allowed = new java.util.HashSet<>();
+        for (Path p : allowedPaths) allowed.add(p.toAbsolutePath().normalize());
+        int count;
+        try {
+            count = Integer.parseInt(m.getOrDefault("count", "0"));
+        } catch (NumberFormatException e) {
+            throw new IOException("backup manifest: count is not a number");
+        }
+        if (count < 0 || count > allowed.size()) {
+            throw new IOException("backup manifest lists " + count + " path(s), backup.paths has " + allowed.size());
+        }
+        Set<Path> seen = new java.util.HashSet<>();
+        for (int i = 0; i < count; i++) {
+            String n = String.valueOf(i);
+            String raw = m.get("path." + n);
+            if (raw == null || raw.isBlank()) throw new IOException("backup manifest: path." + n + " is missing");
+            Path target = Path.of(raw).toAbsolutePath().normalize();
+            if (!allowed.contains(target)) {
+                throw new IOException("backup manifest: " + raw + " is not in backup.paths - not restoring");
+            }
+            if (!seen.add(target)) throw new IOException("backup manifest: " + raw + " is listed twice");
+            String kind = m.getOrDefault("kind." + n, "absent");
+            if (!Set.of("dir", "file", "absent").contains(kind)) throw new IOException("backup manifest: unknown kind " + kind);
+            String stored = "items/" + n + "/" + name(target);
+            if (!stored.equals(m.get("stored." + n))) {
+                throw new IOException("backup manifest: stored." + n + " must be " + stored);
+            }
+            for (String c : m.getOrDefault("companions." + n, "").split(",")) {
+                if (c.isBlank()) continue;
+                if (COMPANION_SUFFIXES.stream().noneMatch(sfx -> c.equals(name(target) + sfx))) {
+                    throw new IOException("backup manifest: " + c + " is not a companion of " + name(target));
+                }
+            }
+        }
+        return count;
+    }
+
     /** 확정된 백업 중 최근 {@code keep} 개와 {@code protect} 를 남기고 지운다. 끝나지 않은 {@code .part} 도 지운다. 지운 이름을 돌려준다. */
     public static List<String> prune(Path root, int keep, Set<Path> protect) throws IOException {
         if (!Files.isDirectory(root)) return List.of();
@@ -181,7 +224,10 @@ public final class DataBackup {
                 }
             }
         }
-        done.sort(Comparator.comparing(DataBackup::createdAt).reversed());
+        // 만든 시각은 폴더마다 한 번만 읽는다 — 정렬 비교마다 매니페스트를 다시 읽지 않게
+        Map<Path, Instant> created = new java.util.HashMap<>();
+        for (Path d : done) created.put(d, createdAt(d));
+        done.sort(Comparator.comparing(created::get, Comparator.reverseOrder()));
         for (int i = Math.max(1, keep); i < done.size(); i++) {
             Path d = done.get(i);
             if (protect.contains(d)) continue;

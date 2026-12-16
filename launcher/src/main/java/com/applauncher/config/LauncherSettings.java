@@ -104,7 +104,7 @@ public record LauncherSettings(
         for (Path p : paths) {
             List<String> who = FilePermissions.othersWhoCanWrite(p);
             if (!who.isEmpty()) {
-                out.add(p + " can be changed by " + String.join(", ", who) + " — app settings run commands (java.opts, cmd: hooks), "
+                out.add(p + " can be changed by " + String.join(", ", who) + " - app settings run commands (java.opts, cmd: hooks), "
                         + "so only the launcher's service account should write there (docs/INSTALLATION.md)");
             }
         }

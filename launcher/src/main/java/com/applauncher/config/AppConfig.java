@@ -2,6 +2,7 @@ package com.applauncher.config;
 
 import java.net.URI;
 import java.nio.file.Path;
+import java.security.PublicKey;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -64,9 +65,14 @@ public record AppConfig(
         public static final Schedule MANUAL = new Schedule("manual", null, null);
     }
 
+    /**
+     * @param githubDownloadHosts 내려받기가 리다이렉트되어 갈 수 있는 호스트 — 정확한 이름 또는 {@code *.example.com}(그 아래 이름 전부).
+     *                            API 호스트는 늘 허용한다
+     * @param signatureKey        릴리즈 서명을 확인할 공개키({@code update.signature.public-key}). null 이면 서명을 요구하지 않는다
+     */
     public record Update(UpdateSource source, String githubRepo, String githubAsset, String githubTokenEnv,
-                         URI githubApiBase, Path folder, String folderAsset, Schedule check, boolean autoApply,
-                         int keepVersions, boolean verifyBuildInfo, long maxBytes) {
+                         URI githubApiBase, List<String> githubDownloadHosts, Path folder, String folderAsset, Schedule check,
+                         boolean autoApply, int keepVersions, boolean verifyBuildInfo, long maxBytes, PublicKey signatureKey) {
     }
 
     /**

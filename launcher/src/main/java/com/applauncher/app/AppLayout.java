@@ -8,7 +8,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -86,12 +89,41 @@ public final class AppLayout {
         return versionsDir().resolve(version).resolve(cfg.run().jarFileName(version));
     }
 
-    /** 지금 버전(포인터). 없거나 이상한 값이면 비어 있다. */
+    /**
+     * 지금 버전(포인터). 없거나 이상한 값이면 비어 있다. 상태 API·상태 파일·기동마다 불리므로, 파일의 수정 시각과 크기가 그대로면
+     * 지난번에 읽은 값을 쓴다(사람이 고쳐도 시각이 바뀌므로 알아챈다).
+     */
     public Optional<String> current() throws IOException {
-        if (!Files.isRegularFile(pointer())) return Optional.empty();
-        String v = Files.readString(pointer(), StandardCharsets.UTF_8).strip();
-        return Version.isSafeFolderName(v) ? Optional.of(v) : Optional.empty();
+        FileStamp now = FileStamp.of(pointer());
+        Cached<Optional<String>> c = currentCache;
+        if (c != null && java.util.Objects.equals(c.stamp(), now)) return c.value();
+        Optional<String> v = Optional.empty();
+        if (now != null) {
+            String text = Files.readString(pointer(), StandardCharsets.UTF_8).strip();
+            if (Version.isSafeFolderName(text)) v = Optional.of(text);
+        }
+        currentCache = new Cached<>(now, v);
+        return v;
     }
+
+    /** 파일이 바뀌었는지 보는 값 — 없으면 null. */
+    private record FileStamp(FileTime modified, long size) {
+        static FileStamp of(Path p) throws IOException {
+            try {
+                BasicFileAttributes a = Files.readAttributes(p, BasicFileAttributes.class);
+                return a.isRegularFile() ? new FileStamp(a.lastModifiedTime(), a.size()) : null;
+            } catch (NoSuchFileException e) {
+                return null;
+            }
+        }
+    }
+
+    /** {@code stamp} 일 때 읽은 {@code value} — stamp 가 null 이면 "파일 없음" 일 때의 값. */
+    private record Cached<T>(FileStamp stamp, T value) {
+    }
+
+    private volatile Cached<Optional<String>> currentCache;
+    private volatile Cached<String> fixedJarVersionCache;
 
     /** 포인터를 바꾼다 — 임시 파일에 쓰고 원자적으로 이름을 바꾼다. */
     public void setCurrent(String version) throws IOException {
@@ -100,6 +132,8 @@ public final class AppLayout {
         Path tmp = home.resolve("current.txt.tmp");
         Files.writeString(tmp, version + "\n", StandardCharsets.UTF_8);
         ConfFile.moveReplacing(tmp, pointer());
+        // 같은 크기의 값으로 바꾸면 파일 시스템의 시각 해상도(FAT 2초 등) 안에서는 바뀐 줄 모를 수 있다 — 직접 바꾼 것은 바로 반영한다
+        currentCache = new Cached<>(FileStamp.of(pointer()), Optional.of(version));
     }
 
     /** 실행할 jar — 고정 경로이거나 포인터가 가리키는 버전. 없으면 비어 있다. */
@@ -112,8 +146,14 @@ public final class AppLayout {
     /** 표시용 버전. 고정 jar 는 jar 안의 정보로, 없으면 {@code unknown}. */
     public String runVersion() throws IOException {
         if (cfg.fixedJar()) {
-            String v = Files.isRegularFile(cfg.run().jarPath()) ? Jars.inspect(cfg.run().jarPath()).displayVersion() : null;
-            return v == null ? "unknown" : v;
+            // jar 를 여는 것은 비싸다 — jar 가 바뀌었을 때만 다시 읽는다
+            FileStamp now = FileStamp.of(cfg.run().jarPath());
+            Cached<String> c = fixedJarVersionCache;
+            if (c != null && java.util.Objects.equals(c.stamp(), now)) return c.value();
+            String v = now != null ? Jars.inspect(cfg.run().jarPath()).displayVersion() : null;
+            String shown = v == null ? "unknown" : v;
+            fixedJarVersionCache = new Cached<>(now, shown);
+            return shown;
         }
         return current().orElse("none");
     }

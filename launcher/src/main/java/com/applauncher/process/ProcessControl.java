@@ -118,7 +118,7 @@ public final class ProcessControl {
         boolean requested = false;
         if (cfg.shutdown().url() != null) requested = requestShutdown(cfg.shutdown().url(), appToken, cfg.id());
         if (!requested) {
-            if (WINDOWS) Log.warn(cfg.id(), "no graceful shutdown on Windows without shutdown.url — the process is terminated");
+            if (WINDOWS) Log.warn(cfg.id(), "no graceful shutdown on Windows without shutdown.url - the process is terminated");
             p.handle().destroy();
         }
         if (waitExit(p.handle(), cfg.shutdown().timeout())) {
@@ -127,7 +127,7 @@ public final class ProcessControl {
             });
             return requested || !WINDOWS;
         }
-        Log.warn(cfg.id(), "did not stop within " + cfg.shutdown().timeout().toSeconds() + "s — killing the process tree");
+        Log.warn(cfg.id(), "did not stop within " + cfg.shutdown().timeout().toSeconds() + "s - killing the process tree");
         kill(p);
         return false;
     }
@@ -150,9 +150,9 @@ public final class ProcessControl {
             // 응답 전체를 제한한다 — 헤더만 보내고 멈춘 앱이 정지를(그리고 감독 루프를) 붙잡지 않게
             int status = HttpCalls.send(HTTP, b.build(), HttpResponse.BodyHandlers.discarding(), SHUTDOWN_REQUEST).statusCode();
             if (status / 100 == 2) return true;
-            Log.warn(app, "shutdown.url answered " + status + " — falling back to terminating the process");
+            Log.warn(app, "shutdown.url answered " + status + " - falling back to terminating the process");
         } catch (IOException | RuntimeException e) {
-            Log.warn(app, "shutdown.url failed (" + e + ") — falling back to terminating the process");
+            Log.warn(app, "shutdown.url failed (" + e + ") - falling back to terminating the process");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

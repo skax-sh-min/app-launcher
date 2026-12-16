@@ -170,12 +170,15 @@ app-launcher.token=                  # 비면 LAUNCHER_APP_TOKEN
 app-launcher.app-id=                 # 비면 LAUNCHER_APP_ID, 그 다음 spring.application.name
 app-launcher.base-path=/internal/launcher
 app-launcher.endpoints-enabled=true  # false면 stop-check/shutdown만 비활성화
+app-launcher.shutdown-delay-millis=300   # 종료 요청에 202를 보낸 뒤 종료를 시작하기까지
+# app-launcher.security-order=<정수>     # 스타터 보안 체인 순서. 기본 Ordered.HIGHEST_PRECEDENCE + 100
 ```
 
 `app-launcher.enabled=false`면 스타터 자동 설정 전체를 비활성화한다. `endpoints-enabled=false`는
 정지 확인·종료 endpoint만 비활성화하고 `LauncherClient`는 유지한다.
 
-앱이 Spring Security를 사용하면 스타터는 자체 endpoint 경로에 전용 보안 체인을 등록한다.
+앱이 Spring Security를 사용하면 스타터는 자체 endpoint 두 경로(`stop-check`, `shutdown`)에만 전용 보안 체인을
+등록한다. `/internal/launcher` 아래에 앱이 다른 endpoint를 두면 그 경로는 앱의 보안 규칙을 그대로 따른다.
 앱의 사용자 정의 필터가 모든 요청을 가로막는다면 `/internal/launcher/**` 경로를 해당 필터에서
 제외해야 한다. 스타터는 앱의 로그인 정책이나 관리자 권한을 대신 설정하지 않는다.
 
@@ -244,7 +247,7 @@ final class UpdateService {
 `restart()`는 이 앱의 재시작을 요청한다. 런처는 `202`를 돌려준 뒤 **5초 뒤** 이 앱만 정상 종료(`shutdown.url`)하고
 다시 띄운다 — 런처 자신은 재시작하지 않는다. 정지 확인(`StopGuard`)은 묻지 않으므로, 설정 저장처럼 마무리할 작업은 `restart()`
 호출 전에 끝낸다. 5초 안에 브라우저에 응답을 돌려주고, 화면은 연결 끊김 뒤 재연결을 처리한다. 30초 안에 다시 요청하면 `429`,
-`app-api.allow-restart=false`면 `403`이다.
+`app-api.allow-restart=false`면 `403`이다. 그 5초 사이에 관리자가 앱을 멈췄거나 업데이트가 시작됐으면 재시작하지 않는다.
 
 `check()`·`apply()`·`cancel()`·`restart()`가 거절되거나 런처에 연결하지 못하면 `LauncherException`이
 발생할 수 있다. HTTP 응답은 예외의 `status()`와 설명 메시지를 사용해 앱의 API 응답으로

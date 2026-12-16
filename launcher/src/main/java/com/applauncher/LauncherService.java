@@ -65,7 +65,7 @@ public final class LauncherService {
         port = api.start(settings.apiBind(), settings.apiPort());
         manager.setApiUrl(settings.localApiUrl(port));
         if (!isLoopback(settings.apiBind())) {
-            Log.warn(null, "api.bind=" + settings.apiBind() + " is not a loopback address — the API has no TLS");
+            Log.warn(null, "api.bind=" + settings.apiBind() + " is not a loopback address - the API has no TLS");
         }
         Log.info(null, "management API on " + settings.apiBind() + ":" + port);
         manager.startAll(true);

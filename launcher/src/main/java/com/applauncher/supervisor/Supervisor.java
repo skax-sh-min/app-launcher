@@ -88,6 +88,8 @@ public final class Supervisor {
     private volatile boolean desiredStopped;
     private volatile String lockProblem;
     private Instant nextHealthAt = Instant.EPOCH;
+    /** health 를 묻는 중인 프로세스 — 결과가 돌아오기 전에 또 묻지 않게. */
+    private AppProcess healthFor;
     private Instant nextCheckAt;
     private volatile boolean exitLoop;
     private volatile boolean shuttingDown;
@@ -206,6 +208,15 @@ public final class Supervisor {
         return lastManualCheck;
     }
 
+    /** 마지막으로 끝난 확인(어떤 이유로든)의 시각. 아직 없으면 null. */
+    Instant lastCheckedAt() {
+        return checkedAt;
+    }
+
+    String lastCheckError() {
+        return checkError;
+    }
+
     // ═════════════════════════ 루프 ═════════════════════════
 
     private void loop() {
@@ -303,7 +314,7 @@ public final class Supervisor {
         // 업데이트가 이미 앱을 멈췄으면 이전 버전을 다시 띄운다 — start.on-launcher-start=false 여도(DESIGN §7.9)
         boolean stoppedByUpdate = STOPPED_BY_UPDATE.contains(stage) && Boolean.parseBoolean(j.getOrDefault("wasRunning", "true"));
         if (stoppedByUpdate && proc == null && !desiredStopped && cfg.enabled()) {
-            Log.info(cfg.id(), "starting the previous version again — the interrupted update had stopped it");
+            Log.info(cfg.id(), "starting the previous version again - the interrupted update had stopped it");
             submit(this::doStart);
         }
     }
@@ -359,13 +370,29 @@ public final class Supervisor {
         doStart();
     }
 
+    /**
+     * 앱이 요청한 재시작 — 요청을 받고 {@code APP_RESTART_DELAY} 뒤에 온다. 그 사이 관리자가 멈췄거나(멈춘 앱을 되살리지 않는다), 프로세스가
+     * 없어졌거나, 업데이트가 시작됐으면 하지 않고 로그만 남긴다.
+     */
+    void doRestartRequestedByApp() {
+        if (busy) {
+            Log.info(cfg.id(), "restart requested by the app skipped - an update started meanwhile");
+            return;
+        }
+        if (desiredStopped || proc == null) {
+            Log.info(cfg.id(), "restart requested by the app skipped - the app was stopped meanwhile (" + state.lower() + ")");
+            return;
+        }
+        doRestart();
+    }
+
     /** 선행 앱의 상태 변화 — {@code depends-on.on-failure}. */
     void onDependencyChanged(String dep, boolean up) {
         OnDependencyFailure policy = cfg.deps().onFailure();
         if (busy) return;
         if (!up) {
             if (policy == OnDependencyFailure.STOP && proc != null) {
-                Log.info(cfg.id(), "dependency " + dep + " is down — stopping (depends-on.on-failure=stop)");
+                Log.info(cfg.id(), "dependency " + dep + " is down - stopping (depends-on.on-failure=stop)");
                 ProcessControl.stop(cfg, proc, runningToken);
                 proc = null;
                 dependencyHold = true;
@@ -379,7 +406,7 @@ public final class Supervisor {
         }
         if (policy == OnDependencyFailure.RESTART && bouncedDeps.remove(dep) && proc != null
                 && (state == AppState.RUNNING || state == AppState.UNHEALTHY)) {
-            Log.info(cfg.id(), "dependency " + dep + " is back — restarting (depends-on.on-failure=restart)");
+            Log.info(cfg.id(), "dependency " + dep + " is back - restarting (depends-on.on-failure=restart)");
             ProcessControl.stop(cfg, proc, runningToken);
             proc = null;
             spawn();
@@ -430,14 +457,7 @@ public final class Supervisor {
             return;
         }
         if (cfg.health().url() != null) {
-            if (!now.isBefore(nextHealthAt)) {
-                lastHealth = HealthChecker.check(cfg.health().url(), cfg.health().timeout());
-                nextHealthAt = Instant.now().plus(min(cfg.health().interval(), Duration.ofSeconds(1)));
-                if (lastHealth.ok()) {
-                    becomeRunning();
-                    return;
-                }
-            }
+            if (!now.isBefore(nextHealthAt)) startHealthCheck();
         } else if (Duration.between(startedAt, now).compareTo(cfg.health().readyDelay()) >= 0) {
             becomeRunning();
             return;
@@ -462,18 +482,58 @@ public final class Supervisor {
             return;
         }
         if (cfg.health().url() == null || now.isBefore(nextHealthAt)) return;
-        lastHealth = HealthChecker.check(cfg.health().url(), cfg.health().timeout());
-        nextHealthAt = Instant.now().plus(cfg.health().interval());
-        if (lastHealth.ok()) {
+        startHealthCheck();
+    }
+
+    /**
+     * health 요청을 루프 밖(가상 스레드)에서 보낸다 — 느린 앱이 이 앱의 중지·재시작·업데이트 명령을 {@code health.timeout} 만큼 붙잡지
+     * 않게. 결과는 루프로 돌아와 {@link #onHealth} 가 처리한다. 지금 프로세스에 대해 이미 묻는 중이면 또 묻지 않는다.
+     */
+    private void startHealthCheck() {
+        AppProcess p = proc;
+        if (p == null || healthFor == p) return;
+        healthFor = p;
+        Thread.ofVirtual().name("health-" + cfg.id()).start(() -> {
+            HealthChecker.Result r = HealthChecker.check(cfg.health().url(), cfg.health().timeout());
+            submit(() -> onHealth(p, r));
+        });
+    }
+
+    /**
+     * health 결과(루프에서). 그 사이 프로세스가 바뀌었거나(중지·재시작) 죽었으면 버린다. 업데이트를 준비하는 동안(받기·검증·정지 확인 대기 —
+     * 앱은 그대로 돈다)에도 평소처럼 처리한다: 결과를 버리면 다음 확인 시각이 그대로라 tick 마다 다시 묻게 되고, 대기 중에 멈춘 앱도 알아채지 못한다.
+     */
+    private void onHealth(AppProcess p, HealthChecker.Result r) {
+        if (healthFor == p) healthFor = null;
+        if (p != proc || !p.alive()) return;   // 죽은 프로세스는 다음 tick 이 크래시로 다룬다
+        switch (state) {
+            case STARTING -> {
+                lastHealth = r;
+                nextHealthAt = Instant.now().plus(min(cfg.health().interval(), Duration.ofSeconds(1)));
+                if (r.ok()) becomeRunning();
+            }
+            case RUNNING, UNHEALTHY -> {
+                lastHealth = r;
+                nextHealthAt = Instant.now().plus(cfg.health().interval());
+                runningHealthResult(r);
+            }
+            default -> {
+                // 그 사이 멈췄다
+            }
+        }
+    }
+
+    private void runningHealthResult(HealthChecker.Result r) {
+        if (r.ok()) {
             consecutiveFailures = 0;
             if (state == AppState.UNHEALTHY) setState(AppState.RUNNING, "healthy again");
             return;
         }
         consecutiveFailures++;
         if (consecutiveFailures < cfg.health().failureThreshold()) return;
-        String why = "health failed " + consecutiveFailures + " times (" + lastHealth.error() + ")";
+        String why = "health failed " + consecutiveFailures + " times (" + r.error() + ")";
         if (cfg.health().onFailure() == OnHealthFailure.RESTART) {
-            Log.warn(cfg.id(), why + " — restarting");
+            Log.warn(cfg.id(), why + " - restarting");
             ProcessControl.stop(cfg, proc, runningToken);
             proc = null;
             crash("health-failed");
@@ -492,7 +552,7 @@ public final class Supervisor {
             writeState();
             return;
         }
-        crash(code.isPresent() ? "exited with code " + code.getAsInt() : "exited (exit code unknown — adopted process)");
+        crash(code.isPresent() ? "exited with code " + code.getAsInt() : "exited (exit code unknown - adopted process)");
     }
 
     private void crash(String why) {
@@ -503,10 +563,10 @@ public final class Supervisor {
         }
         if (crashes.size() >= cfg.restart().crashLimit()) {
             setState(AppState.FAILED, "crashed " + crashes.size() + " times within " + Durations.format(cfg.restart().crashWindow())
-                    + " (last: " + why + ") — start it manually");
+                    + " (last: " + why + ") - start it manually");
         } else {
             restartAt = now.plus(cfg.restart().delay());
-            setState(AppState.RESTARTING, why + " — restarting in " + Durations.format(cfg.restart().delay()));
+            setState(AppState.RESTARTING, why + " - restarting in " + Durations.format(cfg.restart().delay()));
         }
         writeState();
     }
@@ -545,7 +605,7 @@ public final class Supervisor {
         }
         Optional<Path> found = findBootstrapJar();
         if (found.isEmpty()) {
-            setState(AppState.FAILED, "no version installed — put " + cfg.run().jarName() + " in " + layout.home() + " or apply an update");
+            setState(AppState.FAILED, "no version installed - put " + cfg.run().jarName() + " in " + layout.home() + " or apply an update");
             return Optional.empty();
         }
         String v = versionFromName(found.get().getFileName().toString());
@@ -638,7 +698,7 @@ public final class Supervisor {
         checkWaiters.forEach(w -> w.complete(null));
         checkWaiters.clear();
         if (error == null && cfg.update().autoApply() && available() && !busy && depsRunning()) {
-            Log.info(cfg.id(), "update.apply=auto — applying " + found.version());
+            Log.info(cfg.id(), "update.apply=auto - applying " + found.version());
             startUpdate(found, false);
         }
     }
@@ -779,7 +839,7 @@ public final class Supervisor {
             if (p == null || !p.alive()) return null;                // 앱이 이미 멈췄다 — 물을 상대가 없다
             StopChecker.Answer a = StopChecker.ask(sc.url(), j.get("version"), runningToken, cfg.health().timeout());
             if (a.ready()) {
-                if (!first) Log.info(cfg.id(), "the app is ready to stop — continuing the update");
+                if (!first) Log.info(cfg.id(), "the app is ready to stop - continuing the update");
                 return null;
             }
             if (first || !a.reason().equals(lastReason)) {
@@ -915,7 +975,7 @@ public final class Supervisor {
         deleteJob();
         busy = false;
         crashes.clear();
-        Log.info(cfg.id(), "version " + v + " is healthy — update complete");
+        Log.info(cfg.id(), "version " + v + " is healthy - update complete");
         if (!Boolean.parseBoolean(j.getOrDefault("wasRunning", "true"))) {
             ProcessControl.stop(cfg, proc, runningToken);
             proc = null;
@@ -931,7 +991,7 @@ public final class Supervisor {
         busy = true;
         String v = j.get("version");
         String prev = j.getOrDefault("previous", "");
-        Log.warn(cfg.id(), "version " + v + " did not become healthy (" + why + ") — rolling back");
+        Log.warn(cfg.id(), "version " + v + " did not become healthy (" + why + ") - rolling back");
         setState(AppState.UPDATING, "rolling back " + v);
         j.put("rollbackReason", why);
         stage(j, "rolling-back");
@@ -944,7 +1004,11 @@ public final class Supervisor {
         String backup = j.getOrDefault("backup", "none");
         if (!backup.equals("none") && !backup.isBlank()) {
             try {
-                DataBackup.restore(Path.of(backup));
+                // 작업 기록의 백업 위치도 확인한다 — 이 앱의 backup.dir 바로 아래 폴더만 복원에 쓴다
+                Path b = Path.of(backup).toAbsolutePath().normalize();
+                Path root = cfg.backup().dir().toAbsolutePath().normalize();
+                if (!root.equals(b.getParent())) throw new IOException(backup + " is not a backup under backup.dir " + root);
+                DataBackup.restore(b, cfg.backup().paths());
                 restore = "ok";
                 Log.info(cfg.id(), "data restored from " + backup + " (the new version's data is kept under rejected/)");
             } catch (IOException | RuntimeException e) {
@@ -967,7 +1031,7 @@ public final class Supervisor {
             deleteJob();
             busy = false;
             setState(AppState.FAILED, "restore-failed: update to " + v + " failed (" + why + ") and its data could not be restored from "
-                    + backup + " — fix the data, then start");
+                    + backup + " - fix the data, then start");
             writeState();
             return;
         }
@@ -1154,7 +1218,7 @@ public final class Supervisor {
             m.put("home", layout.home().toString());
             m.put("crashesInWindow", crashes.size());
             m.put("restartAt", state == AppState.RESTARTING && restartAt != null ? restartAt.toString() : null);
-            m.put("logFile", p == null || p.logFile() == null ? latestLogFile() : p.logFile().toString());
+            m.put("logFile", logFilePath());
             m.put("update", updateStatus(false, false));
         }
         return m;
@@ -1200,6 +1264,12 @@ public final class Supervisor {
         m.put("canCheck", canCheck);
         m.put("canApply", canApply);
         return m;
+    }
+
+    /** 지금 프로세스의 출력 파일, 없으면 가장 최근 것 — 로그 API 가 상태 전체를 만들지 않고 부른다. 없으면 null. */
+    String logFilePath() {
+        AppProcess p = proc;
+        return p == null || p.logFile() == null ? latestLogFile() : p.logFile().toString();
     }
 
     private String latestLogFile() {
