@@ -4,21 +4,58 @@
 앱과 런처는 별개의 프로세스다 — 런처가 재시작돼도 앱은 계속 돌고, 다시 뜬 런처가 그 앱에 다시 붙는다.
 
 - Java 21, **런타임 의존성 없음**(JDK 만 — HTTP 서버·JSON·cron 까지 직접 구현, 테스트에만 JUnit)
-- 설계와 결정 근거: [docs/DESIGN.md](docs/DESIGN.md)
-- 설치·서비스 등록 절차: [docs/INSTALLATION.md](docs/INSTALLATION.md)
-- 타깃 앱 개발자를 위한 API 계약: [docs/TARGET-APP-API.md](docs/TARGET-APP-API.md)
-- 타 Java 앱의 연동 절차: [docs/JAVA-APP-INTEGRATION.md](docs/JAVA-APP-INTEGRATION.md)
-- 릴리즈 절차와 로컬 실행 스크립트(`scripts/`): [docs/RELEASE.md](docs/RELEASE.md)
+
+| 문서 | 누구에게 · 무엇 |
+|---|---|
+| [docs/INSTALLATION.md](docs/INSTALLATION.md) | 운영자 — 설치, 런처·앱 설정, 수동 실행, OS 서비스 등록(systemd · WinSW), 업그레이드 |
+| [docs/RELEASE.md](docs/RELEASE.md) | 관리자 — 릴리즈 만들기·게시(`scripts/release`), 릴리즈 전 로컬 실행(`scripts/run_by_jar`) |
+| [docs/TARGET-APP-API.md](docs/TARGET-APP-API.md) | 앱 개발자 — 앱이 구현할 HTTP 계약과 앱이 부르는 런처 API |
+| [docs/JAVA-APP-INTEGRATION.md](docs/JAVA-APP-INTEGRATION.md) | Java 앱 개발자 — 연동 라이브러리 추가와 앱 코드 연동 |
+| [docs/DESIGN.md](docs/DESIGN.md) | 설계와 결정 근거, 설정 키 전체와 기본값 |
+
+## 설치 (요약)
+
+자세한 절차는 [INSTALLATION.md](docs/INSTALLATION.md).
+
+1. Java 21 을 준비하고, GitHub 릴리즈의 `app-launcher-<버전>-install.zip` 을 설치 폴더(예: `C:\services\app-launcher`, `/opt/app-launcher`)에 푼다.
+2. `.\launcher.cmd --install`(Linux/macOS: `./launcher.sh --install`) — `launcher.properties`, `apps/`, `logs/` 를 만든다. 있는 파일은 덮어쓰지 않는다.
+3. 앱마다 `apps/<id>.properties` 를 쓴다 — 직접 쓰거나 `--add-app` 으로 초안을 만든다([앱 등록](#앱-등록--최소-설정)).
+4. `--validate` 로 설정을 검사하고 `--run` 으로 포그라운드에서 띄워 본다.
+5. OS 서비스로 등록한다 — Linux 는 systemd, Windows 는 WinSW([examples/](examples/)).
+
+런처를 새 버전으로 바꿀 때는 서비스를 멈추고 `app-launcher-<새 버전>.jar` 를 설치 폴더에 둔 뒤 다시 시작한다. 기본 설정
+(`on-shutdown=leave-running`)이면 앱은 그동안 계속 돌고 새 런처가 다시 붙는다. 감싸기 스크립트는 폴더에서 버전이 가장 높은 jar 를 고른다. 런처는 자기 자신을 업데이트하지 않는다.
+
+## 릴리즈 (요약)
+
+자세한 절차와 문제 해결은 [RELEASE.md](docs/RELEASE.md). 릴리즈는 이 PC 에서 스크립트로 만들어 GitHub 릴리즈로 게시한다(GitHub Actions 없음).
+
+```
+scripts\release.cmd [X.Y.Z] [옵션]      # Windows (Git for Windows 의 bash 로 release.sh 를 실행)
+sh scripts/release.sh [X.Y.Z] [옵션]    # Linux · macOS · Git Bash
+```
+
+- 버전을 생략하면 pom 버전에서 `-SNAPSHOT` 을 뗀 값으로 릴리즈하고, 끝나면 세 pom(`pom.xml`, `launcher/pom.xml` 의 parent,
+  `integration/pom.xml`)을 다음 `-SNAPSHOT` 으로 올린다.
+- 빌드·테스트 → 릴리즈 파일 검증 → 커밋·태그 `vX.Y.Z` → 푸시 → `gh` 로 게시. 게시 파일은 다섯 개다: 설치 ZIP, 런처 jar,
+  연동 라이브러리 jar·pom, `SHA256SUMS`. 파일은 `target/release/` 에 남는다.
+- 주요 옵션: `--build-only`(빌드·검증만, git 불변), `--no-publish`(로컬 커밋·태그까지), `--pr`(`main` 이 PR 만 받을 때),
+  `-st`(테스트 생략), `--next X.Y.Z-SNAPSHOT`, `--notes-file F`, `--any-branch`. 게시에는 로그인한 `gh`(GitHub CLI)가 필요하다 —
+  없으면 `--no-publish` 로 커밋·태그까지 만들고 푸시와 파일 업로드는 손으로 한다.
 
 ## 빌드
 
 Maven 다중 모듈이다 — 런처 본체(`launcher`)와 앱에 넣는 연동 라이브러리 하나(`integration`, [DESIGN §9.5](docs/DESIGN.md)).
+Maven 은 따로 설치하지 않아도 된다 — 프로젝트의 Maven Wrapper(`mvnw`, `mvnw.cmd`)가 고정된 버전을 받아 쓴다.
 
 ```
-./mvnw package          # 두 모듈 모두, 테스트 포함(런처 시나리오 약 1분)
-./mvnw package -DskipTests
-./mvnw install -DskipTests   # 라이브러리를 로컬 Maven 저장소(~/.m2)에 넣는다 — 앱이 의존성으로 쓰려면
+.\mvnw.cmd package                 # 두 모듈 모두, 테스트 포함(런처 시나리오 약 1분)
+.\mvnw.cmd package -DskipTests
+.\mvnw.cmd install -DskipTests     # 라이브러리를 로컬 Maven 저장소(~/.m2)에 넣는다 — 앱이 의존성으로 쓰려면
+.\mvnw.cmd package -pl launcher    # 런처만
 ```
+
+Linux/macOS 와 Git Bash 에서는 `.\mvnw.cmd` 대신 `sh ./mvnw` 를 쓴다(`mvnw` 에 실행 권한이 저장돼 있지 않다).
 
 | 산출물 | 무엇 |
 |---|---|
@@ -32,7 +69,7 @@ Maven 다중 모듈이다 — 런처 본체(`launcher`)와 앱에 넣는 연동 
 <dependency>
     <groupId>com.applauncher</groupId>
     <artifactId>app-launcher-integration</artifactId>
-    <version>0.1.0</version>
+    <version>0.1.1</version>
 </dependency>
 ```
 
@@ -72,21 +109,51 @@ class IndexingStopGuard implements StopGuard {          // 끊으면 안 되는 
 
 ## 실행
 
+설치 폴더에서는 감싸기 스크립트를 쓴다 — Windows 는 `launcher.cmd`, Linux/macOS 는 `./launcher.sh`. 인수는 그대로 jar 에 넘기고,
+`--home` 을 안 주면 스크립트가 있는 폴더를 home 으로 붙인다. `JAVA_HOME` 이 있으면 그 `java` 를 쓴다.
+아래 예는 Windows 이고, Linux/macOS 에서는 `.\launcher.cmd` 를 `./launcher.sh` 로 바꿔 읽는다.
+
 ```
-java -jar app-launcher.jar --validate --home DIR  # 설정만 검사
-java -jar app-launcher.jar --run --home DIR       # 서비스 본체 (OS 서비스가 띄운다)
-java -jar app-launcher.jar --ctl --home DIR status
-java -jar app-launcher.jar --ctl --home DIR start|stop|restart <id> [--cascade]
-java -jar app-launcher.jar --ctl --home DIR start|stop --all
-java -jar app-launcher.jar --ctl --home DIR update check|status <id>
-java -jar app-launcher.jar --ctl --home DIR update apply <id> --version X.Y.Z
-java -jar app-launcher.jar --ctl --home DIR logs <id> [--tail N]
-java -jar app-launcher.jar --add-app --home DIR   # 대화형 앱 설정 생성
+.\launcher.cmd --install                # home 기본 구조 만들기 (launcher.properties · apps/ · logs/)
+.\launcher.cmd --add-app                # 대화형으로 앱 설정 초안 만들기
+.\launcher.cmd --validate               # 설정만 검사하고 끝낸다
+.\launcher.cmd --run                    # 서비스 본체 — 포그라운드로 돈다 (OS 서비스가 이것을 띄운다)
+.\launcher.cmd --version
 ```
 
-감싸기 스크립트: Windows 는 `launcher.cmd --run`, Linux/macOS 는 `./launcher.sh --run` (`--ctl status` 등도 같다). `--home` 을 안 주면 스크립트가 있는 폴더가 home 이다.
-설치 ZIP을 푼 뒤 `launcher.cmd --install` 또는 `./launcher.sh --install`로 기본 디렉터리 구조를 만들고, `--add-app`으로 앱 설정 초안을 생성할 수 있다. 자세한 내용은 [설치 가이드](docs/INSTALLATION.md).
-기존 `run`, `ctl`, `add-app`, `validate` 명령도 호환성을 위해 계속 사용할 수 있다.
+`--ctl` 은 돌고 있는 런처의 관리 API(기본 `127.0.0.1:7070`)를 `launcher.token` 으로 부른다.
+
+```
+.\launcher.cmd --ctl status [id]
+.\launcher.cmd --ctl start|stop|restart <id>
+.\launcher.cmd --ctl stop <id> --cascade                     # 이 앱에 기대는(depends-on) 앱들을 먼저 멈춘 뒤 멈춘다
+.\launcher.cmd --ctl start|stop --all
+.\launcher.cmd --ctl update check|status|cancel <id>
+.\launcher.cmd --ctl update apply <id> --version X.Y.Z [--force]   # --force: 앱의 정지 확인을 기다리지 않는다
+.\launcher.cmd --ctl logs <id> [--tail N]                    # 앱 stdout 의 끝부분
+.\launcher.cmd --ctl rotate-app-token <id>                   # 앱 토큰 교체 — 그 앱을 재시작해야 새 토큰을 받는다
+```
+
+jar 를 직접 실행할 때는 `java -jar app-launcher-<버전>.jar <명령> [--home DIR]` 이다. 이때 `--home` 의 기본은 **현재 폴더**다.
+옛 이름 `run`, `ctl`, `add-app`, `validate`(앞의 `--` 없이)도 호환을 위해 받는다. 설정 검사부터 서비스 등록까지는
+[INSTALLATION.md §5–§8](docs/INSTALLATION.md).
+
+## 스크립트
+
+| 파일 | 용도 |
+|---|---|
+| `launcher.cmd` · `launcher.sh` | 설치 폴더용 감싸기. 같은 폴더의 `app-launcher-<버전>.jar` 중 버전이 가장 높은 것을 실행한다(`0.10.0` > `0.9.0`, `1.2.0` > `1.2.0-SNAPSHOT`). 설치 ZIP 에 들어 있다 |
+| `mvnw` · `mvnw.cmd` | Maven Wrapper — 빌드 |
+| `scripts/release.cmd` · `scripts/release.sh` | 릴리즈 빌드·검증·태그·게시 — [RELEASE.md](docs/RELEASE.md) |
+| `scripts/run_by_jar.cmd` · `scripts/run_by_jar.sh` | 릴리즈 전에 빌드한 런처를 설치 없이 띄워 본다. 런처 home 은 기본 `run/`(git 이 무시)이고, 첫 실행 때 `--install` 한다 — [RELEASE.md](docs/RELEASE.md#릴리즈-전-로컬에서-띄워-보기) |
+
+```
+scripts\run_by_jar.cmd -cb -st     # clean build(테스트 생략) 뒤 run\ 을 home 으로 --run
+sh scripts/run_by_jar.sh -b        # Linux · macOS · Git Bash — 빌드(테스트 포함) 뒤 실행
+```
+
+`run_by_jar` 옵션: `-b`/`--build`, `-cb`/`--clean-build`, `-st`/`--skip-test`(빌드와 함께만), `--home DIR`, `-h`/`--help`.
+같은 PC 에 런처 서비스가 이미 돌고 있으면 `run\launcher.properties` 의 `api.port` 를 바꾼다.
 
 ## 앱 등록 — 최소 설정
 
@@ -121,7 +188,7 @@ health.url=http://127.0.0.1:9000/health  # 없으면 health.ready-delay(기본 5
 를 불러 자기 설정 화면에 업데이트 카드를 그린다. 앱 토큰은 자기 앱의 `/update` 경로와 `/restart` 만 통과한다.
 업데이트를 쓰지 않는 앱도 `app-api.allow-restart=true` 면 토큰과 런처 주소를 받아 재시작을 요청할 수 있다.
 반대 방향으로, 런처가 앱에 보내는 정지 확인(`stop-check.url`)과 종료 요청(`shutdown.url`)에는 같은 앱 토큰이 `X-Launcher-Token` 으로
-붙고, 두 주소는 이 PC(루프백)만 받는다. 계약 전체와 남은 구현 차이는 [타깃 앱 API 참조](docs/TARGET-APP-API.md).
+붙고, 두 주소는 이 PC(루프백)만 받는다. 계약 전체는 [타깃 앱 API 참조](docs/TARGET-APP-API.md).
 
 ## 라이선스
 

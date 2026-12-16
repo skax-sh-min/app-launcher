@@ -43,7 +43,7 @@
 
 ## 스크립트로 릴리즈하기
 
-아래 예시는 pom 버전이 `0.1.1-SNAPSHOT` 일 때 `0.1.1` 을 릴리즈합니다. **첫 릴리즈**는 [시작 전 준비](#모든-경우에-공통--시작-전-준비)의 2번을 보세요. 명령은 저장소 루트에서 실행합니다.
+아래 예시는 pom 버전이 `0.1.1-SNAPSHOT` 일 때 `0.1.1` 을 릴리즈합니다 — 첫 릴리즈가 바로 이 경우입니다. 명령은 저장소 루트에서 실행합니다.
 
 | 환경 | 명령 |
 |---|---|
@@ -84,8 +84,8 @@
    ```
 2. pom 버전을 확인합니다. `0.1.1-SNAPSHOT` 이면 스크립트는 `-SNAPSHOT` 을 뗀 `0.1.1` 을 릴리즈하고, 끝나면 세 pom 을 `0.1.2-SNAPSHOT` 으로 올려 둡니다. 다른 버전으로 하려면 `scripts\release.cmd 0.2.0` 처럼 버전을 줍니다.
 
-   **첫 릴리즈:** 지금 pom 은 `-SNAPSHOT` 이 아닌 `0.1.0` 이라 버전을 꼭 적어야 합니다 — `scripts\release.cmd 0.1.0`. pom 이 이미 `0.1.0` 이므로 릴리즈 커밋 없이 **현재 커밋**에 태그 `v0.1.0` 을 붙이고 `0.1.1-SNAPSHOT` 으로 올립니다. 이 문서의 `0.1.1` 을 `0.1.0` 으로 바꿔 읽으세요.
-3. 문서의 버전 표기를 확인합니다. README · [JAVA-APP-INTEGRATION.md](JAVA-APP-INTEGRATION.md) · [TARGET-APP-API.md](TARGET-APP-API.md) · [INSTALLATION.md](INSTALLATION.md) 의 의존성 예시와 파일 이름(`0.1.0` 등)은 스크립트가 바꾸지 않습니다. 새 버전을 안내하려면 릴리즈 전에 따로 커밋해 둡니다.
+   **첫 릴리즈는 `0.1.1` 입니다**(`0.1.0` 은 내보내지 않았습니다). pom 이 `0.1.1-SNAPSHOT` 이므로 버전 없이 `scripts\release.cmd` 로 실행하면 됩니다. pom 이 `-SNAPSHOT` 이 아닌 릴리즈 버전 그대로라면 그 버전을 꼭 적어야 하고(예: `scripts\release.cmd 0.2.0`), 스크립트는 릴리즈 커밋 없이 **현재 커밋**에 태그를 붙인 뒤 다음 SNAPSHOT 으로 올립니다.
+3. 문서의 버전 표기를 확인합니다. README · [JAVA-APP-INTEGRATION.md](JAVA-APP-INTEGRATION.md) · [INSTALLATION.md](INSTALLATION.md) 의 의존성 예시와 파일 이름(`0.1.0` 등)은 스크립트가 바꾸지 않습니다. 새 버전을 안내하려면 릴리즈 전에 따로 커밋해 둡니다.
 4. (선택) 먼저 시험 빌드를 해 봅니다. git 은 건드리지 않고 `target\release\` 에 릴리즈 파일만 만듭니다:
    ```bash
    scripts\release.cmd --build-only
@@ -119,7 +119,7 @@
    ```bash
    scripts\release.cmd --no-publish
    ```
-2. 질문 셋에 `y`. 로컬 `main` 에 커밋 둘(첫 릴리즈면 하나)과 태그 `v0.1.1` 이 생기고, 스크립트가 남은 명령을 출력하고 멈춥니다. 출력되는 `gh …` 명령은 gh 가 없으니 건너뜁니다.
+2. 질문 셋에 `y`. 로컬 `main` 에 커밋 둘(pom 이 이미 릴리즈 버전이었으면 하나)과 태그 `v0.1.1` 이 생기고, 스크립트가 남은 명령을 출력하고 멈춥니다. 출력되는 `gh …` 명령은 gh 가 없으니 건너뜁니다.
 3. 푸시합니다:
    ```bash
    git push origin main
@@ -264,7 +264,7 @@ git status          # "nothing to commit, working tree clean" 이어야 함
 | `launcher/pom.xml` | `<parent>` 안의 `<artifactId>app-launcher-parent</artifactId>` 바로 다음 줄 |
 | `integration/pom.xml` | `<artifactId>app-launcher-integration</artifactId>` 바로 다음 줄 |
 
-첫 릴리즈처럼 pom 이 이미 `0.1.0` 이면 이 단계와 5단계의 릴리즈 커밋을 건너뜁니다.
+pom 이 이미 릴리즈 버전(`-SNAPSHOT` 없음)이면 이 단계와 5단계의 릴리즈 커밋을 건너뜁니다.
 
 **3. 테스트 포함 빌드**
 

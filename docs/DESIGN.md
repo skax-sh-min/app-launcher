@@ -685,7 +685,8 @@ Hook 은 업데이트 절차에 **앱별 추가 작업**을 끼우는 선택 기
 ```
 java -jar app-launcher.jar --run [--home DIR]         # 서비스 본체 (OS 서비스가 이걸 띄운다)
 java -jar app-launcher.jar --ctl status [id]
-java -jar app-launcher.jar --ctl start|stop|restart <id> [--cascade]
+java -jar app-launcher.jar --ctl start|stop|restart <id>
+java -jar app-launcher.jar --ctl stop <id> --cascade  # 기대는 앱들을 먼저 멈춘다(§5.6)
 java -jar app-launcher.jar --ctl start|stop --all
 java -jar app-launcher.jar --ctl update check|apply <id> [--version X] [--force]
 java -jar app-launcher.jar --ctl update cancel <id>

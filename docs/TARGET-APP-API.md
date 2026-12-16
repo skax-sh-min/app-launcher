@@ -3,8 +3,8 @@
 런처가 관리할 앱이 구현하는 HTTP API와 앱 서버가 호출할 수 있는 런처 API를 설명한다.
 기준은 [설계 문서](DESIGN.md) §5.2, §5.3, §6, §7.3, §7.6, §9.3이다.
 
-> **구현 상태**: 업데이트 절차 개정(정지 확인 · 런처의 데이터 백업 · `cmd:` hook)은 런처에 구현되어 있다. 아직 남은 차이는
-> [현재 구현과의 차이](#현재-구현과의-차이)에 적었다. 예전 `http:` 백업 hook과 `builtin:restore-sqlite`는 없앴다 — 지금 런처는
+> **구현 상태**: 이 문서의 계약은 런처에 구현되어 있다(정지 확인 · 런처의 데이터 백업 · `cmd:` hook 포함). 설계와 다르게
+> 구현된 종료 응답 처리는 [§3.3](#33-정상-종료)에 적었다. 예전 `http:` 백업 hook과 `builtin:restore-sqlite`는 없앴다 — 지금 런처는
 > 그런 설정을 설정 오류로 거절한다. 배포된 런처가 개정 전 버전이면 그 버전에서 확인한다.
 
 ## 1. 연동 범위
@@ -20,104 +20,13 @@
 Java 앱은 이 문서의 계약을 직접 구현하는 대신 연동 라이브러리 `app-launcher-integration`을 쓸 수 있다 — jar 하나에
 JDK 전용 클라이언트와 Spring Boot 자동 설정(스타터)이 함께 들어 있다([Java 앱 연동 가이드](JAVA-APP-INTEGRATION.md), [설계 문서](DESIGN.md) §9.5). 스타터는 정지 확인·종료 엔드포인트
 (`/internal/launcher/stop-check`, `/internal/launcher/shutdown`)와 보호 규칙, 앱용 API 클라이언트를 제공하고 앱은 "지금 바쁜가"만
-`StopGuard`로 알려 준다. 다른 언어·프레임워크의 앱은 아래 계약을 직접 구현한다.
+`StopGuard`로 알려 준다. 라이브러리를 받는 방법, 설정(`app-launcher.*`), 코드 예는 Java 앱 연동 가이드에 있다.
+다른 언어·프레임워크의 앱은 아래 계약을 직접 구현한다.
 
 앱이 구현하는 세 URL의 경로는 정해져 있지 않다. 운영자가 앱별 설정의 `health.url`,
 `stop-check.url`, `shutdown.url`에 실제 주소를 적는다. 앱은 런처 없이도 실행할 수 있어야 한다.
 `stop-check.url`과 `shutdown.url`은 앱 토큰을 싣고 가므로 같은 PC의 루프백 주소(`127.0.0.1`, `[::1]`, `localhost`)만
 받는다 — 그 밖의 주소면 런처가 그 앱을 설정 오류로 등록하지 않는다. `health.url`은 다른 주소도 된다.
-
-## Java 앱 연동 라이브러리
-
-Java 앱은 아래 라이브러리로 HTTP 계약을 직접 구현하지 않아도 된다. 다른 언어·프레임워크 앱은
-이 문서의 API 계약을 직접 구현한다.
-
-| Maven artifact | 용도 |
-|---|---|
-| `com.applauncher:app-launcher-integration` | `com.applauncher.client` — JDK 전용 앱용 API 클라이언트, 런처 요청 인증, `StopGuard`. `com.applauncher.spring` — Spring Boot 3·4 MVC 자동 설정(정지 확인·종료 엔드포인트와 보안, 자동 시험은 Boot 4.2 로만). 실행 의존성 없음 |
-
-공개 Maven 저장소에는 아직 없다. GitHub 릴리즈에 붙은 `app-launcher-integration-<버전>.jar` · `.pom` 두 파일([RELEASE.md](RELEASE.md))을
-— 직접 빌드했다면 `./mvnw package -DskipTests` 로 만든 jar 와 `integration/pom.xml` 을 — 앱 저장소의
-파일 기반 Maven 저장소(`libs/maven/com/applauncher/app-launcher-integration/<버전>/` — pom 의 `<repositories>` 에
-`file://${project.basedir}/libs/maven`)에 넣거나, 개발 중이면 `./mvnw install` 로 로컬 저장소에 넣는다. pom 에 부모·BOM 가져오기가 없어
-두 파일 외에 받을 것이 없다. 현재 버전은 `0.1.0`이다. 아래는 의존성 예다.
-
-```xml
-<dependency>
-    <groupId>com.applauncher</groupId>
-    <artifactId>app-launcher-integration</artifactId>
-    <version>0.1.0</version>
-</dependency>
-```
-
-스타터를 쓰면 기본적으로 아래 앱 엔드포인트가 생성된다. 런처 설정의 URL도 이 주소와 일치시킨다.
-여기서 `8080`은 **타깃 앱의 포트**다. 런처 자체 관리 API는 기본 `http://127.0.0.1:7070`이며
-별도의 포트 설정을 사용한다.
-
-```properties
-stop-check.url=http://127.0.0.1:8080/internal/launcher/stop-check
-shutdown.url=http://127.0.0.1:8080/internal/launcher/shutdown
-```
-
-각 작업마다 `StopGuard` 빈을 등록해 정지하면 안 되는 이유를 돌려준다. 여러 guard가 있으면
-모두 확인하며, 첫 번째 바쁨 사유가 응답에 쓰인다. guard가 예외를 던져도 안전을 확인할 수 없는
-상태이므로 런처에 `ready:false`를 반환한다.
-
-```java
-@Component
-class IndexingStopGuard implements StopGuard {
-    @Override
-    public Optional<String> busyReason() {
-        return indexing.running()
-                ? Optional.of("문서 인덱싱 중")
-                : Optional.empty();
-    }
-}
-```
-
-스타터는 `LauncherClient` 빈도 제공한다. 앱의 관리자 전용 서버 엔드포인트에서 주입해 사용하면
-업데이트 UI가 런처와 직접 통신하지 않는다.
-
-```java
-LauncherClient.Status status = launcherClient.status(); // 30초 캐시
-if (status.mode() == LauncherClient.Mode.OK && status.update() != null
-        && status.update().available() && status.update().canApply()) {
-    launcherClient.apply(status.update().latest());
-}
-
-// 사용자 동작에 연결할 호출
-launcherClient.refresh(); // 캐시를 무시하고 상태를 다시 조회
-launcherClient.check();   // 런처에 즉시 업데이트 확인 요청
-launcherClient.cancel();  // 정지 확인 대기 중인 적용 요청 취소
-launcherClient.restart(); // 설정 변경 적용 — 런처가 5초 뒤 이 앱을 재시작
-```
-
-`status()`와 `refresh()`는 `Mode`(`OFF`, `UNMANAGED`, `CONFIG_ERROR`, `UNREACHABLE`,
-`OK`)를 통해 런처 연결 상태를 전달하며 런처에 연결하지 못해도 예외를 던지지 않는다.
-`check()`·`apply()`·`cancel()`·`restart()`가 거절되거나 실패하면 `LauncherException`을 던진다.
-주소는 루프백만 허용하며, 설정 오류가 있거나 런처로 실행되지 않은 경우 외부 요청을 하지 않는다.
-`check()`는 최대 35초, `apply()`는 최대 40초까지 기다릴 수 있다.
-
-앱 설정은 `app-launcher.*`를 사용한다. 비어 있는 URL·토큰·앱 ID는 런처가 전달한 환경변수로
-대체되며, 앱 ID는 `LAUNCHER_APP_ID`, 이어서 `spring.application.name` 순으로 결정된다.
-`app-launcher.url`과 `LAUNCHER_API_URL`은 앱의 정지 확인·종료 주소가 아니라 **런처 API의 기본 주소**다.
-런처 설정의 `api.bind`·`api.port` 기본값은 각각 `127.0.0.1`·`7070`이다. 기본 설치라면 주소는
-`http://127.0.0.1:7070`이고, 앱 실행 시에는 런처가 실제 bind 주소와 포트를 `LAUNCHER_API_URL`로 전달한다.
-따라서 런처 포트를 변경했다면 환경변수를 우선 사용하거나 `app-launcher.url`에 실제 주소를 설정한다.
-
-```properties
-app-launcher.enabled=true
-app-launcher.url=                         # 비면 LAUNCHER_API_URL
-app-launcher.token=                       # 비면 LAUNCHER_APP_TOKEN
-app-launcher.app-id=                      # 비면 LAUNCHER_APP_ID, 그 다음 spring.application.name
-app-launcher.base-path=/internal/launcher
-app-launcher.endpoints-enabled=true       # false면 앱 엔드포인트만 끄고 LauncherClient는 유지
-```
-
-`LauncherClient`는 런처 URL이 루프백이 아닐 때 토큰이 다른 호스트로 전송되지 않도록 호출을
-거부한다. 스타터는 Spring Security가 있으면 자체 엔드포인트 경로만 처리하는 전용 보안 체인을
-등록한다. 앱 자체 필터가 해당 경로를 차단하면 앱 쪽 필터에서도 `/internal/launcher/**`를
-허용해야 한다. 화면이나 앱별 관리자 권한 검사는 스타터가 제공하지 않으므로 앱이 구현한다.
 
 ## 2. 실행 시 전달되는 환경변수
 
@@ -125,7 +34,7 @@ app-launcher.endpoints-enabled=true       # false면 앱 엔드포인트만 끄�
 |---|---|
 | `LAUNCHER_APP_ID` | 등록된 앱 ID. 앱용 API의 `{id}`로 사용 |
 | `LAUNCHER_APP_VERSION` | 실행 중인 앱 버전. 정보용 |
-| `LAUNCHER_API_URL` | 앱용 API의 기본 URL. `app-api.enabled=true`이고 업데이트가 활성화되었거나 `app-api.allow-restart=true`일 때 전달 |
+| `LAUNCHER_API_URL` | 앱용 API의 기본 URL. `app-api.enabled=true`이고 업데이트가 활성화되었거나 `app-api.allow-restart=true`일 때 전달. 런처의 실제 bind 주소와 포트로 만든다(기본 `http://127.0.0.1:7070`, `api.bind`가 `0.0.0.0`이면 `127.0.0.1`). 앱 자신의 포트나 정지 확인·종료 주소와는 별개다 |
 | `LAUNCHER_APP_TOKEN` | 앱별 토큰. 앱용 API 호출과 정지 확인·종료 요청 인증에 사용 |
 
 업데이트를 사용하지 않아도 `shutdown.url`이 설정되어 있거나 `app-api.allow-restart=true`이면 토큰이 전달된다.
@@ -145,8 +54,7 @@ app-launcher.endpoints-enabled=true       # false면 앱 엔드포인트만 끄�
 - 두 API에서 `X-Launcher-Token`을 `LAUNCHER_APP_TOKEN`과 상수 시간으로 비교한다.
   앱 토큰이 설정되지 않았거나 연동이 꺼져 있으면 엔드포인트가 없는 것처럼 `404`를 반환한다.
   토큰이 틀렸거나 루프백 직접 연결이 아니거나 프록시를 거친 요청이면 `403`을 반환하고 동작하지 않는다.
-- 상태 확인은 토큰 없이 응답해도 된다. 현재 구현은 토큰을 보내지 않으므로 인증 없는
-  liveness URL이 필요하다.
+- 런처는 상태 확인에 토큰을 보내지 않는다. `health.url`은 인증 없이 응답해야 한다.
 - 정지 확인의 요청별 제한은 `health.timeout`(기본 3초)이고, 헤더뿐 아니라 본문까지 그 안에 보내야 한다. 전체 대기 시간인
   `stop-check.timeout`이나 종료 대기 시간인 `shutdown.timeout`과 다르다. 종료 요청은 응답 전체를 5초 안에 보내야 한다.
 
@@ -222,7 +130,10 @@ X-Launcher-Token: <LAUNCHER_APP_TOKEN>
 
 런처는 프로세스가 종료되기를 `shutdown.timeout`(기본 30초) 동안 기다린다. 종료하지 않으면
 프로세스 트리를 강제 종료한다. 종료 API가 없으면 Windows에서는 정상 종료를 보장할 수 없다.
-응답 실패 시 현재 구현의 처리 방식은 아래 차이점을 참고한다.
+
+런처는 2xx 응답만 종료 요청이 받아들여진 것으로 본다. 그 외 응답이거나 5초 안에 응답 전체가 오지 않으면 곧바로 프로세스
+종료를 시도한 뒤 같은 방식으로 `shutdown.timeout`을 기다린다. 설계는 응답과 관계없이 앱이 스스로 끝나기를 기다리는 것이었으나
+구현이 이렇게 달라졌다. 따라서 종료 API는 인증 후 곧바로 `202`를 반환하고 종료 작업은 그 뒤에 한다.
 
 ## 4. 앱 서버 → 런처 앱용 API
 
@@ -403,19 +314,7 @@ backup.paths=data
 - 실행 가능한 Java jar와 liveness를 준비한다. 업데이트에는 릴리즈 jar와 같은 이름의
   `.sha256` 파일도 필요하다.
 - 긴 작업이 있으면 읽기 전용 정지 확인을, 정상 종료가 필요하면 종료 API를 구현한다.
-- 백업이 필요하면 운영자가 `backup.paths`를 설정한다. 목표 설계에서는 런처가 앱 정지 후
-  백업하고 롤백 시 복원한다. 앱에 백업 API를 요구하지 않는다.
+- 백업이 필요하면 운영자가 `backup.paths`를 설정한다. 런처가 앱을 멈춘 뒤 백업하고 롤백 때
+  복원한다. 앱에 백업 API를 요구하지 않는다.
 - 업데이트 UI를 만들 때 앱 서버가 앱 토큰으로 호출하고, 권한·오류·비동기 완료·재연결을 처리한다.
 - 설정 변경을 재시작으로 적용한다면 운영자가 `app-api.allow-restart=true`를 켜고, 앱은 저장 후 `POST /apps/{id}/restart`를 호출한다.
-
-## 현재 구현과의 차이
-
-이 절은 저장소의 현재 코드를 기준으로 한 관찰이며 배포된 런처의 동작 보증이 아니다. 배포본의 동작은 해당 버전에서
-확인한다.
-
-| 항목 | 설계 | 현재 구현 |
-|---|---|---|
-| 종료 응답 | 응답 코드와 관계없이 프로세스 종료를 `shutdown.timeout` 동안 기다림 | 2xx만 정상 종료 요청으로 인정. 그 외 응답이거나 5초(응답 전체) 안에 답이 없으면 곧바로 프로세스 종료를 시도 |
-
-따라서 종료 API는 인증 후 빠르게 `202`를 반환하는 방식으로 구현한다. health에는 토큰이 오지 않으므로 인증을
-요구하지 않는다(§3).

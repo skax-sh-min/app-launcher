@@ -24,14 +24,14 @@ Java 연동 라이브러리는 `app-launcher-integration` 단일 jar다. 앱은 
 Maven 좌표:
 
 ```text
-com.applauncher:app-launcher-integration:0.1.0
+com.applauncher:app-launcher-integration:0.1.1
 ```
 
 ```xml
 <dependency>
     <groupId>com.applauncher</groupId>
     <artifactId>app-launcher-integration</artifactId>
-    <version>0.1.0</version>
+    <version>0.1.1</version>
 </dependency>
 ```
 
@@ -44,20 +44,21 @@ Wrapper로 실행한다(Linux/macOS는 `sh ./mvnw install -DskipTests`).
 
 `package`는 `integration/target/`에 jar를 생성하지만 별도의 버전이 붙은 pom 파일은
 생성하지 않는다. pom 원본은 `integration/pom.xml`이다. `install`을 실행하면 jar와 pom이
-기본적으로 `~/.m2/repository/com/applauncher/app-launcher-integration/0.1.0/`에 설치된다.
-로컬 Maven 저장소 경로를 변경했다면 해당 경로를 확인한다.
+기본적으로 `~/.m2/repository/com/applauncher/app-launcher-integration/<버전>/`에 설치된다.
+로컬 Maven 저장소 경로를 변경했다면 해당 경로를 확인한다. 릴리즈 사이의 소스는 pom 버전이
+`0.1.1-SNAPSHOT`처럼 `-SNAPSHOT`으로 끝나므로, 소스에서 설치한 라이브러리를 쓰려면 앱 의존성의 버전도 그 값으로 적는다.
 
-다른 개발 PC나 앱 빌드 환경에서는 GitHub 릴리즈에 붙은 `app-launcher-integration-0.1.0.jar`와
-`app-launcher-integration-0.1.0.pom` 두 파일을 받아 쓴다([RELEASE.md](RELEASE.md)). 직접 빌드했다면
-`integration/target/app-launcher-integration-0.1.0.jar`와 `integration/pom.xml`을 쓰되, pom 원본을
-`app-launcher-integration-0.1.0.pom`으로 이름을 바꿔 복사한다. 파일 기반 Maven 저장소를 쓸 경우 아래 구조로
+다른 개발 PC나 앱 빌드 환경에서는 GitHub 릴리즈에 붙은 `app-launcher-integration-0.1.1.jar`와
+`app-launcher-integration-0.1.1.pom` 두 파일을 받아 쓴다([RELEASE.md](RELEASE.md)). 직접 빌드했다면
+`integration/target/app-launcher-integration-<버전>.jar`와 `integration/pom.xml`을 쓰되, pom 원본을
+`app-launcher-integration-<버전>.pom`으로 이름을 바꿔 복사한다. 파일 기반 Maven 저장소를 쓸 경우 아래 구조로
 배치한다. 버전이 달라지면 디렉터리와 두 파일의 버전도 함께 바꾼다.
 
 ```text
 libs/maven/
-  com/applauncher/app-launcher-integration/0.1.0/
-    app-launcher-integration-0.1.0.jar
-    app-launcher-integration-0.1.0.pom
+  com/applauncher/app-launcher-integration/0.1.1/
+    app-launcher-integration-0.1.1.jar
+    app-launcher-integration-0.1.1.pom
 ```
 
 앱의 `pom.xml`에 해당 파일 저장소를 등록한다.
@@ -71,7 +72,8 @@ libs/maven/
 </repositories>
 ```
 
-통합 jar는 JDK 전용 클라이언트와 Spring 자동 설정 코드를 함께 담는다. Spring Boot 관련
+통합 jar는 JDK 전용 클라이언트와 Spring 자동 설정 코드를 함께 담는다. pom에는 부모 pom도 BOM
+가져오기도 없어서 jar와 pom 두 파일 외에 받을 것이 없다. Spring Boot 관련
 의존성은 `provided`라 앱에 전이되지 않는다. Spring Boot 앱은 자체 Spring Boot 버전을 계속
 사용한다. Spring이 없는 앱도 같은 jar에서 `com.applauncher.client` 패키지를 사용할 수 있다.
 
@@ -117,7 +119,8 @@ app-api.allow-restart=true
 
 `StopGuard`는 "지금 앱을 종료해도 되는가"를 답한다. 진행 중인 인덱싱·배치 작업이 있으면
 사람이 읽을 이유를 반환하고, 안전하게 멈출 수 있으면 빈 `Optional`을 반환한다.
-여러 guard가 등록되어도 되며, 하나라도 바쁘다고 답하면 런처는 기다린다.
+여러 guard가 등록되어도 되며, 하나라도 바쁘다고 답하면 런처는 기다린다. 응답에는 처음 바쁘다고
+답한 guard의 이유가 쓰인다. 이유는 줄바꿈을 공백으로 바꾼 한 줄로 보내고, 200자를 넘으면 자른다.
 
 ```java
 import com.applauncher.client.StopGuard;
@@ -233,7 +236,8 @@ final class UpdateService {
 
 `status()`는 조회 결과를 30초 캐시하며 연결 불가도 상태로 돌려준다. `refresh()`는 캐시를
 무시하고 다시 조회한다. `check()`는 즉시 확인을 요청하고 완료 결과를 조회한다. 확인에는 최대
-35초가 걸릴 수 있다. `apply(version)`에는 화면에서 확인한 `latest`를 넘긴다. 적용은 `202`
+35초가 걸릴 수 있다. `apply(version)`에는 화면에서 확인한 `latest`를 넘기며, 런처가 적용 전에 버전을
+다시 확인하므로 최대 40초가 걸릴 수 있다. 앱의 요청 타임아웃을 이보다 길게 잡는다. 적용은 `202`
 접수 후 비동기로 진행되며 새 버전 전환 때 현재 앱 프로세스가 종료되므로, 클라이언트 연결이
 끊긴 뒤 다시 열렸을 때 상태를 재조회한다.
 
@@ -245,7 +249,8 @@ final class UpdateService {
 `check()`·`apply()`·`cancel()`·`restart()`가 거절되거나 런처에 연결하지 못하면 `LauncherException`이
 발생할 수 있다. HTTP 응답은 예외의 `status()`와 설명 메시지를 사용해 앱의 API 응답으로
 변환한다. `LauncherClient`는 런처 주소가 루프백이 아닐 경우 토큰이 다른 호스트로 전송되지
-않도록 호출을 거부한다.
+않도록 호출을 거부한다. 연동이 꺼져 있거나 설정 오류가 있거나 런처로 실행되지 않았으면 런처에 요청하지 않고,
+`status()`는 그 사실을 `Mode`로 알려 준다.
 
 ## 5. 일반 Java 앱에서 사용
 
@@ -273,7 +278,7 @@ LauncherClient.Status status = launcher.status();
 
 ## 6. 연동 확인 체크리스트
 
-- [ ] 앱 빌드에서 `app-launcher-integration:0.1.0`을 resolve할 수 있다.
+- [ ] 앱 빌드에서 `app-launcher-integration:0.1.1`을 resolve할 수 있다.
 - [ ] 런처 앱 설정의 `id`가 앱의 `LAUNCHER_APP_ID`와 일치한다.
 - [ ] 앱 포트에 설정한 `health.url`이 런처에서 접근 가능하고 건강할 때 HTTP `200`을 반환한다.
 - [ ] 스타터 사용 시 `stop-check.url`과 `shutdown.url`이 `/internal/launcher` 기본 경로와 일치한다.

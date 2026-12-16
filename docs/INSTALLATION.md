@@ -192,7 +192,7 @@ backup.paths=data
 바꾼다.
 
 ```powershell
-java -jar C:\services\app-launcher\app-launcher-0.1.0.jar --validate --home C:\services\app-launcher
+java -jar C:\services\app-launcher\app-launcher-0.1.1.jar --validate --home C:\services\app-launcher
 ```
 
 검사 결과에 각 앱의 `ok`, 경고 또는 `ERROR`가 표시된다. 오류가 있으면 해당 앱 설정을 수정한 뒤
@@ -201,13 +201,13 @@ java -jar C:\services\app-launcher\app-launcher-0.1.0.jar --validate --home C:\s
 런처를 포그라운드에서 시험 실행한다.
 
 ```powershell
-java -jar C:\services\app-launcher\app-launcher-0.1.0.jar --run --home C:\services\app-launcher
+java -jar C:\services\app-launcher\app-launcher-0.1.1.jar --run --home C:\services\app-launcher
 ```
 
 다른 터미널에서 상태를 조회한다.
 
 ```powershell
-java -jar C:\services\app-launcher\app-launcher-0.1.0.jar --ctl --home C:\services\app-launcher status
+java -jar C:\services\app-launcher\app-launcher-0.1.1.jar --ctl --home C:\services\app-launcher status
 ```
 
 서비스로 등록하기 전 상태와 로그를 확인하고, 이상이 없으면 `Ctrl+C`로 시험 실행을 종료한다.
@@ -326,7 +326,7 @@ WinSW 서비스는 기본적으로 `LocalSystem` 계정으로 실행된다. 현�
 ```sh
 sudo useradd --system --home-dir /opt/app-launcher --shell /usr/sbin/nologin applauncher
 sudo install -d -o applauncher -g applauncher /opt/app-launcher/apps
-sudo cp launcher/target/app-launcher-0.1.0.jar /opt/app-launcher/app-launcher.jar
+sudo cp app-launcher-0.1.1.jar /opt/app-launcher/app-launcher.jar   # 릴리즈에서 받은 런처 jar
 sudo chown -R applauncher:applauncher /opt/app-launcher
 ```
 
