@@ -493,6 +493,41 @@ class ScenarioTest {
     }
 
     @Test
+    void appStoppedByAnInterruptedUpdateRunsAgainWithoutAutoStart() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path home = folderApp(h, port, "start.on-launcher-start", "false");
+            StubJars.write(home.resolve("versions/1.0.0/app-1.0.0.jar"), "1.0.0");
+            Files.writeString(home.resolve("current.txt"), "1.0.0\n");
+            Files.createDirectories(home.resolve(".launcher"));
+            // 업데이트가 앱을 멈춘 직후 런처가 죽었다 — 포인터는 아직 1.0.0
+            Files.writeString(home.resolve(".launcher/update-job.properties"),
+                    "id=1.1.0-20261209090000\nversion=1.1.0\nprevious=1.0.0\nstage=stopped\nwasRunning=true\n");
+            h.start();
+            h.await("app", m -> "running".equals(m.get("state")) && "1.0.0".equals(m.get("version")), T,
+                    "the previous version to run again");
+            assertFalse(Files.exists(home.resolve(".launcher/update-job.properties")));
+        }
+    }
+
+    @Test
+    void appThatWasNotRunningStaysStoppedAfterAnInterruptedUpdate() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path home = folderApp(h, port, "start.on-launcher-start", "false");
+            StubJars.write(home.resolve("versions/1.0.0/app-1.0.0.jar"), "1.0.0");
+            Files.writeString(home.resolve("current.txt"), "1.0.0\n");
+            Files.createDirectories(home.resolve(".launcher"));
+            Files.writeString(home.resolve(".launcher/update-job.properties"),
+                    "id=1.1.0-20261209090000\nversion=1.1.0\nprevious=1.0.0\nstage=installed\nwasRunning=false\n");
+            h.start();
+            awaitResult(h, "interrupted");
+            Thread.sleep(500);
+            assertEquals("stopped", h.state("app"));
+        }
+    }
+
+    @Test
     void jobInterruptedAfterTheSwitchIsTrialledAgain() throws Exception {
         try (LauncherHarness h = new LauncherHarness(tmp)) {
             int port = LauncherHarness.freePort();

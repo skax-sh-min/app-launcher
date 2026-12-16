@@ -623,7 +623,7 @@ backup=C:/apps/rag-agent/.launcher/backups/0.5.7-20261209090000      # backup.pa
 
 - 포인터 교체는 `switched` 기록 **직전**에 한다. 포인터가 바뀌었는데 기록이 `installed` 로 남은 경우는 `current.txt == version` 으로 알아채고 `switched` 로 본다.
 
-> 구현: "이전 버전을 띄운다"(`stopping`·`stopped`·`backed-up`·`installed`)는 따로 띄우지 않고 평소 기동 규칙을 따른다 — `start.on-launcher-start=true` 이고 사용자가 멈춘 앱이 아니면 뜬다. `start.on-launcher-start=false` 인 앱은 업데이트 전에 돌고 있었어도 멈춘 채 남으므로 `start` 해야 한다.
+- "이전 버전을 띄운다"(`stopping`·`stopped`·`backed-up`·`installed`)는 `start.on-launcher-start` 와 관계없이 한다 — 업데이트 전에 돌고 있던 앱(`wasRunning=true`)이고, 사용자가 멈춘 앱이 아니고, 이전 실행의 프로세스가 살아 있어 다시 붙은 경우가 아닐 때. 업데이트 전에 멈춰 있던 앱은 멈춘 채로 둔다.
 - 결과는 `.launcher/result.properties` 에 남는다: `status`(`ok`·`rolled-back`·`rejected`·`interrupted`), `version`, `from`, `reason`, `at`, `backup`(`none`·백업 폴더), `restore`(`ok`·`failed`·`none`), `hook.<이름>`(각 hook 결과).
 
 ### 7.10 적용 정책

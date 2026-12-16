@@ -300,7 +300,16 @@ public final class Supervisor {
         writeResult("interrupted", version, j.getOrDefault("previous", ""), "launcher stopped at stage " + stage, Map.of(), backupFields(j, null));
         deleteJob();
         AppLayout.deleteTree(layout.stagingDir());
+        // 업데이트가 이미 앱을 멈췄으면 이전 버전을 다시 띄운다 — start.on-launcher-start=false 여도(DESIGN §7.9)
+        boolean stoppedByUpdate = STOPPED_BY_UPDATE.contains(stage) && Boolean.parseBoolean(j.getOrDefault("wasRunning", "true"));
+        if (stoppedByUpdate && proc == null && !desiredStopped && cfg.enabled()) {
+            Log.info(cfg.id(), "starting the previous version again — the interrupted update had stopped it");
+            submit(this::doStart);
+        }
     }
+
+    /** 이 단계에서 끊긴 업데이트는 앱을 멈춰 두었고 포인터는 아직 이전 버전이다. */
+    private static final Set<String> STOPPED_BY_UPDATE = Set.of("stopping", "stopped", "backed-up", "installed");
 
     // ═════════════════════════ 수명주기 명령 (루프에서) ═════════════════════════
 
