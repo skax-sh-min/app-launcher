@@ -347,6 +347,7 @@ health.url=http://127.0.0.1:28091/health          # 없으면 health.ready-delay
   - `LAUNCHER_APP_ID`, `LAUNCHER_APP_VERSION` — 정보용. 앱이 읽지 않아도 된다.
   - `app-api.enabled=true` 이고 업데이트를 쓰거나 `app-api.allow-restart=true` 면 `LAUNCHER_API_URL` — 앱이 런처의 앱용 API(§9.3)를 부를 때 쓴다.
   - `LAUNCHER_APP_TOKEN` — 앱용 API 를 쓰는 앱(`app-api.enabled=true` 이고 업데이트를 쓰거나 `app-api.allow-restart=true`), `shutdown.url` 이 있는 앱, 업데이트를 쓰면서 `stop-check.url` 이 있는 앱에 넘긴다. 앱은 런처의 요청(§7.6)을 이 값으로 확인한다. 앱이 자기 설정으로 덮을 수 있다.
+- `env-file` 형식: 설정 파일과 다르게 읽는다 — 비밀번호처럼 `#` 이 든 값이 잘리지 않게. `#` 으로 시작하는 줄만 주석이고, 따옴표 없는 값은 줄 끝까지 그대로다(`PASSWORD=abc #1` → `abc #1`). `"`·`'` 로 시작하는 값은 닫는 따옴표까지가 값이고 그 뒤(주석)는 버린다. 이스케이프는 해석하지 않고, 줄 앞의 `export ` 는 무시한다.
 - 출력: `stdout`/`stderr` 를 **`logs/stdout-<시각>.log` 파일로 직접 리다이렉트**한다(`ProcessBuilder.redirectOutput(File)`). 파이프로 받지 않는다 — §5.4.
   - 오래된 stdout 파일은 `log.keep-days` 로 정리한다. 앱 자체 로그(logback 등)는 앱이 관리한다.
 

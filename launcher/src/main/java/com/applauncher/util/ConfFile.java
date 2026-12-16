@@ -38,6 +38,33 @@ public final class ConfFile {
         return parse(Files.readAllLines(file, StandardCharsets.UTF_8), false);
     }
 
+    /**
+     * 앱의 {@code env-file}(.env) 읽기 — 비밀번호 같은 값이 잘리지 않게 설정 파일과 다르게 읽는다. {@code #} 로 시작하는 줄만 주석이고,
+     * 따옴표 없는 값은 줄 끝까지 그대로다({@code PASSWORD=abc #1} 은 {@code abc #1}). 따옴표({@code "} 나 {@code '})로 시작하는 값은 닫는
+     * 따옴표까지가 값이고 그 뒤는 버린다(주석을 달 수 있다). 이스케이프는 해석하지 않는다. 줄 앞의 {@code export } 는 무시한다.
+     */
+    public static Map<String, String> readEnvFile(Path file) throws IOException {
+        Map<String, String> out = new LinkedHashMap<>();
+        boolean first = true;
+        for (String raw : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+            String line = first && raw.startsWith("﻿") ? raw.substring(1) : raw;
+            first = false;
+            String t = line.strip();
+            if (t.isEmpty() || t.startsWith("#")) continue;
+            if (t.startsWith("export ")) t = t.substring("export ".length()).stripLeading();
+            int eq = t.indexOf('=');
+            if (eq <= 0) continue;
+            String key = t.substring(0, eq).strip();
+            String value = t.substring(eq + 1).strip();
+            if (!value.isEmpty() && (value.charAt(0) == '"' || value.charAt(0) == '\'')) {
+                int close = value.indexOf(value.charAt(0), 1);
+                if (close > 0) value = value.substring(1, close);
+            }
+            out.put(key, value);
+        }
+        return out;
+    }
+
     static Map<String, String> parse(List<String> lines, boolean stripInlineComments) {
         Map<String, String> out = new LinkedHashMap<>();
         boolean first = true;

@@ -58,7 +58,7 @@ public final class ProcessControl {
     public static Map<String, String> environment(AppConfig cfg, Map<String, String> launcherValues) throws IOException {
         Map<String, String> env = new LinkedHashMap<>();
         if (cfg.run().envFile() != null && Files.isRegularFile(cfg.run().envFile())) {
-            ConfFile.readConfig(cfg.run().envFile()).forEach((k, v) -> env.put(k, unquote(v)));
+            env.putAll(ConfFile.readEnvFile(cfg.run().envFile()));
         }
         env.putAll(cfg.run().env());
         env.putAll(launcherValues);
@@ -74,13 +74,6 @@ public final class ProcessControl {
                                         Set<String> dropInherited) throws IOException {
         target.keySet().removeIf(k -> dropInherited.stream().anyMatch(d -> WINDOWS ? d.equalsIgnoreCase(k) : d.equals(k)));
         target.putAll(environment(cfg, launcherValues));
-    }
-
-    private static String unquote(String v) {
-        if (v.length() >= 2 && ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("'") && v.endsWith("'")))) {
-            return v.substring(1, v.length() - 1);
-        }
-        return v;
     }
 
     /**
