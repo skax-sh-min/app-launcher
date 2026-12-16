@@ -175,7 +175,8 @@ app-launcher.endpoints-enabled=true  # false면 stop-check/shutdown만 비활성
 `app-launcher.enabled=false`면 스타터 자동 설정 전체를 비활성화한다. `endpoints-enabled=false`는
 정지 확인·종료 endpoint만 비활성화하고 `LauncherClient`는 유지한다.
 
-앱이 Spring Security를 사용하면 스타터는 자체 endpoint 경로에 전용 보안 체인을 등록한다.
+앱이 Spring Security를 사용하면 스타터는 자체 endpoint 두 경로(`stop-check`, `shutdown`)에만 전용 보안 체인을
+등록한다. `/internal/launcher` 아래에 앱이 다른 endpoint를 두면 그 경로는 앱의 보안 규칙을 그대로 따른다.
 앱의 사용자 정의 필터가 모든 요청을 가로막는다면 `/internal/launcher/**` 경로를 해당 필터에서
 제외해야 한다. 스타터는 앱의 로그인 정책이나 관리자 권한을 대신 설정하지 않는다.
 

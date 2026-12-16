@@ -96,7 +96,9 @@ public class AppLauncherAutoConfiguration {
         SecurityFilterChain appLauncherSecurityFilterChain(HttpSecurity http, AppLauncherProperties props) throws Exception {
             String base = props.normalizedBasePath();
             SecurityFilterChain chain = http
-                    .securityMatcher(base + "/**")
+                    // 스타터의 두 엔드포인트만 — base-path 아래에 앱이 둔 다른 경로까지 열면 그 경로가 로그인 없이 공개된다.
+                    // 두 엔드포인트는 이 체인 대신 LauncherRequestGuard(루프백 + 앱 토큰)가 지킨다.
+                    .securityMatcher(base + "/stop-check", base + "/shutdown")
                     .csrf(c -> c.disable())
                     .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                     .requestCache(c -> c.disable())

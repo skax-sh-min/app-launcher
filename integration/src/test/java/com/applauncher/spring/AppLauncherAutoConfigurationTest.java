@@ -110,8 +110,10 @@ class AppLauncherAutoConfigurationTest {
             assertThat(r.exits).hasSize(1);
             assertThat(r.events).containsExactly("127.0.0.1");
 
-            // 앱의 다른 경로는 여전히 앱의 체인(로그인)이 지킨다
+            // 앱의 다른 경로는 여전히 앱의 체인(로그인)이 지킨다 — base-path 아래의 다른 경로도
             mvc.perform(get("/anything")).andExpect(status().is3xxRedirection());
+            mvc.perform(get("/internal/launcher/admin")).andExpect(status().is3xxRedirection());
+            mvc.perform(get("/internal/launcher/stop-check/extra")).andExpect(status().is3xxRedirection());
         });
     }
 

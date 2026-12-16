@@ -790,7 +790,7 @@ jar 하나(`com.applauncher:app-launcher-integration`, Java 17 — Spring Boot 3
 - 자동 설정이 등록하는 것:
   - `LauncherClient` 빈 (`@ConditionalOnMissingBean`)
   - `GET {base-path}/stop-check` · `POST {base-path}/shutdown` (기본 `base-path=/internal/launcher`). 보호는 `LauncherRequestGuard`. 정지 확인은 앱의 모든 `StopGuard` 빈을 묻는다. 종료는 202 를 먼저 돌려주고 잠시 뒤 `SpringApplication.exit` → `System.exit`.
-  - Spring Security 가 있으면 그 경로 전용 `SecurityFilterChain`(CSRF·세션 없음, 확인은 위 보호가 한다). 앱의 체인보다 먼저 잡도록 순서가 높다(`app-launcher.security-order`, 기본 `Ordered.HIGHEST_PRECEDENCE + 100`). 앱이 같은 이름의 빈을 만들면 물러난다.
+  - Spring Security 가 있으면 그 **두 경로만** 맡는 `SecurityFilterChain`(CSRF·세션 없음, 확인은 위 보호가 한다). `{base-path}` 아래에 앱이 둔 다른 경로는 이 체인에 들지 않고 앱의 보안 규칙을 따른다. 앱의 체인보다 먼저 잡도록 순서가 높다(`app-launcher.security-order`, 기본 `Ordered.HIGHEST_PRECEDENCE + 100`). 앱이 같은 이름의 빈을 만들면 물러난다.
   - 이벤트 `LauncherShutdownRequestedEvent`(종료 요청을 받았다) — 앱이 감사 기록 등에 쓴다.
 - 설정 (`app-launcher.*`):
 
