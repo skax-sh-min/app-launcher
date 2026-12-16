@@ -17,6 +17,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -81,6 +82,19 @@ class GithubSourceTest {
                 reply(ex, 400, "Only one auth mechanism allowed");    // S3 의 서명된 주소처럼
                 return;
             }
+            if (ex.getRequestURI().getPath().endsWith("/7")) {   // 헤더와 조금만 보내고 멈추는 서버
+                ex.sendResponseHeaders(200, 1000);
+                OutputStream out = ex.getResponseBody();
+                out.write(new byte[10]);
+                out.flush();
+                try {
+                    Thread.sleep(3000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                ex.close();
+                return;
+            }
             boolean jar = ex.getRequestURI().getPath().endsWith("/1");
             byte[] b = jar ? JAR : sha.getBytes(StandardCharsets.UTF_8);
             ex.sendResponseHeaders(200, b.length);
@@ -140,6 +154,21 @@ class GithubSourceTest {
         assertEquals(Jars.sha256(jar), Jars.readChecksumFile(sha));
         assertEquals(List.of("null", "null"), cdnAuth, "the CDN must not see the token");
         assertTrue(apiAuth.stream().allMatch(("Bearer " + TOKEN)::equals), apiAuth.toString());
+    }
+
+    @Test
+    void aDownloadThatStallsAfterTheHeadersIsCut() throws Exception {
+        GithubSource src = new GithubSource(cfg("owner/repo"), env(TOKEN)).withDownloadIdle(Duration.ofMillis(500));
+        Release r = src.latest().orElseThrow();
+        Release stalling = new Release(r.version(), r.jarName(), api + "/repos/owner/repo/releases/assets/7", r.checksum(), 1000, "");
+        Path jar = tmp.resolve("staging/app-1.2.0.jar");
+        long t0 = System.nanoTime();
+        IOException e = assertThrows(IOException.class, () -> src.download(stalling, jar, tmp.resolve("staging/app-1.2.0.jar.sha256"), 1 << 20));
+        long ms = Duration.ofNanos(System.nanoTime() - t0).toMillis();
+        assertTrue(e.getMessage().contains("no data for 500ms"), e.getMessage());
+        assertTrue(ms < 2500, "cut after " + ms + "ms, not when the server gave up");
+        assertFalse(Files.exists(jar));
+        assertFalse(Files.exists(tmp.resolve("staging/app-1.2.0.jar.part")));
     }
 
     @Test

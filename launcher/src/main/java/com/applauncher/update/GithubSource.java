@@ -41,10 +41,18 @@ public final class GithubSource implements UpdateSource {
     static final Duration LOOKUP_LIMIT = Duration.ofSeconds(30);
     static final int MAX_REDIRECTS = 5;
     private static final Set<Integer> REDIRECTS = Set.of(301, 302, 303, 307, 308);
+    /**
+     * 내려받기에서 이만큼 아무 데이터도 오지 않으면 끊는다. {@link HttpRequest#timeout} 은 응답 헤더까지만 재므로, 헤더를 보낸 뒤 멈춘 서버가
+     * 업데이트(와 그 앱의 감독 루프)를 끝없이 붙잡지 않게 본문은 따로 지켜본다. 응답 헤더를 기다리는 한도도 이 값이다.
+     */
+    static final Duration DOWNLOAD_IDLE = Duration.ofSeconds(60);
+    /** 파일 하나 내려받기 전체의 한도 — 느리게라도 계속 오는 경우. */
+    static final Duration DOWNLOAD_LIMIT = Duration.ofMinutes(30);
 
     private final AppConfig cfg;
     private final Function<String, String> env;
     private final HttpClient http;
+    private Duration downloadIdle = DOWNLOAD_IDLE;
 
     public GithubSource(AppConfig cfg) {
         this(cfg, System::getenv);
@@ -58,6 +66,12 @@ public final class GithubSource implements UpdateSource {
                 .connectTimeout(Duration.ofSeconds(10))
                 .followRedirects(HttpClient.Redirect.NEVER)      // 직접 따라간다 — follow()
                 .build();
+    }
+
+    /** 시험용 — 멈춘 내려받기를 빨리 끊어 본다. */
+    GithubSource withDownloadIdle(Duration idle) {
+        this.downloadIdle = idle;
+        return this;
     }
 
     private URI apiBase() {
@@ -162,27 +176,83 @@ public final class GithubSource implements UpdateSource {
 
     private void fetch(String url, Path target, long maxBytes) throws IOException {
         if (!allowed(url)) throw new IOException("refusing to download from " + url);
-        HttpResponse<InputStream> res = follow(URI.create(url), "application/octet-stream", Duration.ofMinutes(30),
+        HttpResponse<InputStream> res = follow(URI.create(url), "application/octet-stream", downloadIdle,
                 req -> http.send(req, HttpResponse.BodyHandlers.ofInputStream()));
         if (res.statusCode() != 200) {
             res.body().close();
             throw new IOException("download of " + url + " answered " + res.statusCode());
         }
         Path part = target.resolveSibling(target.getFileName() + ".part");
-        try (InputStream in = res.body(); OutputStream out = Files.newOutputStream(part)) {
+        InputStream in = res.body();
+        Watchdog dog = new Watchdog(in, downloadIdle, DOWNLOAD_LIMIT);
+        try (in; OutputStream out = Files.newOutputStream(part)) {
             byte[] buf = new byte[1 << 16];
             long total = 0;
             int n;
             while ((n = in.read(buf)) > 0) {
+                dog.progress();
                 total += n;
                 if (total > maxBytes) throw new IOException("download is larger than expected (" + maxBytes + " bytes)");
                 out.write(buf, 0, n);
             }
+            if (dog.cutReason() != null) throw new IOException("download of " + url + " stopped: " + dog.cutReason());
         } catch (IOException e) {
             Files.deleteIfExists(part);
+            if (dog.cutReason() != null && !e.getMessage().contains(dog.cutReason())) {
+                throw new IOException("download of " + url + " stopped: " + dog.cutReason(), e);
+            }
             throw e;
+        } finally {
+            dog.stop();
         }
         Files.move(part, target, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /**
+     * 본문 읽기를 지켜본다 — {@code idle} 동안 데이터가 없거나 전체가 {@code limit} 를 넘기면 스트림을 닫아 막힌 {@code read} 를 풀어 준다.
+     * 닫힌 스트림은 예외를 던지거나 끝(-1)을 돌려주므로, 읽는 쪽은 {@link #cutReason()} 으로 끊긴 것인지 확인한다.
+     */
+    private static final class Watchdog {
+        private final long started = System.nanoTime();
+        private volatile long lastData = started;
+        private volatile String cut;
+        private final Thread thread;
+
+        Watchdog(InputStream in, Duration idle, Duration limit) {
+            thread = Thread.ofVirtual().name("download-watchdog").start(() -> {
+                try {
+                    while (true) {
+                        long now = System.nanoTime();
+                        long idleLeft = lastData + idle.toNanos() - now;
+                        long totalLeft = started + limit.toNanos() - now;
+                        if (idleLeft <= 0 || totalLeft <= 0) {
+                            cut = idleLeft <= 0 ? "no data for " + describe(idle) : "took longer than " + describe(limit);
+                            in.close();
+                            return;
+                        }
+                        Thread.sleep(Duration.ofNanos(Math.min(idleLeft, totalLeft)));
+                    }
+                } catch (InterruptedException | IOException e) {
+                    // 내려받기가 끝났거나 이미 닫혔다
+                }
+            });
+        }
+
+        void progress() {
+            lastData = System.nanoTime();
+        }
+
+        String cutReason() {
+            return cut;
+        }
+
+        void stop() {
+            thread.interrupt();
+        }
+
+        private static String describe(Duration d) {
+            return d.toMillis() % 1000 == 0 ? d.toSeconds() + "s" : d.toMillis() + "ms";
+        }
     }
 
     /** 요청 하나를 보내는 방법 — 본문을 어떻게 받을지는 부르는 쪽이 정한다. */

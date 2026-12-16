@@ -462,7 +462,7 @@ check ─► (새 버전 있음) ─► AVAILABLE ──apply(수동/자동)─�
 | 단계 | 내용 | 실패하면 | 앱 |
 |---|---|---|---|
 | check | 소스에서 최신 버전 조회(§7.8). 현재보다 높고 받을 파일이 있으면 `AVAILABLE` | 기록만, 다음 주기에 다시 | 실행 중 |
-| download | `.launcher/staging/` 에 `.part` 로 받고 완료 후 이름 변경. 크기 상한(`update.max-size-mb`, 기본 1GB). 미리 빈 공간을 재지는 않는다 — 모자라면 쓰기가 실패해 거절된다 | `rejected: download-failed` | 실행 중 |
+| download | `.launcher/staging/` 에 `.part` 로 받고 완료 후 이름 변경. 크기 상한(`update.max-size-mb`, 기본 1GB). 미리 빈 공간을 재지는 않는다 — 모자라면 쓰기가 실패해 거절된다. GitHub 에서 받을 때 60초 동안 데이터가 오지 않거나(응답 헤더 대기도 60초) 파일 하나가 30분을 넘기면 끊는다 | `rejected: download-failed` | 실행 중 |
 | verify | SHA-256 = 체크섬 파일, (선택) jar 안 `build.version` = 릴리즈 버전, jar 가 열리고 `Main-Class`/`Start-Class` 가 있다 | `rejected: <사유>` | 실행 중 |
 | stop-check | §7.3. `stop-check.url` 에 `ready:true` 가 나올 때까지 `stop-check.interval`(10초)마다 묻는다 | `stop-check.timeout` 초과 → `rejected: busy-timeout` / 취소 → `rejected: cancelled` | 실행 중 |
 | pre-update hook | (선택) `cmd:` hook. 앱이 아직 돌고 있다 | `rejected: pre-update-hook-failed` | 실행 중 |
