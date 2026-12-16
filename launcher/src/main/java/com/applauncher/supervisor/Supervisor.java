@@ -953,7 +953,11 @@ public final class Supervisor {
         String backup = j.getOrDefault("backup", "none");
         if (!backup.equals("none") && !backup.isBlank()) {
             try {
-                DataBackup.restore(Path.of(backup));
+                // 작업 기록의 백업 위치도 확인한다 — 이 앱의 backup.dir 바로 아래 폴더만 복원에 쓴다
+                Path b = Path.of(backup).toAbsolutePath().normalize();
+                Path root = cfg.backup().dir().toAbsolutePath().normalize();
+                if (!root.equals(b.getParent())) throw new IOException(backup + " is not a backup under backup.dir " + root);
+                DataBackup.restore(b, cfg.backup().paths());
                 restore = "ok";
                 Log.info(cfg.id(), "data restored from " + backup + " (the new version's data is kept under rejected/)");
             } catch (IOException | RuntimeException e) {
