@@ -122,7 +122,9 @@ class RegisterScenarioTest {
             assertEquals(200, info.status());
             assertTrue(String.valueOf(info.body().get("app")).contains("jarSha256"));
             assertEquals(200, h.post("/apps/hand/approve").status());
-            assertTrue(Files.readString(h.home.resolve("apps/hand.properties")).contains("\napproved=true\n"));
+            String approvedFile = Files.readString(h.home.resolve("apps/hand.properties"));
+            assertTrue(approvedFile.contains("\napproved=true\n"), approvedFile);
+            assertFalse(approvedFile.contains("not approved yet"), approvedFile);
             assertEquals(202, h.post("/apps/hand/restart").status());
             Map<String, Object> relaunched = h.await("hand", x -> "running".equals(x.get("state")) && x.get("pid") != null
                     && ((Number) x.get("pid")).longValue() != q.pid(), T, "to run under the launcher");

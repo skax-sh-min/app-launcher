@@ -217,6 +217,8 @@ public final class AppManager implements Peers {
                 }
             }
             if (!found) lines.add("approved=true");
+            // 등록 때 적은 "승인 전" 안내 주석은 이제 틀린 말이다
+            lines.removeIf(l -> l.startsWith("# not approved yet"));
             java.nio.file.Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
             Files.writeString(tmp, String.join("\n", lines) + "\n", java.nio.charset.StandardCharsets.UTF_8);
             com.applauncher.util.ConfFile.moveReplacing(tmp, file);
