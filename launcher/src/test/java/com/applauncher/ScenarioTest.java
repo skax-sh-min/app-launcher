@@ -91,6 +91,38 @@ class ScenarioTest {
     }
 
     @Test
+    void healthKeepsItsIntervalWhileAnUpdateWaitsForStopCheck() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger hits = new java.util.concurrent.atomic.AtomicInteger();
+        HttpServer health = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 8);
+        health.createContext("/health", ex -> {
+            hits.incrementAndGet();
+            ex.sendResponseHeaders(200, -1);
+            ex.close();
+        });
+        health.start();
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path busy = tmp.resolve("busy");
+            Files.writeString(busy, "indexing");
+            // health 는 시험 쪽 서버가 받아 센다 — 앱은 정지 확인에 계속 "바쁨" 으로 답한다
+            folderApp(h, port, "env.STUB_BUSY_FILE", busy.toString().replace('\\', '/'), "stop-check.url", url(port, "/stop-check"),
+                    "health.url", "http://127.0.0.1:" + health.getAddress().getPort() + "/health", "health.interval", "1s");
+            h.start();
+            h.awaitState("app", "running", T);
+            StubJars.writeWithChecksum(tmp.resolve("drop/app-1.1.0.jar"), "1.1.0", false);
+            assertEquals(200, h.post("/apps/app/update/check").status());
+            assertEquals(202, h.post("/apps/app/update/apply?version=1.1.0").status());
+            awaitJob(h, "waiting-stop");
+            int before = hits.get();
+            Thread.sleep(4000);
+            int during = hits.get() - before;
+            assertTrue(during >= 2 && during <= 6, during + " health requests in 4s with health.interval=1s (tick 50ms)");
+        } finally {
+            health.stop(0);
+        }
+    }
+
+    @Test
     void fixedJarPathRunsWithoutVersions() throws Exception {
         try (LauncherHarness h = new LauncherHarness(tmp)) {
             Path home = h.app("fixed", "jar.path", "bin/tool.jar", "health.ready-delay", "100ms");

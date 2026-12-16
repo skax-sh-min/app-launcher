@@ -483,10 +483,13 @@ public final class Supervisor {
         });
     }
 
-    /** health 결과(루프에서). 그 사이 프로세스가 바뀌었거나(중지·재시작) 상태가 달라졌으면 버린다. */
+    /**
+     * health 결과(루프에서). 그 사이 프로세스가 바뀌었거나(중지·재시작) 죽었으면 버린다. 업데이트를 준비하는 동안(받기·검증·정지 확인 대기 —
+     * 앱은 그대로 돈다)에도 평소처럼 처리한다: 결과를 버리면 다음 확인 시각이 그대로라 tick 마다 다시 묻게 되고, 대기 중에 멈춘 앱도 알아채지 못한다.
+     */
     private void onHealth(AppProcess p, HealthChecker.Result r) {
         if (healthFor == p) healthFor = null;
-        if (p != proc || busy || !p.alive()) return;   // 죽은 프로세스는 다음 tick 이 크래시로 다룬다
+        if (p != proc || !p.alive()) return;   // 죽은 프로세스는 다음 tick 이 크래시로 다룬다
         switch (state) {
             case STARTING -> {
                 lastHealth = r;
