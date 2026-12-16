@@ -136,10 +136,16 @@ public class LauncherClient {
     /** 화면이 읽는 상태 — {@link #CACHE_TTL} 안의 결과는 다시 묻지 않는다. 예외를 던지지 않는다. */
     public Status status() {
         Status s = cached;
-        if (s != null && s.fetchedAt() != null && Duration.between(s.fetchedAt(), clock.instant()).compareTo(CACHE_TTL) < 0) {
-            return s;
+        if (fresh(s)) return s;
+        synchronized (this) {
+            // 캐시가 끝난 순간 여러 요청이 한꺼번에 오면 첫 요청만 런처에 묻고 나머지는 그 결과를 쓴다
+            s = cached;
+            return fresh(s) ? s : refresh();
         }
-        return refresh();
+    }
+
+    private boolean fresh(Status s) {
+        return s != null && s.fetchedAt() != null && Duration.between(s.fetchedAt(), clock.instant()).compareTo(CACHE_TTL) < 0;
     }
 
     /** 캐시를 버리고 다시 묻는다. 예외를 던지지 않는다. */

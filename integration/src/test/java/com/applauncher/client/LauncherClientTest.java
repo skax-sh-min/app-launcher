@@ -129,6 +129,28 @@ class LauncherClientTest {
     }
 
     @Test
+    void manyCallersAtOnceShareOneLookupWhenTheCacheRunsOut() throws Exception {
+        LauncherClient c = client(url(), TOKEN);
+        int n = 16;
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(n);
+        try {
+            List<java.util.concurrent.Future<LauncherClient.Status>> all = new java.util.ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                all.add(pool.submit(() -> {
+                    go.await();
+                    return c.status();
+                }));
+            }
+            go.countDown();
+            for (var f : all) assertEquals(Mode.OK, f.get(10, java.util.concurrent.TimeUnit.SECONDS).mode());
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(1, getCalls.get(), "only the first caller asks the launcher");
+    }
+
+    @Test
     void actionsPostAndReportTheLaunchersReason() {
         LauncherClient c = client(url(), TOKEN);
         assertEquals(Mode.OK, c.check().mode());
