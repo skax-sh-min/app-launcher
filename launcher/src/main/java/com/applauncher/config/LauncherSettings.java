@@ -74,6 +74,17 @@ public record LauncherSettings(
     }
 
     /**
+     * 이 PC 에서 관리 API 에 닿는 URL — 앱에 넘기는 {@code LAUNCHER_API_URL} 과 {@code --ctl} 이 쓴다. 모든 주소에서 받는 bind
+     * ({@code 0.0.0.0}, {@code ::})는 루프백으로 바꾸고, IPv6 주소는 URL 에 맞게 대괄호로 싼다.
+     */
+    public String localApiUrl(int port) {
+        String b = apiBind.strip();
+        if (b.startsWith("[") && b.endsWith("]")) b = b.substring(1, b.length() - 1);
+        String host = b.equals("0.0.0.0") || b.equals("::") ? "127.0.0.1" : b;
+        return "http://" + (host.contains(":") ? "[" + host + "]" : host) + ":" + port;
+    }
+
+    /**
      * 런처 home · {@code launcher.properties} · 앱 설정을 서비스 계정 말고도 바꿀 수 있으면 그 사유들 — 앱 설정은 명령({@code java.opts},
      * {@code cmd:} hook)을 실행하므로 다른 사용자가 고칠 수 있으면 그 사용자가 서비스 계정 권한으로 명령을 돌릴 수 있다(DESIGN §4.3). 경고용.
      */
