@@ -121,6 +121,9 @@
                 <executions>
                     <execution>
                         <goals>
+                            <!-- META-INF/build-info.properties — repackage 는 META-INF/ 를 jar 루트에 그대로 두므로 런처의 검증
+                                 (update.verify.build-info, DESIGN §7.2)과 버전 표시가 build.version 을 읽는다 -->
+                            <goal>build-info</goal>
                             <goal>repackage</goal>
                         </goals>
                     </execution>

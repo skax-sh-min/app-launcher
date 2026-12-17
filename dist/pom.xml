@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <!--
+      설치 ZIP — 운영자가 받아 푸는 것 하나 (docs/INSTALLATION.md §2).
+      런처와 웹 관리 화면(콘솔) 둘 다 들어가므로 두 모듈 뒤에 따로 묶는다: 아래 의존성이 빌드 순서를 정한다.
+      코드는 없다.
+    -->
+    <parent>
+        <groupId>com.applauncher</groupId>
+        <artifactId>app-launcher-parent</artifactId>
+        <version>0.2.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>app-launcher-dist</artifactId>
+    <packaging>pom</packaging>
+
+    <name>app-launcher (install zip)</name>
+    <description>The install zip: the launcher, its wrappers and the web console.</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.applauncher</groupId>
+            <artifactId>app-launcher</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.applauncher</groupId>
+            <artifactId>app-launcher-console</artifactId>
+            <version>${project.version}</version>
+            <!-- 실행 jar 하나에 다 들어 있다 — 콘솔의 의존성은 받지 않는다 -->
+            <exclusions>
+                <exclusion>
+                    <groupId>*</groupId>
+                    <artifactId>*</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <!-- app-launcher-<버전>-install.zip -->
+        <finalName>app-launcher-${project.version}</finalName>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-assembly-plugin</artifactId>
+                <version>3.7.1</version>
+                <executions>
+                    <execution>
+                        <id>installation-zip</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>single</goal>
+                        </goals>
+                        <configuration>
+                            <descriptors>
+                                <descriptor>src/assembly/install.xml</descriptor>
+                            </descriptors>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>

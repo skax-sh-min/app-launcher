@@ -23,9 +23,10 @@ java -version
 
 ### 설치 ZIP 사용 (권장)
 
-`launcher/target/app-launcher-<버전>-install.zip` 또는 배포된 설치 ZIP을 원하는 설치 디렉터리에
-푼다. ZIP에는 `launcher.cmd`, `launcher.sh`, `app-launcher-<버전>.jar`만 들어 있다. Windows와
-Linux/macOS에서 각 파일의 실행 스크립트를 사용한다.
+배포된 설치 ZIP(또는 소스에서 빌드한 `dist/target/app-launcher-<버전>-install.zip`)을 원하는 설치
+디렉터리에 푼다. ZIP에는 `launcher.cmd`, `launcher.sh`, `app-launcher-<버전>.jar`와 웹 관리 화면
+`console/versions/<버전>/app-launcher-console-<버전>.jar`가 들어 있다. Windows와 Linux/macOS에서
+각 파일의 실행 스크립트를 사용한다.
 
 ```text
 Windows: C:\services\app-launcher\
@@ -45,8 +46,9 @@ Linux/macOS:
 ```
 
 `--install`은 기본 `launcher.properties`가 없을 때만 생성하고 `apps/`, `logs/` 디렉터리를
-만든다. 기존 설정과 앱 파일은 덮어쓰지 않는다. `launcher.token`은 설치 시 만들지 않고
-런처를 처음 실행할 때 생성한다.
+만든다. ZIP에 든 웹 관리 화면을 앱 하나로 세운다 — `console/current.txt`(콘솔 버전)와
+`apps/console.properties`(이 PC에서만 열리는 초안, 10절). 기존 설정과 앱 파일은 덮어쓰지 않는다.
+`launcher.token`은 설치 시 만들지 않고 런처를 처음 실행할 때 생성한다.
 
 ### 배포 jar만 사용
 
@@ -75,8 +77,8 @@ Linux/macOS에서는 `sh ./mvnw package`를 쓴다. 릴리즈 파일을 만들�
 런처 jar 산출물은 `launcher/target/app-launcher-<버전>.jar`다. `integration` 산출물은 타깃 앱에
 넣는 라이브러리이며 런처 서비스 실행 파일이 아니다. 앱 쪽 라이브러리 배포는
 [Java 앱 연동 가이드](JAVA-APP-INTEGRATION.md)를 참고한다.
-패키징이 끝나면 바로 설치할 수 있는 `launcher/target/app-launcher-<버전>-install.zip`도 생성된다.
-웹 관리 화면은 `console/target/app-launcher-console-<버전>.jar`다 — 런처가 띄우는 앱 하나로 설치한다(10절).
+웹 관리 화면은 `console/target/app-launcher-console-<버전>.jar`다 — 런처가 띄우는 앱 하나다(10절).
+패키징이 끝나면 둘을 묶어 바로 설치할 수 있는 `dist/target/app-launcher-<버전>-install.zip`도 생성된다.
 
 ### 런처 home 구조
 
@@ -93,7 +95,9 @@ Linux/macOS에서는 `sh ./mvnw package`를 쓴다. 릴리즈 파일을 만들�
   launcher.token               # 첫 실행 때 생성
   logs/
   history/apps/<app-id>/       # 웹 관리 화면(설정 API)이 고치기 전 설정 파일 — 앱마다 최근 20개
-  console/                     # 웹 관리 화면을 쓸 때(10절)
+  console/                     # 웹 관리 화면(10절) — 런처가 감독하는 앱의 home
+    current.txt                #   지금 콘솔 버전
+    versions/<버전>/app-launcher-console-<버전>.jar
 ```
 
 설치 시 `apps/` 디렉터리를 만들고 각 앱의 `<app-id>.properties`를 그 안에 둔다.
@@ -621,40 +625,48 @@ WinSW가 서비스 중지 때 자식 프로세스를 함께 종료하는지는 �
 
 ### 10.1 설치
 
-지금은 설치 ZIP과 릴리즈 파일에 콘솔이 들어 있지 않다. 소스에서 빌드한 `console/target/app-launcher-console-<버전>.jar` 를 쓴다
-(2절 "소스에서 빌드").
+설치 ZIP으로 새로 설치했으면 **이미 설치돼 있다**(2절) — `--install` 이 `console/current.txt` 와 아래 `apps/console.properties` 를
+만들고, 런처를 시작하면 콘솔도 함께 뜬다. 처음에는 **런처 PC에서만** 열린다: `http://127.0.0.1:7080/`.
 
-1. 런처 home 아래 `console\` 폴더에 jar를 **버전 없는 이름**으로 둔다 — 나중에 파일만 바꿔 끼우면 된다.
+```properties
+# apps/console.properties — --install 이 쓴 초안 (있으면 다시 쓰지 않는다)
+id=console
+home=console                                          # 런처 home 기준
+jar.name=app-launcher-console-{version}.jar           # console/versions/<버전>/ 의 jar
+java.opts=-Xmx256m -Dfile.encoding=UTF-8
+env.CONSOLE_LAUNCHER_HOME=C:/services/app-launcher    # launcher.properties · launcher.token 을 읽을 곳 (설치한 런처 home)
+# env.CONSOLE_LISTEN=192.168.0.10                     # 루프백 말고 더 열 주소 — 이 PC 의 LAN IP
+env.SERVER_PORT=7080
+start.on-launcher-start=true
+health.url=http://127.0.0.1:7080/internal/launcher/health
+shutdown.url=http://127.0.0.1:7080/internal/launcher/shutdown
+update.source=github                                  # 이 저장소의 릴리즈 — 새 콘솔이 나오면 업데이트로 보인다
+update.github.repo=skax-sh-min/app-launcher
+update.github.asset=app-launcher-console-{version}.jar
+update.apply=manual
+```
 
-   ```text
-   C:\services\app-launcher\console\app-launcher-console.jar
-   ```
-2. `apps/console.properties` 를 쓴다.
+같은 서브넷에 열려면:
 
-   ```properties
-   id=console
-   home=console                                       # 런처 home 기준
-   jar.path=app-launcher-console.jar
-   java.opts=-Xmx256m -Dfile.encoding=UTF-8
-   env.CONSOLE_LAUNCHER_HOME=C:/services/app-launcher # launcher.properties · launcher.token 을 읽을 곳
-   env.CONSOLE_LISTEN=192.168.0.10                    # 루프백 말고 더 열 주소 — 이 PC 의 LAN IP. 비우면 이 PC 에서만 열린다
-   env.SERVER_PORT=7080
-   health.url=http://127.0.0.1:7080/internal/launcher/health
-   shutdown.url=http://127.0.0.1:7080/internal/launcher/shutdown
-   ```
-3. 방화벽에서 같은 서브넷만 콘솔 포트로 들어오게 연다.
+1. `apps/console.properties` 에서 `env.CONSOLE_LISTEN` 의 `#` 을 지우고 이 PC의 LAN IP를 적는다.
+2. 방화벽에서 같은 서브넷만 콘솔 포트로 들어오게 연다.
 
    ```powershell
    New-NetFirewallRule -DisplayName "app-launcher console" -Direction Inbound -Protocol TCP -LocalPort 7080 -RemoteAddress LocalSubnet -Action Allow
    ```
    Linux(ufw)라면 `sudo ufw allow from 192.168.0.0/24 to any port 7080 proto tcp`.
-4. 런처를 재시작한다(새 앱 파일은 재시작 때 읽는다). `--ctl status` 에 `console running` 이 보이면 브라우저로
-   `http://192.168.0.10:7080/`(LAN) 또는 런처 PC에서 `http://127.0.0.1:7080/` 을 연다.
+3. 런처를 재시작한다(앱 파일을 손으로 고친 것은 재시작 때 읽는다 — 9절). `--ctl status` 에 `console running` 이 보이면 브라우저로
+   `http://192.168.0.10:7080/` 을 연다. 런처 PC의 콘솔 설정 탭에서 고치면 재시작 없이 다음 콘솔 시작부터 반영된다.
 
+- **콘솔을 쓰지 않으려면** `apps/console.properties` 에 `enabled=false` 를 적는다. 파일을 지우면 다음 `--install` 이 다시 만든다.
+- **0.2.0 전 런처를 업그레이드했다면**(런처 jar 만 바꿨다면) 콘솔이 없다. 새 설치 ZIP의 `console\` 폴더를 런처 home 에 풀어 넣고
+  `launcher.cmd --install` 을 다시 실행한다 — 기존 설정은 그대로 두고 콘솔만 더한다. 그 뒤 런처를 재시작한다.
 - 콘솔은 **런처가 띄워야** 한다. `launcher.token` 은 런처 서비스 계정만 읽을 수 있어서, 다른 사용자가 손으로 띄운 콘솔은
   "런처에 연결할 수 없음"을 보인다.
-- 콘솔을 새 버전으로 바꿀 때: `--ctl stop console` → jar 파일 교체 → `--ctl start console`. 화면에서 콘솔 자신을 멈추면 다시 켜는 것은
-  런처 PC의 `--ctl start console` 로만 된다.
+- **콘솔 업데이트**는 보통의 앱 업데이트다. 이 저장소에 새 릴리즈가 나오면 콘솔 앱에 새 버전이 보이고, 콘솔 화면(콘솔 앱의 업데이트 탭)이나
+  `--ctl update apply console` 로 적용한다 — 런처가 콘솔을 멈추고 바꾼 뒤 다시 띄우며, 뜨지 않으면 되돌린다. 적용하는 동안 화면이 잠시 끊긴다.
+  폐쇄망이면 `update.source=folder` 로 바꾸고 릴리즈의 `app-launcher-console-<버전>.jar` 와 `.sha256` 을 그 폴더에 둔다(DESIGN §7.8).
+- 화면에서 콘솔 자신을 멈추면 다시 켜는 것은 런처 PC의 `--ctl start console` 로만 된다.
 - 런처가 설정 API를 모르는 옛 버전이면 설정 탭은 안내만 보인다(콘솔은 런처의 `GET /launcher` 의 `features` 를 본다).
 
 ### 10.2 콘솔 설정

@@ -7,7 +7,7 @@
 >
 > **개정 (2026-12-16)**: 앱 자동 등록을 설계하고 구현했다 — 연동 라이브러리를 넣은 앱이 실행될 때 같은 PC(또는 같은 서브넷의 PC)의 런처를 찾아 스스로 등록하고, 런처는 설정 파일을 만들어 그 앱을 감시한다. 다른 PC 의 앱은 감시와 정상 종료 요청만 한다. 런처가 그 앱을 새로 띄우는 일은 관리자 승인 뒤에만 하고, 앱이 죽으면 감시를 멈추고 앱이 다시 알려 오기를 기다린다(§9.6).
 >
-> **개정 (2026-12-17)**: 웹 관리 화면을 설계하고 구현 순서 1~4 를 구현했다(배포 — 릴리즈·설치 ZIP 포함 — 는 아직) — 앱 목록·상태·버전·업데이트를 보고 앱마다 설정을 보고 고친다. 런처에 넣지 않고 런처가 감독하는 별도 앱(`console` 모듈, Thymeleaf + Layout Dialect + HTMX)으로 두어 런처의 의존성 0 을 지키고, 로그인 없이 같은 서브넷에서만 열리며 실행 설정과 승인은 런처 PC 에서만 고친다. 런처에는 앱 설정 읽기·쓰기 API 와 앱 하나의 설정 다시 읽기를 더한다(§9.7).
+> **개정 (2026-12-17)**: 웹 관리 화면을 설계하고 구현 순서 1~5 를 구현했다(콘솔은 설치 ZIP 에 들어 있고 릴리즈의 콘솔 jar 로 스스로 업데이트된다) — 앱 목록·상태·버전·업데이트를 보고 앱마다 설정을 보고 고친다. 런처에 넣지 않고 런처가 감독하는 별도 앱(`console` 모듈, Thymeleaf + Layout Dialect + HTMX)으로 두어 런처의 의존성 0 을 지키고, 로그인 없이 같은 서브넷에서만 열리며 실행 설정과 승인은 런처 PC 에서만 고친다. 런처에는 앱 설정 읽기·쓰기 API 와 앱 하나의 설정 다시 읽기를 더한다(§9.7).
 
 ---
 
@@ -1131,7 +1131,7 @@ update.github.asset=md2docu-{version}.jar
 
 ### 9.7 웹 관리 화면 (`app-launcher-console`)
 
-> 상태: 설계 (2026-12-17). 구현 순서 1~4(런처 쪽 설정 API · 콘솔 뼈대 · 업데이트·승인 탭 · 설정 탭)는 구현했다 — 배포(5)는 구현 전.
+> 상태: 설계 (2026-12-17). 구현 순서 1~5(런처 쪽 설정 API · 콘솔 뼈대 · 업데이트·승인 탭 · 설정 탭 · 배포)를 모두 구현했다.
 > 사용자가 정한 것: 서버 렌더링(Thymeleaf + Layout Dialect + HTMX, Bootstrap 5 + Bootstrap Icons, JS 프레임워크 없음) · 메인은 앱 목록과 상태·버전·업데이트 가능 여부 · 목록에서 앱을 눌러 그 앱의 설정 보기·고치기 · 내부망(같은 망)에서만 접속 · 로그인 없음 · 런처 밖의 별도 앱 · 실행 설정과 승인은 런처 PC 에서만(§12 결정된 사항 2026-12-17). 그 밖은 이 절의 제안이다.
 
 **목적**: 지금은 앱 상태를 보려면 런처 PC 에서 `--ctl status` 를, 설정을 바꾸려면 `apps/<id>.properties` 를 고치고 런처를 재시작해야 한다(§4.3). 웹 화면 하나에서 앱 목록·상태·버전·새 버전을 보고, 앱을 눌러 그 앱의 설정을 보고 고치게 한다. 화면은 **런처 PC 와 같은 망(서브넷)** 에서만 열린다.
@@ -1176,8 +1176,9 @@ update.github.asset=md2docu-{version}.jar
 
 - 저장소의 새 Maven 모듈 `console`(artifactId `app-launcher-console`, Java 21, 실행 jar 하나). Spring Boot 4.2(연동 라이브러리와 같은 줄, §9.5) — Spring MVC · Spring Security · Thymeleaf · `thymeleaf-layout-dialect` · 연동 라이브러리. Bootstrap · Bootstrap Icons · htmx 는 **jar 안에 넣는다**(WebJars, `/webjars/**`) — 폐쇄망(§7.8 folder 소스의 전제)에서도 화면이 깨지지 않게 CDN 을 쓰지 않는다. 버전은 pom 에 고정한다.
 - 연동 라이브러리를 넣으므로 콘솔은 상태 확인·정지 확인·정상 종료 엔드포인트를 갖춘 **보통의 앱**이다(§9.5) — Windows 에서도 정상 종료된다. 런처가 띄우므로 자동 등록은 하지 않는다(`LAUNCHER_APP_TOKEN` 이 있다).
-- 릴리즈에 `app-launcher-console-X.Y.Z.jar` 와 `.sha256` 을 더한다(`docs/RELEASE.md`) — 그래서 콘솔 앱 설정은 이 저장소의 GitHub 릴리즈를 업데이트 소스로 쓴다. 콘솔 빌드는 jar **루트**의 `META-INF/build-info.properties` 에 `build.version` 을 넣는다 — 런처의 검증(§7.2 verify)이 그 자리를 읽는데, Spring Boot 의 build-info 는 `BOOT-INF/classes/` 아래로 들어가 그대로는 보이지 않는다.
-- 설치 ZIP 에 콘솔 jar 를 넣고, `--install` 이 콘솔 home 의 버전 배치(`console/versions/<v>/` + `current.txt`, §3.2)와 아래 초안 `apps/console.properties` 를 만든다(있는 파일은 둔다).
+- 릴리즈에 `app-launcher-console-X.Y.Z.jar` 와 `.sha256` 을 더한다(`docs/RELEASE.md`) — 그래서 콘솔 앱 설정은 이 저장소의 GitHub 릴리즈를 업데이트 소스로 쓴다. 콘솔 빌드는 jar **루트**의 `META-INF/build-info.properties` 에 `build.version` 을 넣는다 — 런처의 검증(§7.2 verify)이 그 자리를 읽는다. spring-boot-maven-plugin 의 `build-info` 목표면 된다: 처음엔 `BOOT-INF/classes/` 아래로 들어갈 줄 알았으나, repackage 는 원래 jar 의 `META-INF/`(서비스 파일 등 몇 가지만 빼고)를 루트에 그대로 둔다(구현 때 확인). 릴리즈 스크립트가 루트의 값을 검증한다.
+- 설치 ZIP 에 콘솔 jar 를 **콘솔 home 의 버전 배치 그대로**(`console/versions/<v>/app-launcher-console-<v>.jar`, §3.2) 넣는다 — 푸는 곳이 런처 home 이므로 복사할 것이 없다. ZIP 은 런처와 콘솔을 함께 담으므로 런처 모듈이 아니라 둘에 의존하는 `dist` 모듈(코드 없음, pom 하나)이 만든다. `--install` 은 `console/current.txt`(없을 때만 — 가장 높은 버전)와 아래 초안 `apps/console.properties` 를 만든다(있는 파일은 둔다). 콘솔 jar 가 없으면(런처 jar 만 받은 설치) 둘 다 만들지 않는다 — jar 없는 앱 설정은 시작마다 실패만 남긴다.
+- 초안은 `CONSOLE_LISTEN` 을 주석으로 둔다 — **처음엔 런처 PC 에서만 열린다.** LAN 에 여는 것은 운영자가 주소를 적고 방화벽을 열 때다. `home=console`(런처 home 기준), `env.CONSOLE_LAUNCHER_HOME` 은 설치한 런처 home 의 절대 경로.
 
 ```properties
 id=console
@@ -1469,7 +1470,9 @@ console/src/main/resources/
    - 저장 모달은 검사를 통과한 변경을 숨은 칸으로 실어 보낸다 — 저장은 그 변경을 그대로 쓰고, 그 사이 파일이 바뀌었으면 런처가 `409 config-changed`.
    - LAN 에서 🔒 키를 보내 오면 검사(dryRun)든 저장이든 런처에 보내지 않는다 — 검사는 그 칸에 "런처 PC 에서만", 저장은 `403 launcher-pc-only`.
    - 모달이 열려 있는 동안 멈췄던 폴링은 모달이 닫히면 바로 한 번 한다(저장 뒤 상태 머리의 "재시작 필요"가 곧바로 바뀐다).
-5. 배포: 릴리즈에 콘솔 jar · `--install` 의 `apps/console.properties` 초안 · `docs/INSTALLATION.md` 에 콘솔 절.
+5. 배포: 릴리즈에 콘솔 jar · `--install` 의 `apps/console.properties` 초안 · `docs/INSTALLATION.md` 에 콘솔 절. — **구현 (2026-12-17)**
+   - 콘솔 jar 루트의 build-info(위 "배치·실행"), 설치 ZIP 은 새 `dist` 모듈이 만들고(`dist/target/app-launcher-<v>-install.zip`), 릴리즈는 콘솔 jar 와 `.sha256` 을 더해 일곱 파일이다. 릴리즈 스크립트는 콘솔 jar 의 `Implementation-Version`·루트 `build.version`·`Start-Class` 와, ZIP 안의 콘솔 jar 가 릴리즈 파일과 같은지 검증한다. pom 은 다섯(`dist/pom.xml` 의 parent 추가).
+   - 확인: 릴리즈 빌드의 ZIP 을 빈 폴더에 풀어 `--install` → `--validate` → `--run` 하면 콘솔이 0.2.0 으로 뜨고, 같은 방식으로 만든 0.2.1 의 콘솔 jar + `.sha256` 으로 폴더 소스 업데이트(체크섬·build-info 검증 포함)가 된다.
 
 ---
 

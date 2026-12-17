@@ -2,32 +2,38 @@
 # release.sh - build, verify and publish an app-launcher release from this machine (no GitHub Actions needed).
 # (Windows: scripts\release.cmd runs this very script through Git for Windows' bash - same steps, same options.)
 #
-# A release is the launcher and the app integration library at one version: pom.xml, the <parent> of launcher/pom.xml
-# and of console/pom.xml (the web console, DESIGN 9.7) and integration/pom.xml (which has no parent on purpose,
-# DESIGN 9.5) all carry the same <version>. Nothing picks a
-# release up automatically - the launcher does not update itself (DESIGN 1.3): operators install the zip by hand
-# (docs/INSTALLATION.md) and apps vendor the library jar + pom (docs/JAVA-APP-INTEGRATION.md).
+# A release is the launcher, the web console (DESIGN 9.7) and the app integration library at one version: pom.xml, the
+# <parent> of launcher/pom.xml, console/pom.xml and dist/pom.xml (the install zip), and integration/pom.xml (which has
+# no parent on purpose, DESIGN 9.5) all carry the same <version>. The launcher does not update itself (DESIGN 1.3):
+# operators install the zip by hand (docs/INSTALLATION.md) and apps vendor the library jar + pom
+# (docs/JAVA-APP-INTEGRATION.md). The console is an app the launcher runs: its update source is this very release
+# (the console jar + .sha256), so installed consoles see it through the launcher's normal update.
 #
 # What it does, in this order:
 #   1. preflight   checked first, before anything else: the current branch is main (releases are made from main only),
 #                  nothing is uncommitted (no modified, staged or untracked files) and no merge / rebase / cherry-pick /
-#                  revert / bisect is in progress. Then: not behind origin, tag not taken, the four poms agree on the
+#                  revert / bisect is in progress. Then: not behind origin, tag not taken, the five poms agree on the
 #                  version, Maven (./mvnw first) + Java 21, gh logged in. Nothing has been changed yet - a failure here
 #                  costs nothing.
-#   2. build       sets the release version in the four poms and runs "mvn clean package" with ALL tests - the scenario
+#   2. build       sets the release version in the five poms and runs "mvn clean package" with ALL tests - the scenario
 #                  tests too (@Tag("scenario"): real child processes, about a minute), even if test.excludedGroups is set
 #                  elsewhere - unless -st/--skip-test. A failure puts the poms back.
-#   3. verify      the launcher jar must say Implementation-Version <v> and Main-Class com.applauncher.Main; the install zip
-#                  must hold launcher.cmd, launcher.sh and that very jar; the library jar must say <v> and carry its Spring
-#                  Boot auto-configuration; the library pom must say <v> and have no <parent>. Writes target/release/:
-#                    app-launcher-<v>-install.zip       what operators install (launcher.cmd, launcher.sh, the launcher jar)
-#                    app-launcher-<v>.jar               the launcher alone - an upgrade replaces only this file
-#                    app-launcher-integration-<v>.jar   the library apps depend on
-#                    app-launcher-integration-<v>.pom   its pom (integration/pom.xml), named for a file-based Maven repository
-#                    SHA256SUMS                         sha256sum format, one line per file above ("sha256sum -c SHA256SUMS")
+#   3. verify      the launcher jar must say Implementation-Version <v> and Main-Class com.applauncher.Main; the console
+#                  jar must say <v> both in its manifest and in META-INF/build-info.properties at the jar root (the
+#                  launcher's update check reads it there) and start com.applauncher.console.ConsoleApplication; the
+#                  install zip must hold launcher.cmd, launcher.sh, that very launcher jar and that very console jar at
+#                  console/versions/<v>/; the library jar must say <v> and carry its Spring Boot auto-configuration; the
+#                  library pom must say <v> and have no <parent>. Writes target/release/:
+#                    app-launcher-<v>-install.zip         what operators install (the wrappers, the launcher, the console)
+#                    app-launcher-<v>.jar                 the launcher alone - an upgrade replaces only this file
+#                    app-launcher-console-<v>.jar         the web console - installed consoles update from it (update.source=github)
+#                    app-launcher-console-<v>.jar.sha256  its checksum, which the launcher's update requires next to the jar
+#                    app-launcher-integration-<v>.jar     the library apps depend on
+#                    app-launcher-integration-<v>.pom     its pom (integration/pom.xml), named for a file-based Maven repository
+#                    SHA256SUMS                           sha256sum format, one line per file above ("sha256sum -c SHA256SUMS")
 #   4. git         commit "release: v<v>" (skipped when the poms already say <v>), annotated tag v<v>, then bump the poms
 #                  to the next -SNAPSHOT and commit that (so later builds do not pass for the release).
-#   5. publish     pushes the branch and the tag, creates the GitHub release as a DRAFT with its five files and publishes
+#   5. publish     pushes the branch and the tag, creates the GitHub release as a DRAFT with its seven files and publishes
 #                  it once the upload is done, so nobody can see a half-uploaded release.
 #
 #   With --pr (the branch only accepts pull requests) steps 4-5 change: the commits go on a new branch release/<v>
@@ -52,10 +58,10 @@
 #   Every mode, --build-only included, runs only on main with nothing uncommitted (--any-branch was removed).
 # Environment: RELEASE_MVN, RELEASE_GH (command names/paths).
 #              Maven: RELEASE_MVN if set, else the project's ./mvnw, else mvn on PATH.
-# Publishing needs the GitHub CLI (https://cli.github.com, "gh auth login"); without it use --no-publish and upload the five
+# Publishing needs the GitHub CLI (https://cli.github.com, "gh auth login"); without it use --no-publish and upload the seven
 # files from target/release/ on the release page by hand.
 
-POMS="pom.xml launcher/pom.xml integration/pom.xml console/pom.xml"
+POMS="pom.xml launcher/pom.xml integration/pom.xml console/pom.xml dist/pom.xml"
 RELEASE_BRANCH="main"            # releases are made from main only - no option or variable changes this
 GH="${RELEASE_GH:-gh}"
 POM_DIRTY=0
@@ -88,7 +94,8 @@ if printf x | sed -b p >/dev/null 2>&1; then SED="sed -b"; else SED="sed"; fi
 #   launcher/pom.xml      app-launcher-parent        inside <parent> - the module inherits it
 #   integration/pom.xml   app-launcher-integration   its own version - it does not inherit (DESIGN 9.5)
 #   console/pom.xml       app-launcher-parent        inside <parent> - the web console module inherits it (DESIGN 9.7)
-VERSION_SITES="pom.xml:app-launcher-parent launcher/pom.xml:app-launcher-parent integration/pom.xml:app-launcher-integration console/pom.xml:app-launcher-parent"
+#   dist/pom.xml          app-launcher-parent        inside <parent> - the install zip module inherits it
+VERSION_SITES="pom.xml:app-launcher-parent launcher/pom.xml:app-launcher-parent integration/pom.xml:app-launcher-integration console/pom.xml:app-launcher-parent dist/pom.xml:app-launcher-parent"
 
 version_at() {  # version_at <pom> <artifactId>
   $SED -n "/<artifactId>$2<\/artifactId>/{n;s|.*<version>\([^<]*\)</version>.*|\1|p;}" "$1" | tr -d '\r' | head -n 1
@@ -98,12 +105,12 @@ pom_versions() {  # one line per pom: <pom> <version>
   for _site in $VERSION_SITES; do echo "${_site%%:*} $(version_at "${_site%%:*}" "${_site#*:}")"; done
 }
 
-# the version the four poms share; empty when one has none or they disagree
+# the version the five poms share; empty when one has none or they disagree
 pom_version() {
   pom_versions | awk '{ if ($2 == "") bad = 1; else if (v == "") v = $2; else if ($2 != v) bad = 1 } END { if (!bad) print v }'
 }
 
-set_pom_version() {  # set_pom_version <new> - in all four poms
+set_pom_version() {  # set_pom_version <new> - in all five poms
   for _site in $VERSION_SITES; do
     _pom="${_site%%:*}"
     _aid="${_site#*:}"
@@ -286,6 +293,7 @@ $(pom_versions)"
   TAG="v$VERSION"
   LAUNCHER_JAR="app-launcher-$VERSION.jar"
   INSTALL_ZIP="app-launcher-$VERSION-install.zip"
+  CONSOLE_JAR="app-launcher-console-$VERSION.jar"
   LIB_JAR="app-launcher-integration-$VERSION.jar"
   LIB_POM="app-launcher-integration-$VERSION.pom"
   if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then die "tag $TAG already exists locally"; fi
@@ -340,10 +348,10 @@ $(pom_versions)"
   OUT="target/release"
   rm -rf "$OUT"
   mkdir -p "$OUT" || die "cannot create $OUT"
-  for built in "launcher/target/$LAUNCHER_JAR" "launcher/target/$INSTALL_ZIP" "integration/target/$LIB_JAR"; do
+  for built in "launcher/target/$LAUNCHER_JAR" "dist/target/$INSTALL_ZIP" "console/target/$CONSOLE_JAR" "integration/target/$LIB_JAR"; do
     [ -f "$built" ] || die "the build did not produce $built"
   done
-  cp "launcher/target/$LAUNCHER_JAR" "launcher/target/$INSTALL_ZIP" "integration/target/$LIB_JAR" "$OUT/" \
+  cp "launcher/target/$LAUNCHER_JAR" "dist/target/$INSTALL_ZIP" "console/target/$CONSOLE_JAR" "integration/target/$LIB_JAR" "$OUT/" \
     && cp integration/pom.xml "$OUT/$LIB_POM" || die "cannot copy the release files to $OUT"
 
   # the launcher
@@ -351,13 +359,25 @@ $(pom_versions)"
   [ "$got" = "$VERSION" ] || die "$LAUNCHER_JAR says Implementation-Version '$got', expected '$VERSION' - not releasing"
   got=$(manifest_attr "$OUT/$LAUNCHER_JAR" Main-Class)
   [ "$got" = "com.applauncher.Main" ] || die "unexpected Main-Class '$got' in $LAUNCHER_JAR - not releasing"
-  # the install zip: both wrappers and that very jar (launcher.cmd/.sh pick app-launcher-<version>.jar next to them)
+  # the console: the launcher's update check (update.verify.build-info) reads build.version from META-INF/build-info.properties
+  # at the jar ROOT, and the version display falls back to the manifest
+  got=$(manifest_attr "$OUT/$CONSOLE_JAR" Implementation-Version)
+  [ "$got" = "$VERSION" ] || die "$CONSOLE_JAR says Implementation-Version '$got', expected '$VERSION' - not releasing"
+  got=$(jar_entry "$OUT/$CONSOLE_JAR" META-INF/build-info.properties | tr -d '\r' | sed -n 's/^build\.version=//p' | head -n 1)
+  [ "$got" = "$VERSION" ] || die "$CONSOLE_JAR has build.version '$got' in META-INF/build-info.properties, expected '$VERSION' - installed consoles would refuse the update - not releasing"
+  got=$(manifest_attr "$OUT/$CONSOLE_JAR" Start-Class)
+  [ "$got" = "com.applauncher.console.ConsoleApplication" ] || die "unexpected Start-Class '$got' in $CONSOLE_JAR - not releasing"
+  # the install zip: both wrappers and that very launcher jar (launcher.cmd/.sh pick app-launcher-<version>.jar next to
+  # them), and that very console jar in the console's version layout ("launcher --install" points console/current.txt at it)
+  CONSOLE_IN_ZIP="console/versions/$VERSION/$CONSOLE_JAR"
   names=$(zip_names "$OUT/$INSTALL_ZIP")
-  for entry in launcher.cmd launcher.sh "$LAUNCHER_JAR"; do
+  for entry in launcher.cmd launcher.sh "$LAUNCHER_JAR" "$CONSOLE_IN_ZIP"; do
     echo "$names" | grep -qxF "$entry" || die "$INSTALL_ZIP has no $entry - not releasing"
   done
   [ "$(jar_entry "$OUT/$INSTALL_ZIP" "$LAUNCHER_JAR" | sha256_stdin)" = "$(sha256_of "$OUT/$LAUNCHER_JAR")" ] \
     || die "the $LAUNCHER_JAR inside $INSTALL_ZIP differs from the built one - not releasing"
+  [ "$(jar_entry "$OUT/$INSTALL_ZIP" "$CONSOLE_IN_ZIP" | sha256_stdin)" = "$(sha256_of "$OUT/$CONSOLE_JAR")" ] \
+    || die "the $CONSOLE_JAR inside $INSTALL_ZIP differs from the built one - not releasing"
   # the library: jar + pom are all an app needs (DESIGN 9.5)
   got=$(manifest_attr "$OUT/$LIB_JAR" Implementation-Version)
   [ "$got" = "$VERSION" ] || die "$LIB_JAR says Implementation-Version '$got', expected '$VERSION' - not releasing"
@@ -370,14 +390,17 @@ $(pom_versions)"
     die "$LIB_POM has a <parent> - an app could not resolve the library from the jar and pom alone (DESIGN 9.5)"
   fi
 
-  (cd "$OUT" && for f in "$INSTALL_ZIP" "$LAUNCHER_JAR" "$LIB_JAR" "$LIB_POM"; do
+  # the console's own checksum file - the launcher's GitHub update source needs <jar>.sha256 next to the jar
+  (cd "$OUT" && printf '%s  %s\n' "$(sha256_of "$CONSOLE_JAR")" "$CONSOLE_JAR") > "$OUT/$CONSOLE_JAR.sha256" \
+    || die "cannot write $OUT/$CONSOLE_JAR.sha256"
+  (cd "$OUT" && for f in "$INSTALL_ZIP" "$LAUNCHER_JAR" "$CONSOLE_JAR" "$CONSOLE_JAR.sha256" "$LIB_JAR" "$LIB_POM"; do
     printf '%s  %s\n' "$(sha256_of "$f")" "$f"
   done) > "$OUT/SHA256SUMS" || die "cannot write $OUT/SHA256SUMS"
   while read -r sum name; do
     [ "$(sha256_of "$OUT/$name")" = "$sum" ] || die "the checksum of $name changed while writing"
   done < "$OUT/SHA256SUMS"
   info "built and verified in $OUT/:"
-  for f in "$INSTALL_ZIP" "$LAUNCHER_JAR" "$LIB_JAR" "$LIB_POM"; do
+  for f in "$INSTALL_ZIP" "$LAUNCHER_JAR" "$CONSOLE_JAR" "$CONSOLE_JAR.sha256" "$LIB_JAR" "$LIB_POM"; do
     info "  $f ($(wc -c < "$OUT/$f" | tr -d ' ') bytes, sha256 $(sha256_of "$OUT/$f" | cut -c1-16)...)"
   done
 
@@ -409,7 +432,7 @@ $(pom_versions)"
   fi
   POM_DIRTY=0
   git tag -a "$TAG" -m "Release $VERSION" || die "git tag failed - tag the release commit by hand: git tag -a $TAG -m 'Release $VERSION'"
-  set_pom_version "$NEXT" || die "could not set the next version - set the four poms to $NEXT by hand and commit"
+  set_pom_version "$NEXT" || die "could not set the next version - set the five poms to $NEXT by hand and commit"
   # shellcheck disable=SC2086
   { git add $POMS && git commit -q -m "chore: begin $NEXT"; } || die "git commit failed for the version bump - commit the poms ($NEXT) by hand"
   if [ "$VIA_PR" -eq 1 ]; then
@@ -418,7 +441,7 @@ $(pom_versions)"
     info "committed release: $TAG, now on $NEXT"
   fi
 
-  RELEASE_FILES="$OUT/$INSTALL_ZIP $OUT/$LAUNCHER_JAR $OUT/$LIB_JAR $OUT/$LIB_POM $OUT/SHA256SUMS"
+  RELEASE_FILES="$OUT/$INSTALL_ZIP $OUT/$LAUNCHER_JAR $OUT/$CONSOLE_JAR $OUT/$CONSOLE_JAR.sha256 $OUT/$LIB_JAR $OUT/$LIB_POM $OUT/SHA256SUMS"
   if [ -n "$NOTES_FILE" ]; then
     notes_args="--notes-file $NOTES_FILE"
   else
@@ -441,7 +464,7 @@ After merging, publish the draft release: $GH release edit $TAG --draft=false"
       echo "  git push origin $BRANCH && git push origin $TAG"
       echo "  $GH release create $TAG $RELEASE_FILES --title $VERSION --generate-notes --verify-tag --draft"
       echo "  $GH release edit $TAG --draft=false"
-      echo "  (or upload the five files from $OUT/ on the release page of tag $TAG)"
+      echo "  (or upload the seven files from $OUT/ on the release page of tag $TAG)"
       echo "  ('$BRANCH' only accepts pull requests? run the whole script with --pr instead, or:"
       echo "   git branch $RBRANCH && git push origin $RBRANCH $TAG, open a pull request into $BRANCH and merge it with 'Create a merge commit')"
     fi

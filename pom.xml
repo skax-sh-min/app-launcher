@@ -19,6 +19,8 @@
         <module>integration</module>
         <!-- 웹 관리 화면 — Spring Boot 앱. 런처가 감독하는 앱 하나로 배포한다(DESIGN §9.7) -->
         <module>console</module>
+        <!-- 설치 ZIP — 런처 + 콘솔. 코드 없이 위 둘을 묶기만 한다 -->
+        <module>dist</module>
     </modules>
 
     <properties>
