@@ -30,10 +30,11 @@ public class AppController {
     public static final Pattern ID = Pattern.compile("[a-z0-9][a-z0-9-]{0,39}");
     static final List<Integer> TAILS = List.of(200, 500, 2000);
 
-    /** 탭 — 이름 · 조각(상수). 설정 탭은 다음 단계(§9.7 구현 순서 4). */
+    /** 탭 — 이름 · 조각(상수). */
     public enum Tab {
         OVERVIEW("개요", "app/overview :: tab"),
         UPDATE("업데이트", "app/update :: tab"),
+        CONFIG("설정", "app/config :: tab"),
         LOGS("로그", "app/logs :: tab"),
         APPROVE("승인", "app/approve :: tab");
 
@@ -47,6 +48,10 @@ public class AppController {
 
         public String label() {
             return label;
+        }
+
+        public String fragment() {
+            return fragment;
         }
 
         public String path() {
@@ -103,6 +108,16 @@ public class AppController {
                Model model) {
         checkId(id);
         Tab t = Tab.parse(tab);
+        fill(id, t, tail, follow, req, model);
+        Htmx.vary(res);
+        // 탭 영역만(탭을 누름 · 폴링) 또는 전체 페이지
+        if (Htmx.request(req) && Htmx.target(req).equals("tab-content")) return t.fragment;
+        if (Htmx.request(req) && Htmx.target(req).equals("log-body")) return "app/logs :: body";
+        return "app/detail";
+    }
+
+    /** 탭을 그릴 모델 — 설정 저장 뒤 탭을 다시 그릴 때도({@link ConfigController}). */
+    AppDetail fill(String id, Tab t, int tail, boolean follow, HttpServletRequest req, Model model) {
         AppDetail app = detail(id);
         model.addAttribute("app", app);
         model.addAttribute("headerPoll", headerPoll(app));
@@ -133,11 +148,23 @@ public class AppController {
             model.addAttribute("follow", follow);
             model.addAttribute("logs", logs(id, n));
         }
-        Htmx.vary(res);
-        // 탭 영역만(탭을 누름 · 폴링) 또는 전체 페이지
-        if (Htmx.request(req) && Htmx.target(req).equals("tab-content")) return t.fragment;
-        if (Htmx.request(req) && Htmx.target(req).equals("log-body")) return "app/logs :: body";
-        return "app/detail";
+        if (t == Tab.CONFIG) {
+            // 설정 API 가 없는 런처면 보기 전용 안내만(콘솔은 버전 대신 features 를 본다)
+            boolean supported;
+            try {
+                supported = api.launcher().has("config-api");
+            } catch (LauncherException e) {
+                if (e.unreachable()) throw e;
+                supported = false;
+            }
+            model.addAttribute("configSupported", supported);
+            if (supported) {
+                Models.ConfigView v = api.config(id);
+                model.addAttribute("page", ConfigForms.page(v, locality.launcherPc(req), app.remoteHost() != null, v.errors()));
+                model.addAttribute("bar", new ConfigController.Bar(0, 0, false, List.of(), "config-error".equals(v.state())));
+            }
+        }
+        return app;
     }
 
     private AppDetail detail(String id) {

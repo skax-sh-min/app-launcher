@@ -55,7 +55,11 @@
         if (target && target.id === 'modal' && window.bootstrap) {
             var m = target.querySelector('.modal');
             if (m) {
-                m.addEventListener('hidden.bs.modal', function () { target.replaceChildren(); }, { once: true });
+                m.addEventListener('hidden.bs.modal', function () {
+                    target.replaceChildren();
+                    // 모달이 열려 있는 동안 멈췄던 폴링(그 사이의 "바뀌었다" 알림 포함)을 바로 한 번
+                    if (window.htmx) window.htmx.trigger(document.body, 'visible-again');
+                }, { once: true });
                 window.bootstrap.Modal.getOrCreateInstance(m).show();
             }
         }
@@ -101,6 +105,16 @@
         if (elt && elt.hasAttribute && elt.hasAttribute('data-poll') && busy(elt)) {
             e.detail.shouldSwap = false;
         }
+    });
+
+    // 설정의 [기본값으로] — 칸을 비운다(비우면 기본값, 파일에서 그 줄을 지운다). 바뀜을 알려 즉시 검사가 돈다
+    document.addEventListener('click', function (e) {
+        var b = e.target && e.target.closest ? e.target.closest('[data-clear]') : null;
+        if (!b) return;
+        var f = document.getElementById(b.getAttribute('data-clear'));
+        if (!f || f.disabled) return;
+        f.value = '';
+        f.dispatchEvent(new Event('change', { bubbles: true }));
     });
 
     // 입력이 정해진 글자와 같아야 눌리는 버튼(승인 — 앱 id 를 입력)

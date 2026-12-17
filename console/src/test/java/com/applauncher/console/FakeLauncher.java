@@ -18,7 +18,7 @@ final class FakeLauncher implements AutoCloseable {
 
     static final String TOKEN = "t".repeat(64);
 
-    record Seen(String method, String path, String auth, String actor) {
+    record Seen(String method, String path, String auth, String actor, String ifMatch, String body) {
     }
 
     record Answer(int status, String json) {
@@ -51,7 +51,8 @@ final class FakeLauncher implements AutoCloseable {
         try (ex) {
             String key = ex.getRequestMethod() + " " + ex.getRequestURI();
             seen.add(new Seen(ex.getRequestMethod(), ex.getRequestURI().toString(), ex.getRequestHeaders().getFirst("Authorization"),
-                    ex.getRequestHeaders().getFirst("X-Launcher-Actor")));
+                    ex.getRequestHeaders().getFirst("X-Launcher-Actor"), ex.getRequestHeaders().getFirst("If-Match"),
+                    new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
             Answer a = answers.getOrDefault(key, new Answer(404, "{\"code\":\"not-found\",\"message\":\"no " + key + "\"}"));
             if (!("Bearer " + TOKEN).equals(ex.getRequestHeaders().getFirst("Authorization"))) {
                 a = new Answer(401, "{\"code\":\"unauthorized\",\"message\":\"bad token\"}");

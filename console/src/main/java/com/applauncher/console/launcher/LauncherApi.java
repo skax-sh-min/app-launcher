@@ -160,14 +160,52 @@ public class LauncherApi {
         }
     }
 
+    // ═════════════════════════ 설정 API (§9.7 "런처 쪽") ═════════════════════════
+
+    /** {@code GET /apps/{id}/config} — 파일 원문, {@code etag}, 키마다 값·적용 값·출처. */
+    public Models.ConfigView config(String id) {
+        return read(send("GET", "/apps/" + id + "/config", TIMEOUT, null), Models.ConfigView.class);
+    }
+
+    /**
+     * {@code PUT /apps/{id}/config} — 런처의 응답을 그대로 돌려준다({@code 400 invalid-config} 의 {@code errors}, {@code 409 config-changed} 의
+     * {@code etag} 등). 저장하면 목록 캐시를 버린다.
+     *
+     * @param etag   화면을 그릴 때 읽은 {@code etag} — 그 사이 파일이 바뀌었으면 런처가 409
+     * @param dryRun true 면 검사만
+     */
+    public Reply putConfig(String id, String etag, Map<String, String> set, java.util.Collection<String> remove, boolean dryRun,
+                           String actor) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("set", set);
+        body.put("remove", List.copyOf(remove));
+        try {
+            return send("PUT", "/apps/" + id + "/config" + (dryRun ? "?dryRun=true" : ""), Duration.ofSeconds(35), actor,
+                    json.writeValueAsString(body), Map.of("If-Match", etag));
+        } finally {
+            if (!dryRun) {
+                apps = null;
+                launcher = null;
+            }
+        }
+    }
+
     // ═════════════════════════ 내부 ═════════════════════════
 
     private Reply send(String method, String path, Duration timeout, String actor) {
+        return send(method, path, timeout, actor, null, Map.of());
+    }
+
+    /** @param jsonBody 본문(JSON) — null 이면 본문 없음 */
+    private Reply send(String method, String path, Duration timeout, String actor, String jsonBody, Map<String, String> headers) {
         for (int attempt = 1; ; attempt++) {
             HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(baseUrl + path)).timeout(timeout)
-                    .method(method, HttpRequest.BodyPublishers.noBody())
+                    .method(method, jsonBody == null ? HttpRequest.BodyPublishers.noBody()
+                            : HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8))
                     .header("Authorization", "Bearer " + token(attempt > 1))
                     .header("Accept", "application/json");
+            if (jsonBody != null) b.header("Content-Type", "application/json");
+            headers.forEach(b::header);
             if (actor != null) b.header("X-Launcher-Actor", actor);
             HttpResponse<String> r;
             try {

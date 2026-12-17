@@ -34,7 +34,7 @@ class ApproveFromLanTest {
     static void props(DynamicPropertyRegistry r) throws IOException {
         Path home = Files.createTempDirectory("console-test-lan");
         launcher = new FakeLauncher(home);
-        launcher.answer("GET /launcher", 200, "{\"version\":\"0.2.0\",\"features\":[]}");
+        launcher.answer("GET /launcher", 200, "{\"version\":\"0.2.0\",\"features\":[\"config-api\"]}");
         launcher.answer("GET /apps", 200, "{\"apps\":[]}");
         ConsoleWebTest.updateAndApprovalAnswers(launcher);
         launcher.answer("GET /apps/rag-agent", 200, "{\"id\":\"rag-agent\",\"state\":\"running\",\"approved\":true,\"updateSource\":\"github\","
@@ -73,6 +73,29 @@ class ApproveFromLanTest {
         assertEquals("launcher-pc-only", r.headers().firstValue("X-Console-Code").orElse(""));
         assertTrue(r.headers().firstValue("HX-Trigger").orElse("").contains("danger"));
         assertTrue(launcher.seen.stream().noneMatch(s -> s.method().equals("POST")), "nothing reached the launcher");
+    }
+
+    @Test
+    void theLanSeesNoEnvValuesAndCannotChangeLockedKeys() throws Exception {
+        String tab = send("GET", "/apps/rag-agent/config").body();
+        assertFalse(tab.contains("s3cr3t"), "env values never reach the LAN - not in fields, not in the raw file");
+        assertTrue(tab.contains("env.SECRET=●●●●"));
+        assertTrue(tab.matches("(?s).*name=\"v\\.java\\.opts\"[^>]*disabled.*"), "locked fields are disabled");
+
+        Matcher m = Pattern.compile("name=\"_csrf\" content=\"([^\"]+)\"").matcher(tab);
+        assertTrue(m.find());
+        HttpResponse<String> r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/apps/rag-agent/config/save"))
+                .header("HX-Request", "true").header("X-CSRF-TOKEN", m.group(1)).header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString("etag=x&set.env.SECRET=stolen")).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(403, r.statusCode());
+        assertEquals("launcher-pc-only", r.headers().firstValue("X-Console-Code").orElse(""));
+
+        String check = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/apps/rag-agent/config/check"))
+                .header("HX-Request", "true").header("X-CSRF-TOKEN", m.group(1)).header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString("etag=" + java.net.URLEncoder.encode(ConsoleWebTest.ETAG, java.nio.charset.StandardCharsets.UTF_8)
+                        + "&v.java.opts=-Xmx9g")).build(), HttpResponse.BodyHandlers.ofString()).body();
+        assertTrue(check.contains("런처 PC 에서만"), check);
+        assertTrue(launcher.seen.stream().noneMatch(s -> s.method().equals("PUT")), "nothing reached the launcher");
     }
 
     @Test

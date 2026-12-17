@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<body>
+<!-- 설정 탭 — 폴링하지 않는다(입력 중인 값을 덮지 않게). 칸을 바꾸면 런처의 dryRun 으로 검사해 칸마다 오류와 아래 막대를 OOB 로 다시 그린다 -->
+<div id="tab-content" th:fragment="tab">
+    <ul th:replace="~{app/detail :: tabs}"></ul>
+
+    <div th:unless="${configSupported}" class="alert alert-secondary">
+        <i class="bi bi-info-circle"></i> 이 런처에는 설정 API 가 없습니다 — 런처를 올리면 화면에서 고칠 수 있습니다.
+        지금은 <code th:text="|apps/${app.id}.properties|">apps/x.properties</code> 를 고치고 런처를 재시작하세요.
+    </div>
+
+    <th:block th:if="${configSupported}" th:with="p=${page}, v=${page.view}">
+
+        <div th:if="${saved != null}" class="alert alert-success" role="status">
+            <i class="bi bi-check-circle-fill"></i>
+            <span th:if="${saved.added}">설정이 맞아 등록했습니다 — 지금은 중지 상태입니다.</span>
+            <span th:unless="${saved.added}">저장했습니다<span th:if="${saved.changed.isEmpty()}"> (바뀐 것 없이 다시 검사)</span>.</span>
+            <th:block th:unless="${#lists.isEmpty(saved.restartNeeded)}">
+                <span th:text="|${@fmt.list(saved.restartNeeded)} 는 다음 시작부터 적용됩니다.|">java.opts 는 다음 시작부터 적용됩니다.</span>
+                <button type="button" class="btn btn-sm btn-success ms-2" th:hx-post="@{/apps/{id}/restart(id=${app.id})}" hx-swap="none"
+                        hx-disabled-elt="this" th:hx-confirm="|${app.id} 를 지금 재시작할까요?|"><i class="bi bi-arrow-repeat"></i> 지금 재시작</button>
+            </th:block>
+        </div>
+
+        <div th:if="${p.configError()}" class="alert alert-danger">
+            <i class="bi bi-file-earmark-x"></i> 설정 오류로 등록되지 않은 앱입니다. 칸 밑의 오류를 고쳐 저장하면 런처가 바로 등록합니다(중지 상태).
+            고칠 것이 없는데 다른 앱 탓이었으면(선행 앱이 고쳐졌다) [다시 검사·저장…] 을 누르세요.
+        </div>
+        <div th:if="${v.applied == false}" class="alert alert-warning">
+            <i class="bi bi-exclamation-triangle-fill"></i> 파일을 직접 고친 내용이 아직 반영되지 않았습니다(런처 재시작 전). 여기서 저장하면 그 내용도 함께 반영됩니다.
+        </div>
+        <div th:unless="${p.launcherPc}" class="alert alert-light border small">
+            <i class="bi bi-lock-fill"></i> <strong>🔒</strong> 표시 무리(실행 · 환경변수 · 업데이트 소스 · 백업 · hook)는 <strong>런처 PC</strong> 에서만 고칠 수 있습니다.
+            환경변수 값은 여기에 보이지 않습니다.
+        </div>
+
+        <div id="config-errors" th:fragment="errors" th:hx-swap-oob="${oob} ? 'true' : null">
+            <div th:unless="${#lists.isEmpty(generalErrors != null ? generalErrors : p.generalErrors)}" class="alert alert-danger small">
+                <ul class="mb-0">
+                    <li th:each="e : ${generalErrors != null ? generalErrors : p.generalErrors}" th:text="${e}">depends-on cycle</li>
+                </ul>
+            </div>
+        </div>
+
+        <form id="config-form" th:hx-post="@{/apps/{id}/config/check(id=${app.id})}" hx-trigger="change delay:300ms" hx-swap="none"
+              autocomplete="off">
+            <input type="hidden" name="etag" th:value="${v.etag}">
+
+            <div class="accordion" id="config-groups">
+                <div class="accordion-item" th:each="g, gs : ${p.groups}">
+                    <h2 class="accordion-header">
+                        <button class="accordion-button py-2" type="button" data-bs-toggle="collapse"
+                                th:classappend="${gs.index > 1} ? 'collapsed'" th:data-bs-target="|#grp-${gs.index}|"
+                                th:aria-controls="|grp-${gs.index}|" th:aria-expanded="${gs.index <= 1}">
+                            <span th:text="${g.group.label()}">기본</span>
+                            <span th:if="${g.group.locked()}" class="badge text-bg-light ms-2" title="런처 PC 에서만 고칠 수 있다">🔒 런처 PC</span>
+                            <span class="badge text-bg-light ms-2" th:text="${#lists.size(g.fields)}">2</span>
+                        </button>
+                    </h2>
+                    <div th:id="|grp-${gs.index}|" class="accordion-collapse collapse" th:classappend="${gs.index <= 1} ? 'show'">
+                        <div class="accordion-body">
+                            <div class="row g-2 mb-3 config-field" th:each="f : ${g.fields}">
+                                <div class="col-md-3">
+                                    <label class="form-label small mb-0 fw-semibold" th:for="${f.id}" th:text="${f.label}">사용</label>
+                                    <code class="d-block small" th:text="${f.key}">enabled</code>
+                                </div>
+                                <div class="col-md-6">
+                                    <th:block th:if="${f.kind.name() == 'BOOL' or f.kind.name() == 'CHOICE'}">
+                                        <select class="form-select form-select-sm" th:id="${f.id}" th:name="|v.${f.key}|" th:disabled="${f.disabled}"
+                                                th:aria-describedby="|err-${f.id}|">
+                                            <option value="" th:selected="${!f.inFile}" th:text="${f.inFile} ? '기본값' : |기본값 (${f.effective ?: '없음'})|">기본값</option>
+                                            <option th:each="c : ${f.choices}" th:value="${c}" th:text="${c}" th:selected="${f.inFile and f.value == c}">true</option>
+                                            <option th:if="${f.inFile and !f.choices.contains(f.value)}" th:value="${f.value}" th:text="${f.value}" selected>yes</option>
+                                        </select>
+                                    </th:block>
+                                    <input th:unless="${f.kind.name() == 'BOOL' or f.kind.name() == 'CHOICE'}" type="text"
+                                           class="form-control form-control-sm" th:classappend="${f.kind.name() == 'TEXT' and f.key.startsWith('java')} ? 'font-monospace'"
+                                           th:id="${f.id}" th:name="|v.${f.key}|" th:value="${f.value}" th:placeholder="${f.placeholder()}"
+                                           th:disabled="${f.disabled}" th:inputmode="${f.kind.name() == 'INT'} ? 'numeric' : null"
+                                           th:aria-describedby="|err-${f.id}|" spellcheck="false">
+                                    <div class="form-text" th:if="${f.help != null and !f.help.isEmpty()}" th:text="${f.help}">설명</div>
+                                    <div th:id="|err-${f.id}|" class="invalid-feedback d-block" th:text="${f.error}"></div>
+                                </div>
+                                <div class="col-md-3 small text-body-secondary">
+                                    <div th:unless="${f.masked}">적용 <span class="text-body" th:text="${f.effective ?: '—'}">10s</span>
+                                        <span th:text="|(${f.fromLabel()})|">(기본값)</span></div>
+                                    <div th:if="${f.appliesLabel() != ''}" th:text="${f.appliesLabel()}">즉시</div>
+                                    <button th:if="${f.inFile and !f.disabled}" type="button" class="btn btn-link btn-sm p-0" th:data-clear="${f.id}">
+                                        기본값으로</button>
+                                    <div th:if="${g.group.name() == 'OTHER'}" class="form-check">
+                                        <input class="form-check-input" type="checkbox" name="rm" th:value="${f.key}" th:id="|rm-${f.id}|">
+                                        <label class="form-check-label" th:for="|rm-${f.id}|">파일에서 지우기</label>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <p th:if="${g.group.name() == 'ENV' and #lists.isEmpty(g.fields)}" class="small text-body-secondary">환경변수가 없습니다.</p>
+                            <div th:if="${g.group.name() == 'ENV' and p.launcherPc}" class="row g-2 config-field">
+                                <div class="col-md-3"><span class="form-label small fw-semibold">새 환경변수</span></div>
+                                <div class="col-md-6">
+                                    <div class="input-group input-group-sm">
+                                        <input type="text" class="form-control font-monospace" name="newEnvName" placeholder="이름 (예: DB_URL)"
+                                               aria-label="새 환경변수 이름" spellcheck="false">
+                                        <input type="text" class="form-control" name="newEnvValue" placeholder="값" aria-label="새 환경변수 값" spellcheck="false">
+                                    </div>
+                                    <div id="err-f-newEnv" class="invalid-feedback d-block"></div>
+                                </div>
+                                <div class="col-md-3 small text-body-secondary">다음 시작부터</div>
+                            </div>
+                            <p th:if="${g.group.name() == 'OTHER'}" class="small text-warning-emphasis mb-0">
+                                런처가 모르는 키는 무시됩니다 — 오타일 수 있습니다. 지우지 않으면 파일에 그대로 남습니다.</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div id="config-bar" th:fragment="bar" th:hx-swap-oob="${oob} ? 'true' : null"
+                 class="sticky-bottom bg-body border-top py-2 mt-3 d-flex flex-wrap align-items-center gap-2 small">
+                <span th:if="${bar.conflict}" class="text-danger">
+                    <i class="bi bi-exclamation-octagon-fill"></i> 그 사이 설정 파일이 바뀌었습니다 — 입력한 값으로 덮어쓰지 않습니다.
+                    <a th:href="@{/apps/{id}/config(id=${appId ?: app.id})}" th:hx-get="@{/apps/{id}/config(id=${appId ?: app.id})}"
+                       hx-target="#tab-content" hx-swap="outerHTML">새로 읽기</a>
+                </span>
+                <span th:unless="${bar.conflict}">
+                    바뀐 항목 <strong th:text="${bar.count}">0</strong>개
+                    <span th:if="${bar.errors > 0}" class="text-danger">· 오류 <span th:text="${bar.errors}">1</span>개</span>
+                    <span th:unless="${#lists.isEmpty(bar.restartNeeded)}" class="text-warning-emphasis">
+                        · 저장하면 재시작 필요: <span th:text="${@fmt.list(bar.restartNeeded)}">java.opts</span></span>
+                </span>
+                <a class="btn btn-sm btn-outline-secondary ms-auto" th:href="@{/apps/{id}/config(id=${appId ?: app.id})}"
+                   th:hx-get="@{/apps/{id}/config(id=${appId ?: app.id})}" hx-target="#tab-content" hx-swap="outerHTML">되돌리기</a>
+                <button type="button" class="btn btn-sm btn-primary" th:hx-post="@{/apps/{id}/config/review(id=${appId ?: app.id})}"
+                        hx-swap="none" hx-disabled-elt="this" th:disabled="${!bar.canSave()}"
+                        th:text="${bar.configError and bar.count == 0} ? '다시 검사·저장…' : '저장…'">저장…</button>
+            </div>
+        </form>
+
+        <details class="mt-3">
+            <summary class="small">파일 원문 <span class="text-body-secondary" th:text="${v.file}">C:/app-launcher/apps/x.properties</span></summary>
+            <pre class="log border rounded bg-body-tertiary p-2 mt-2" th:text="${p.rawText}">id=x</pre>
+        </details>
+    </th:block>
+</div>
+
+<!-- 즉시 검사의 응답 — 칸마다 오류(빈 칸은 지난 오류를 지운다) · 칸에 붙지 않는 오류 · 아래 막대 -->
+<th:block th:fragment="check">
+    <div th:each="e : ${fieldErrors}" th:id="|err-${e.key}|" class="invalid-feedback d-block" hx-swap-oob="true" th:text="${e.value}"></div>
+    <div th:replace="~{app/config :: errors}"></div>
+    <div th:replace="~{app/config :: bar}"></div>
+</th:block>
+</body>
+</html>

@@ -91,7 +91,22 @@ class ConsoleWebTest {
                 + "\"home\":\"C:/hand\",\"jar\":\"C:/hand/hand-1.0.0.jar\",\"jarBytes\":2097152,\"jarSha256\":\"ab12\",\"jarOwner\":\"PC\\\\me\","
                 + "\"javaBin\":\"C:/jdk/bin/java.exe\",\"javaOpts\":[\"-Xmx64m\"],\"args\":[],\"warnings\":[\"C:/hand can be changed by Users\"]}}");
         l.answer("POST /apps/hand/approve", 200, "{\"code\":\"ok\",\"message\":\"approved hand\"}");
+        l.answer("GET /apps/rag-agent/config", 200, CONFIG);
     }
+
+    static final String ETAG = "\"sha256:aa\"";
+
+    /** rag-agent 의 설정 — 파일에 java.opts · restart.delay · env.SECRET · 모르는 키가 있다. */
+    static final String CONFIG = "{\"appId\":\"rag-agent\",\"file\":\"C:/l/apps/rag-agent.properties\",\"etag\":\"\\\"sha256:aa\\\"\","
+            + "\"text\":\"# rag\\nid=rag-agent\\njava.opts=-Xmx2g\\nrestart.delay=5s\\nenv.SECRET=s3cr3t\\nx-note=1\\n\","
+            + "\"state\":\"loaded\",\"applied\":true,\"errors\":[],\"warnings\":[],\"restartNeeded\":[],\"keys\":["
+            + "{\"key\":\"id\",\"value\":\"rag-agent\",\"effective\":\"rag-agent\",\"from\":\"file\",\"applies\":null,\"readOnly\":true},"
+            + "{\"key\":\"enabled\",\"value\":null,\"effective\":\"true\",\"from\":\"default\",\"applies\":\"now\",\"readOnly\":false},"
+            + "{\"key\":\"health.interval\",\"value\":null,\"effective\":\"10s\",\"from\":\"default\",\"applies\":\"now\",\"readOnly\":false},"
+            + "{\"key\":\"restart.delay\",\"value\":\"5s\",\"effective\":\"5s\",\"from\":\"file\",\"applies\":\"now\",\"readOnly\":false},"
+            + "{\"key\":\"java.opts\",\"value\":\"-Xmx2g\",\"effective\":\"-Xmx2g\",\"from\":\"file\",\"applies\":\"next-start\",\"readOnly\":false},"
+            + "{\"key\":\"env.SECRET\",\"value\":\"s3cr3t\",\"effective\":\"s3cr3t\",\"from\":\"file\",\"applies\":\"next-start\",\"readOnly\":false},"
+            + "{\"key\":\"x-note\",\"value\":\"1\",\"effective\":null,\"from\":\"file\",\"unknown\":true}]}";
 
     private HttpResponse<String> get(String path, String... headers) throws Exception {
         HttpRequest.Builder b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).GET();
@@ -245,6 +260,74 @@ class ConsoleWebTest {
         HttpResponse<String> ok = post("/apps/hand/approve?confirm=hand", "HX-Request", "true", "X-CSRF-TOKEN", token);
         assertTrue(ok.headers().firstValue("HX-Trigger").orElse("").contains("success"));
         assertTrue(launcher.seen.stream().anyMatch(s -> s.path().equals("/apps/hand/approve") && s.method().equals("POST")));
+    }
+
+    private HttpResponse<String> form(String path, String token, String form) throws Exception {
+        return http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                .header("HX-Request", "true").header("X-CSRF-TOKEN", token).header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString(form)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static String enc(String s) {
+        return java.net.URLEncoder.encode(s, java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void theConfigTabShowsGroupsValuesAndTheRawFile() throws Exception {
+        String b = get("/apps/rag-agent/config").body();
+        assertTrue(b.contains("name=\"v.health.interval\"") && b.contains("기본값 10s"), "an empty field shows the default");
+        assertTrue(b.contains("name=\"v.java.opts\"") && b.contains("value=\"-Xmx2g\""));
+        assertTrue(b.contains("s3cr3t"), "the launcher PC sees env values");
+        assertTrue(b.contains("data-clear=\"f-restart_delay\""), "keys in the file can go back to the default");
+        assertTrue(b.contains("name=\"rm\" value=\"x-note\""), "an unknown key can be removed");
+        assertTrue(b.contains("# rag"), "raw file");
+        assertTrue(b.matches("(?s).*name=\"v\\.id\"[^>]*disabled.*"), "read-only keys are disabled");
+    }
+
+    @Test
+    void checkingShowsTheLaunchersErrorsUnderEachField() throws Exception {
+        launcher.answer("PUT /apps/rag-agent/config?dryRun=true", 400, "{\"code\":\"invalid-config\",\"message\":\"bad\","
+                + "\"errors\":[{\"key\":\"health.interval\",\"message\":\"health.interval: not a duration\"}],\"changed\":[]}");
+        HttpResponse<String> r = form("/apps/rag-agent/config/check", csrf(),
+                "etag=" + enc(ETAG) + "&v.health.interval=soon&v.restart.delay=&v.java.opts=-Xmx2g");
+        String b = r.body();
+        assertTrue(b.contains("id=\"err-f-health_interval\"") && b.contains("not a duration"), b);
+        assertTrue(b.contains("id=\"err-f-restart_delay\""), "other fields are cleared");
+        assertTrue(b.contains("id=\"config-bar\"") && b.contains("hx-swap-oob"), "the bar is redrawn");
+        FakeLauncher.Seen put = launcher.seen.stream().filter(s -> s.method().equals("PUT")).findFirst().orElseThrow();
+        assertEquals(ETAG, put.ifMatch());
+        assertTrue(put.body().contains("\"health.interval\":\"soon\"") && put.body().contains("\"remove\":[\"restart.delay\"]"),
+                "empty = back to the default; unchanged fields are not sent: " + put.body());
+        assertFalse(put.body().contains("java.opts"));
+    }
+
+    @Test
+    void aStaleFormIsAConflictAndNothingIsSent() throws Exception {
+        String b = form("/apps/rag-agent/config/check", csrf(), "etag=" + enc("\"sha256:old\"") + "&v.health.interval=30s").body();
+        assertTrue(b.contains("그 사이 설정 파일이 바뀌었습니다"), b);
+        assertTrue(launcher.seen.stream().noneMatch(s -> s.method().equals("PUT")));
+    }
+
+    @Test
+    void reviewThenSave() throws Exception {
+        launcher.answer("PUT /apps/rag-agent/config?dryRun=true", 200, "{\"code\":\"ok\",\"message\":\"valid\",\"etag\":\"x\","
+                + "\"changed\":[{\"key\":\"java.opts\",\"from\":\"-Xmx2g\",\"to\":\"-Xmx3g\",\"applies\":\"next-start\"}],"
+                + "\"warnings\":[],\"restartNeeded\":[\"java.opts\"]}");
+        String token = csrf();
+        HttpResponse<String> review = form("/apps/rag-agent/config/review", token, "etag=" + enc(ETAG) + "&v.java.opts=-Xmx3g");
+        assertEquals("#modal", review.headers().firstValue("HX-Retarget").orElse(""), review.body());
+        assertTrue(review.body().contains("name=\"set.java.opts\"") && review.body().contains("다음 시작부터"), review.body());
+
+        launcher.answer("PUT /apps/rag-agent/config", 200, "{\"code\":\"ok\",\"message\":\"saved\",\"etag\":\"y\",\"changed\":"
+                + "[{\"key\":\"java.opts\",\"from\":\"-Xmx2g\",\"to\":\"-Xmx3g\",\"applies\":\"next-start\"}],\"warnings\":[],"
+                + "\"added\":false,\"restartNeeded\":[\"java.opts\"]}");
+        HttpResponse<String> save = form("/apps/rag-agent/config/save", token, "etag=" + enc(ETAG) + "&set.java.opts=-Xmx3g");
+        assertEquals("#tab-content", save.headers().firstValue("HX-Retarget").orElse(""), save.body());
+        assertTrue(save.body().contains("저장했습니다") && save.body().contains("지금 재시작"), save.body());
+        assertTrue(save.headers().firstValue("HX-Trigger").orElse("").contains("close-modal"));
+        FakeLauncher.Seen put = launcher.seen.stream().filter(s -> s.method().equals("PUT") && s.path().equals("/apps/rag-agent/config")).findFirst().orElseThrow();
+        assertEquals("127.0.0.1", put.actor());
+        assertTrue(put.body().contains("\"java.opts\":\"-Xmx3g\""), put.body());
     }
 
     @Test

@@ -74,6 +74,17 @@ public class Fmt {
         return String.format(java.util.Locale.ROOT, "%.1f %s", v, units[u]);
     }
 
+    /** 설정이 언제 반영되는가 — {@code now} · {@code next-start} · {@code next-update}. */
+    public String applies(Object applies) {
+        if (applies == null) return "";
+        return switch (applies.toString()) {
+            case "now" -> "즉시";
+            case "next-start" -> "다음 시작부터";
+            case "next-update" -> "다음 업데이트부터";
+            default -> applies.toString();
+        };
+    }
+
     /** 승인 대기인가 — 원격 앱은 승인할 것이 없다. */
     public boolean pendingApproval(Boolean approved, String remoteHost) {
         return Boolean.FALSE.equals(approved) && remoteHost == null;

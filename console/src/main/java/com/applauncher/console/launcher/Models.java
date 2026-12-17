@@ -82,4 +82,39 @@ public final class Models {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record LogView(String file, List<String> lines) {
     }
+
+    /** {@code GET /apps/{id}/config}(§9.7). {@code applied} 는 설정 오류 앱이면 null. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ConfigView(String appId, String file, String etag, String text, String state, Boolean applied, List<Problem> errors,
+                             List<String> warnings, List<KeyView> keys, List<String> restartNeeded) {
+        /** 파일에 적힌 값 — 없으면 null. */
+        public String fileValue(String key) {
+            if (keys == null) return null;
+            for (KeyView k : keys) {
+                if (k.key().equals(key)) return k.value();
+            }
+            return null;
+        }
+
+        public KeyView key(String key) {
+            if (keys == null) return null;
+            for (KeyView k : keys) {
+                if (k.key().equals(key)) return k;
+            }
+            return null;
+        }
+    }
+
+    /**
+     * 키 하나 — {@code value} 는 파일의 값(없으면 null), {@code effective} 는 쓰는 값, {@code from} 은 {@code file}·{@code default}·{@code monitor},
+     * {@code applies} 는 {@code now}·{@code next-start}·{@code next-update}.
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record KeyView(String key, String value, String effective, String from, String applies, Boolean readOnly, Boolean unknown) {
+    }
+
+    /** 검증 오류 — {@code key} 는 알 수 있을 때만. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Problem(String key, String message) {
+    }
 }
