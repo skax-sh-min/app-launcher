@@ -24,14 +24,14 @@ Java 연동 라이브러리는 `app-launcher-integration` 단일 jar다. 앱은 
 Maven 좌표:
 
 ```text
-com.applauncher:app-launcher-integration:0.1.1
+com.applauncher:app-launcher-integration:0.2.0
 ```
 
 ```xml
 <dependency>
     <groupId>com.applauncher</groupId>
     <artifactId>app-launcher-integration</artifactId>
-    <version>0.1.1</version>
+    <version>0.2.0</version>
 </dependency>
 ```
 
@@ -46,19 +46,19 @@ Wrapper로 실행한다(Linux/macOS는 `sh ./mvnw install -DskipTests`).
 생성하지 않는다. pom 원본은 `integration/pom.xml`이다. `install`을 실행하면 jar와 pom이
 기본적으로 `~/.m2/repository/com/applauncher/app-launcher-integration/<버전>/`에 설치된다.
 로컬 Maven 저장소 경로를 변경했다면 해당 경로를 확인한다. 릴리즈 사이의 소스는 pom 버전이
-`0.1.1-SNAPSHOT`처럼 `-SNAPSHOT`으로 끝나므로, 소스에서 설치한 라이브러리를 쓰려면 앱 의존성의 버전도 그 값으로 적는다.
+`0.2.0-SNAPSHOT`처럼 `-SNAPSHOT`으로 끝나므로, 소스에서 설치한 라이브러리를 쓰려면 앱 의존성의 버전도 그 값으로 적는다.
 
-다른 개발 PC나 앱 빌드 환경에서는 GitHub 릴리즈에 붙은 `app-launcher-integration-0.1.1.jar`와
-`app-launcher-integration-0.1.1.pom` 두 파일을 받아 쓴다([RELEASE.md](RELEASE.md)). 직접 빌드했다면
+다른 개발 PC나 앱 빌드 환경에서는 GitHub 릴리즈에 붙은 `app-launcher-integration-0.2.0.jar`와
+`app-launcher-integration-0.2.0.pom` 두 파일을 받아 쓴다([RELEASE.md](RELEASE.md)). 직접 빌드했다면
 `integration/target/app-launcher-integration-<버전>.jar`와 `integration/pom.xml`을 쓰되, pom 원본을
 `app-launcher-integration-<버전>.pom`으로 이름을 바꿔 복사한다. 파일 기반 Maven 저장소를 쓸 경우 아래 구조로
 배치한다. 버전이 달라지면 디렉터리와 두 파일의 버전도 함께 바꾼다.
 
 ```text
 libs/maven/
-  com/applauncher/app-launcher-integration/0.1.1/
-    app-launcher-integration-0.1.1.jar
-    app-launcher-integration-0.1.1.pom
+  com/applauncher/app-launcher-integration/0.2.0/
+    app-launcher-integration-0.2.0.jar
+    app-launcher-integration-0.2.0.pom
 ```
 
 앱의 `pom.xml`에 해당 파일 저장소를 등록한다.
@@ -330,7 +330,7 @@ registration.start(result -> {                                                  
 
 ## 6. 연동 확인 체크리스트
 
-- [ ] 앱 빌드에서 `app-launcher-integration:0.1.1`을 resolve할 수 있다.
+- [ ] 앱 빌드에서 `app-launcher-integration:0.2.0`을 resolve할 수 있다.
 - [ ] 런처 앱 설정의 `id`가 앱의 `LAUNCHER_APP_ID`와 일치한다(자동 등록이면 앱 로그의 `[app-launcher] registered as <id>`).
 - [ ] 자동 등록을 쓰면 `--ctl status` 에 앱이 보이고, 승인(`--ctl approve <id>`)했다.
 - [ ] 앱 포트에 설정한 `health.url`이 런처에서 접근 가능하고 건강할 때 HTTP `200`을 반환한다.

@@ -3,17 +3,18 @@
 # (Windows: scripts\release.cmd runs this very script through Git for Windows' bash - same steps, same options.)
 #
 # A release is the launcher and the app integration library at one version: pom.xml, the <parent> of launcher/pom.xml
-# and integration/pom.xml (which has no parent on purpose, DESIGN 9.5) all carry the same <version>. Nothing picks a
+# and of console/pom.xml (the web console, DESIGN 9.7) and integration/pom.xml (which has no parent on purpose,
+# DESIGN 9.5) all carry the same <version>. Nothing picks a
 # release up automatically - the launcher does not update itself (DESIGN 1.3): operators install the zip by hand
 # (docs/INSTALLATION.md) and apps vendor the library jar + pom (docs/JAVA-APP-INTEGRATION.md).
 #
 # What it does, in this order:
 #   1. preflight   checked first, before anything else: the current branch is main (releases are made from main only),
 #                  nothing is uncommitted (no modified, staged or untracked files) and no merge / rebase / cherry-pick /
-#                  revert / bisect is in progress. Then: not behind origin, tag not taken, the three poms agree on the
+#                  revert / bisect is in progress. Then: not behind origin, tag not taken, the four poms agree on the
 #                  version, Maven (./mvnw first) + Java 21, gh logged in. Nothing has been changed yet - a failure here
 #                  costs nothing.
-#   2. build       sets the release version in the three poms and runs "mvn clean package" with ALL tests - the scenario
+#   2. build       sets the release version in the four poms and runs "mvn clean package" with ALL tests - the scenario
 #                  tests too (@Tag("scenario"): real child processes, about a minute), even if test.excludedGroups is set
 #                  elsewhere - unless -st/--skip-test. A failure puts the poms back.
 #   3. verify      the launcher jar must say Implementation-Version <v> and Main-Class com.applauncher.Main; the install zip
@@ -54,7 +55,7 @@
 # Publishing needs the GitHub CLI (https://cli.github.com, "gh auth login"); without it use --no-publish and upload the five
 # files from target/release/ on the release page by hand.
 
-POMS="pom.xml launcher/pom.xml integration/pom.xml"
+POMS="pom.xml launcher/pom.xml integration/pom.xml console/pom.xml"
 RELEASE_BRANCH="main"            # releases are made from main only - no option or variable changes this
 GH="${RELEASE_GH:-gh}"
 POM_DIRTY=0
@@ -86,7 +87,8 @@ if printf x | sed -b p >/dev/null 2>&1; then SED="sed -b"; else SED="sed"; fi
 #   pom.xml               app-launcher-parent        the parent's own version (it has no parent of its own)
 #   launcher/pom.xml      app-launcher-parent        inside <parent> - the module inherits it
 #   integration/pom.xml   app-launcher-integration   its own version - it does not inherit (DESIGN 9.5)
-VERSION_SITES="pom.xml:app-launcher-parent launcher/pom.xml:app-launcher-parent integration/pom.xml:app-launcher-integration"
+#   console/pom.xml       app-launcher-parent        inside <parent> - the web console module inherits it (DESIGN 9.7)
+VERSION_SITES="pom.xml:app-launcher-parent launcher/pom.xml:app-launcher-parent integration/pom.xml:app-launcher-integration console/pom.xml:app-launcher-parent"
 
 version_at() {  # version_at <pom> <artifactId>
   $SED -n "/<artifactId>$2<\/artifactId>/{n;s|.*<version>\([^<]*\)</version>.*|\1|p;}" "$1" | tr -d '\r' | head -n 1
@@ -96,12 +98,12 @@ pom_versions() {  # one line per pom: <pom> <version>
   for _site in $VERSION_SITES; do echo "${_site%%:*} $(version_at "${_site%%:*}" "${_site#*:}")"; done
 }
 
-# the version the three poms share; empty when one has none or they disagree
+# the version the four poms share; empty when one has none or they disagree
 pom_version() {
   pom_versions | awk '{ if ($2 == "") bad = 1; else if (v == "") v = $2; else if ($2 != v) bad = 1 } END { if (!bad) print v }'
 }
 
-set_pom_version() {  # set_pom_version <new> - in all three poms
+set_pom_version() {  # set_pom_version <new> - in all four poms
   for _site in $VERSION_SITES; do
     _pom="${_site%%:*}"
     _aid="${_site#*:}"
@@ -407,7 +409,7 @@ $(pom_versions)"
   fi
   POM_DIRTY=0
   git tag -a "$TAG" -m "Release $VERSION" || die "git tag failed - tag the release commit by hand: git tag -a $TAG -m 'Release $VERSION'"
-  set_pom_version "$NEXT" || die "could not set the next version - set the three poms to $NEXT by hand and commit"
+  set_pom_version "$NEXT" || die "could not set the next version - set the four poms to $NEXT by hand and commit"
   # shellcheck disable=SC2086
   { git add $POMS && git commit -q -m "chore: begin $NEXT"; } || die "git commit failed for the version bump - commit the poms ($NEXT) by hand"
   if [ "$VIA_PR" -eq 1 ]; then
