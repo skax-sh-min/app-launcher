@@ -8,7 +8,8 @@ Windows 또는 Linux에서 `app-launcher`를 설치하고, 앱을 등록해 서�
 
 - 런처 실행 호스트에 Java 21 이상을 설치한다.
 - 앱을 등록하고 업데이트할 때 런처 서비스 계정이 앱의 jar·설정·데이터 경로에 접근할 수 있어야 한다.
-- 관리 API는 기본적으로 `127.0.0.1:7070`에서만 열린다. 원격으로 노출하지 않는 것을 권장한다.
+- 관리 API는 기본적으로 `127.0.0.1:7070`에서만 열린다. 원격으로 노출하지 않는 것을 권장한다. 다른 PC에서 앱 상태를 보고
+  다루려면 관리 API 대신 [웹 관리 화면](#10-웹-관리-화면-콘솔)을 연다.
 
 Java 설치를 확인한다.
 
@@ -75,6 +76,7 @@ Linux/macOS에서는 `sh ./mvnw package`를 쓴다. 릴리즈 파일을 만들�
 넣는 라이브러리이며 런처 서비스 실행 파일이 아니다. 앱 쪽 라이브러리 배포는
 [Java 앱 연동 가이드](JAVA-APP-INTEGRATION.md)를 참고한다.
 패키징이 끝나면 바로 설치할 수 있는 `launcher/target/app-launcher-<버전>-install.zip`도 생성된다.
+웹 관리 화면은 `console/target/app-launcher-console-<버전>.jar`다 — 런처가 띄우는 앱 하나로 설치한다(10절).
 
 ### 런처 home 구조
 
@@ -90,6 +92,8 @@ Linux/macOS에서는 `sh ./mvnw package`를 쓴다. 릴리즈 파일을 만들�
     <app-id>.properties
   launcher.token               # 첫 실행 때 생성
   logs/
+  history/apps/<app-id>/       # 웹 관리 화면(설정 API)이 고치기 전 설정 파일 — 앱마다 최근 20개
+  console/                     # 웹 관리 화면을 쓸 때(10절)
 ```
 
 설치 시 `apps/` 디렉터리를 만들고 각 앱의 `<app-id>.properties`를 그 안에 둔다.
@@ -206,7 +210,7 @@ backup.paths=data
 바꾼다.
 
 ```powershell
-java -jar C:\services\app-launcher\app-launcher-0.1.1.jar --validate --home C:\services\app-launcher
+java -jar C:\services\app-launcher\app-launcher-0.2.0.jar --validate --home C:\services\app-launcher
 ```
 
 검사 결과에 각 앱의 `ok`, 경고 또는 `ERROR`가 표시된다. 오류가 있으면 해당 앱 설정을 수정한 뒤
@@ -215,13 +219,13 @@ java -jar C:\services\app-launcher\app-launcher-0.1.1.jar --validate --home C:\s
 런처를 포그라운드에서 시험 실행한다.
 
 ```powershell
-java -jar C:\services\app-launcher\app-launcher-0.1.1.jar --run --home C:\services\app-launcher
+java -jar C:\services\app-launcher\app-launcher-0.2.0.jar --run --home C:\services\app-launcher
 ```
 
 다른 터미널에서 상태를 조회한다.
 
 ```powershell
-java -jar C:\services\app-launcher\app-launcher-0.1.1.jar --ctl --home C:\services\app-launcher status
+java -jar C:\services\app-launcher\app-launcher-0.2.0.jar --ctl --home C:\services\app-launcher status
 ```
 
 서비스로 등록하기 전 상태와 로그를 확인하고, 이상이 없으면 `Ctrl+C`로 시험 실행을 종료한다.
@@ -335,7 +339,9 @@ Linux/macOS:
    .\launcher.cmd --ctl approve my-service
    ```
    스크립트에서는 `--yes` 로 확인을 건너뛴다. 승인은 설정 파일의 `approved=false` 한 줄을 `true` 로 바꾸고 런처 재시작 없이 반영된다.
-5. 그 뒤의 변경(업데이트 소스, `env.*`, `on-down`)은 만든 파일을 고치고 런처를 재시작한다.
+   [웹 관리 화면](#10-웹-관리-화면-콘솔)의 **승인** 탭에서도 같은 내용을 보고 승인한다 — 런처 PC 에서 연 화면에서만 된다.
+5. 그 뒤의 변경(업데이트 소스, `env.*`, `on-down`)은 웹 관리 화면의 **설정** 탭에서 고치면 바로 반영된다(실행 설정은 런처 PC 에서만).
+   파일을 직접 고쳤다면 런처를 재시작한다.
 
 주의:
 
@@ -521,7 +527,7 @@ WinSW 서비스는 기본적으로 `LocalSystem` 계정으로 실행된다. 현�
 ```sh
 sudo useradd --system --home-dir /opt/app-launcher --shell /usr/sbin/nologin applauncher
 sudo install -d -o applauncher -g applauncher /opt/app-launcher/apps
-sudo cp app-launcher-0.1.1.jar /opt/app-launcher/app-launcher.jar   # 릴리즈에서 받은 런처 jar
+sudo cp app-launcher-0.2.0.jar /opt/app-launcher/app-launcher.jar   # 릴리즈에서 받은 런처 jar
 sudo chown -R applauncher:applauncher /opt/app-launcher
 ```
 
@@ -586,11 +592,117 @@ WinSW가 서비스 중지 때 자식 프로세스를 함께 종료하는지는 �
 
 상태가 `CONFIG_ERROR` 또는 `FAILED`이면 런처 로그, 앱 설정, 앱 stdout 파일을 확인한다. `OFFLINE`은 자동 등록 앱이 죽었거나
 답하지 않아 감시를 멈춘 상태다(7.1) — 앱을 다시 실행하거나 `--ctl start <id>` 로 다시 감시한다. 상태 옆의 `*` 는 승인 전 앱이다(7.2).
-`api.port`를 바꾸면 `launcher.properties` 변경 후 런처 서비스를 재시작한다. 앱 설정을 바꾼 경우도
-현재 1단계에서는 런처 재시작 후 반영된다. 예외는 자동 등록이 만든 새 앱과 승인(`--ctl approve`)으로, 바로 반영된다.
+`api.port`를 바꾸면 `launcher.properties` 변경 후 런처 서비스를 재시작한다.
+
+앱 설정(`apps/<id>.properties`)이 반영되는 때:
+
+| 어떻게 바꿨나 | 반영 |
+|---|---|
+| 파일을 직접 고침 | 런처를 재시작한 뒤 |
+| 웹 관리 화면의 설정 탭(설정 API `PUT /apps/{id}/config`) | 바로 — 런처가 기동 때와 같은 검사를 하고 파일을 줄 단위로 고친다(주석·순서는 그대로). 실행 설정(`java.opts`, `env.*` 등)은 앱의 다음 시작부터이고, 그 전까지 상태에 "재시작 필요"가 보인다. 정지 확인·백업·hook 은 다음 업데이트부터 |
+| 자동 등록이 만든 새 앱, 승인(`--ctl approve`, 승인 탭) | 바로 |
+
+설정 API 로 고치기 전 파일은 `history/apps/<id>/` 에 앱마다 최근 20개 남는다. 파일을 직접 고친 뒤 재시작하지 않은 채 화면에서
+저장하면, 직접 고친 내용도 그때 함께 반영된다(화면이 미리 알린다). 설정 오류(`CONFIG_ERROR`) 앱도 설정 탭에서 고치면 런처
+재시작 없이 바로 등록된다(중지 상태).
 
 런처 자체는 자동 업데이트되지 않는다. 새 런처 버전으로 교체할 때는 서비스를 중지하고 jar를
 교체한 뒤 서비스를 다시 시작한다. 이와 별개로 `--ctl update`는 등록된 **타깃 앱**을 업데이트한다.
+
+## 10. 웹 관리 화면 (콘솔)
+
+런처 PC와 **같은 서브넷**의 브라우저에서 앱 목록·상태·버전·새 버전을 보고, 시작·중지·재시작, 업데이트 확인·적용, 승인,
+앱 설정 보기·고치기를 한다. 설계는 [DESIGN.md §9.7](DESIGN.md)에 있다.
+
+- 콘솔은 런처에 들어 있지 않다. 런처가 띄우고 감독하는 **앱 하나**(Spring Boot)다 — 런처는 의존성 없이 그대로이고, 콘솔이 멈춰도
+  런처와 앱은 그대로 돈다(그때는 `--ctl` 을 쓴다).
+- LAN에 열리는 것은 콘솔뿐이다. 관리 API는 루프백에 그대로 두고, 콘솔이 `launcher.token` 으로 부른다. 브라우저는 토큰을 보지 않는다.
+- **로그인이 없다.** 접속할 수 있는 범위(런처 PC의 서브넷)가 곧 권한이다. 아래 10.3을 읽고 쓴다.
+
+### 10.1 설치
+
+지금은 설치 ZIP과 릴리즈 파일에 콘솔이 들어 있지 않다. 소스에서 빌드한 `console/target/app-launcher-console-<버전>.jar` 를 쓴다
+(2절 "소스에서 빌드").
+
+1. 런처 home 아래 `console\` 폴더에 jar를 **버전 없는 이름**으로 둔다 — 나중에 파일만 바꿔 끼우면 된다.
+
+   ```text
+   C:\services\app-launcher\console\app-launcher-console.jar
+   ```
+2. `apps/console.properties` 를 쓴다.
+
+   ```properties
+   id=console
+   home=console                                       # 런처 home 기준
+   jar.path=app-launcher-console.jar
+   java.opts=-Xmx256m -Dfile.encoding=UTF-8
+   env.CONSOLE_LAUNCHER_HOME=C:/services/app-launcher # launcher.properties · launcher.token 을 읽을 곳
+   env.CONSOLE_LISTEN=192.168.0.10                    # 루프백 말고 더 열 주소 — 이 PC 의 LAN IP. 비우면 이 PC 에서만 열린다
+   env.SERVER_PORT=7080
+   health.url=http://127.0.0.1:7080/internal/launcher/health
+   shutdown.url=http://127.0.0.1:7080/internal/launcher/shutdown
+   ```
+3. 방화벽에서 같은 서브넷만 콘솔 포트로 들어오게 연다.
+
+   ```powershell
+   New-NetFirewallRule -DisplayName "app-launcher console" -Direction Inbound -Protocol TCP -LocalPort 7080 -RemoteAddress LocalSubnet -Action Allow
+   ```
+   Linux(ufw)라면 `sudo ufw allow from 192.168.0.0/24 to any port 7080 proto tcp`.
+4. 런처를 재시작한다(새 앱 파일은 재시작 때 읽는다). `--ctl status` 에 `console running` 이 보이면 브라우저로
+   `http://192.168.0.10:7080/`(LAN) 또는 런처 PC에서 `http://127.0.0.1:7080/` 을 연다.
+
+- 콘솔은 **런처가 띄워야** 한다. `launcher.token` 은 런처 서비스 계정만 읽을 수 있어서, 다른 사용자가 손으로 띄운 콘솔은
+  "런처에 연결할 수 없음"을 보인다.
+- 콘솔을 새 버전으로 바꿀 때: `--ctl stop console` → jar 파일 교체 → `--ctl start console`. 화면에서 콘솔 자신을 멈추면 다시 켜는 것은
+  런처 PC의 `--ctl start console` 로만 된다.
+- 런처가 설정 API를 모르는 옛 버전이면 설정 탭은 안내만 보인다(콘솔은 런처의 `GET /launcher` 의 `features` 를 본다).
+
+### 10.2 콘솔 설정
+
+`apps/console.properties` 의 `env.*` 로 준다. 바꾼 뒤에는 콘솔을 재시작한다.
+
+| 환경변수 | 기본 | 뜻 |
+|---|---|---|
+| `CONSOLE_LAUNCHER_HOME` | (필수) | 런처 home. `launcher.properties` 의 `api.bind`·`api.port` 로 관리 API 주소를 정하고 `launcher.token` 을 읽는다 |
+| `CONSOLE_LISTEN` | (없음) | 루프백 말고 더 열 주소들(쉼표). **루프백(`127.0.0.1`)은 늘 연다** — 런처의 상태 확인·종료 요청이 루프백으로 온다. `0.0.0.0` 은 모든 인터페이스(VPN 포함)에 열리므로 경고가 남는다 |
+| `SERVER_PORT` | `7080` | |
+| `CONSOLE_ALLOW` | `subnet` | 접속을 받는 범위. `subnet` = 이 PC의 켜진 인터페이스와 같은 서브넷. 또는 CIDR 목록(`192.168.0.0/24,10.20.0.0/16`), 섞어도 된다. 루프백은 늘 받는다. 밖이면 `403` |
+| `CONSOLE_HOSTS` | (없음) | 주소창에 쓸 이름(쉼표). IP 주소와 `localhost` 는 늘 받는다. 예: `launcher-pc,launcher-pc.corp.local` — 적지 않은 이름으로 열면 `403`(DNS 리바인딩 방지) |
+| `CONSOLE_LOCAL_EDIT` | `true` | 런처 PC에서 실행 설정 고치기·승인·환경변수 값 보기를 할지(10.3) |
+
+- 프록시(역방향 프록시·`X-Forwarded-For` 등)를 앞에 두지 않는다 — 접속 주소로 범위와 런처 PC를 가르므로 프록시를 거친 요청은 `403` 이다.
+- TLS 는 없다. 관리 토큰과 환경변수 값은 LAN 으로 나가지 않는다.
+
+### 10.3 어디서 무엇을 할 수 있나
+
+| 어디서 | 할 수 있는 일 |
+|---|---|
+| 허용 범위 밖 | 없다(`403`) |
+| LAN(같은 서브넷) | 보기 전부(환경변수 값은 가림) · 시작·중지·재시작 · 업데이트 확인·적용·취소 · 실행과 관계없는 설정(감시·재시작·선후 관계·업데이트 정책 등) 고치기 |
+| 런처 PC(`http://127.0.0.1:7080`) | 위 전부 + 🔒 실행 설정(java·옵션·인자·jar·환경변수·업데이트 소스·백업·hook) 고치기 · 승인 · 환경변수 값 보기 |
+
+- "런처 PC"는 **접속 주소가 루프백인가**로 판정한다. 런처 PC에서도 LAN 주소로 열면 LAN이다. 화면 위쪽에 `접속 LAN` / `접속 런처 PC` 가 보인다.
+- 실행 설정을 런처 PC로 묶는 까닭: 로그인이 없으므로, 그렇지 않으면 같은 서브넷의 누구나 실행 설정을 바꿔 런처 서비스 계정으로
+  명령을 실행할 수 있다. 판정은 서버가 한다 — LAN 에서 보내 오면 `403 launcher-pc-only`.
+- 다른 사람도 로그인하는 런처 PC(공용 서버·원격 데스크톱)에서는 `CONSOLE_LOCAL_EDIT=false` 로 둔다. 그 사람도 루프백으로 들어오기
+  때문이다. 그러면 런처 PC도 LAN과 같아지고, 실행 설정과 승인은 파일과 `--ctl` 로만 한다.
+- 받아들인 위험: 같은 서브넷의 누구나 앱을 멈추고 켜고, 이미 정한 소스의 업데이트를 적용하고, 감시 규칙을 바꿀 수 있다. 누가 했는지는
+  접속 주소로만 남는다 — 콘솔 로그에 작업마다 접속 주소가 남고, 설정 변경은 런처 로그에도
+  `config changed via the admin API (<주소>)` 로 남는다. 믿을 수 없는 사용자·기기가 있는 망에서는
+  `CONSOLE_LISTEN` 을 비워 런처 PC 에서만 연다.
+
+### 10.4 화면
+
+- **대시보드** `/` — 요약 카드(전체·실행 중·문제·승인 대기·업데이트, 누르면 그 상태만), 설정 오류 경고, 앱 표(상태·종류·현재 → 최신
+  버전·상태 확인·선후 관계)와 행마다 ⋮ 메뉴(시작·재시작·중지). 5초마다 새로 읽는다. 기대는 앱이 도는 앱을 멈추면 함께 멈출지 묻는다.
+- **앱 상세** — 위쪽 상태 머리와 탭:
+  - 개요: 상태 확인 결과, 크래시 수, 선후 관계, 등록 정보.
+  - 업데이트: [지금 확인], [적용…](정지 확인을 기다리지 않음은 따로 체크), 진행 단계, 정지 확인을 기다리는 동안 [취소], 마지막 결과.
+  - 설정: 무리별 칸 — 칸을 비우면 기본값, 바꾸면 런처가 바로 검사해 칸 밑에 오류를 보인다. [저장…] 에서 바뀔 내용(지금 값 · 새 값 ·
+    반영 시점)을 확인한 뒤 저장한다. 화면을 연 뒤 누가 파일을 고쳤으면 저장하지 않고 새로 읽게 한다. 파일 원문도 볼 수 있다.
+  - 로그: 앱 출력의 끝 200·500·2000줄, [따라가기].
+  - 승인: 승인 대기 앱만 — 실행할 jar·크기·SHA-256·소유자·java·옵션과 경고. 런처 PC 에서 앱 id 를 입력해야 승인된다.
+- 런처에 연결되지 않으면 화면 위쪽에 "연결할 수 없음"이 보이고 마지막으로 받은 정보를 그대로 둔다.
 
 ## 관련 문서
 
