@@ -93,15 +93,24 @@ class ScenarioTest {
     @Test
     void healthKeepsItsIntervalWhileAnUpdateWaitsForStopCheck() throws Exception {
         java.util.concurrent.atomic.AtomicInteger hits = new java.util.concurrent.atomic.AtomicInteger();
+        int port = LauncherHarness.freePort();
         HttpServer health = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 8);
         health.createContext("/health", ex -> {
             hits.incrementAndGet();
-            ex.sendResponseHeaders(200, -1);
+            // 앱의 /health 를 그대로 옮긴다 — 앱이 없을 때 200 이면 런처는 "이미 떠 있다" 로 보고 띄우지 않는다(DESIGN §9.8.2)
+            int status;
+            try {
+                status = java.net.http.HttpClient.newHttpClient().send(java.net.http.HttpRequest.newBuilder(
+                        java.net.URI.create(url(port, "/health"))).timeout(Duration.ofSeconds(2)).build(),
+                        java.net.http.HttpResponse.BodyHandlers.discarding()).statusCode();
+            } catch (java.io.IOException | InterruptedException e) {
+                status = 503;
+            }
+            ex.sendResponseHeaders(status, -1);
             ex.close();
         });
         health.start();
         try (LauncherHarness h = new LauncherHarness(tmp)) {
-            int port = LauncherHarness.freePort();
             Path busy = tmp.resolve("busy");
             Files.writeString(busy, "indexing");
             // health 는 시험 쪽 서버가 받아 센다 — 앱은 정지 확인에 계속 "바쁨" 으로 답한다

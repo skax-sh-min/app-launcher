@@ -108,6 +108,11 @@ public final class Supervisor {
     private StopNotice stopNotice;
     /** 마지막으로 받은 생명주기 알림 — 보이기용. 없으면 null. */
     private volatile Map<String, Object> lastLifecycle;
+    /**
+     * 다음 {@link #spawn} 이 띄우기 전에 {@code health.url} 이 이미 답하는지 볼 것인가 — 새로 시작할 때({@link #doStart})만 켠다. 크래시 뒤
+     * 재시작 · 선행 앱 때문의 재시작 · 업데이트는 묻지 않는다(DESIGN §9.8.2). 루프에서만.
+     */
+    private boolean probeBeforeSpawn;
     private volatile boolean exitLoop;
     private volatile boolean shuttingDown;
 
@@ -398,8 +403,9 @@ public final class Supervisor {
             return;
         }
         desiredStopped = false;
-        if (state == AppState.FAILED || state == AppState.STOPPED) crashes.clear();
+        if (state == AppState.FAILED || state == AppState.STOPPED || state == AppState.OFFLINE) crashes.clear();
         dependencyHold = false;
+        probeBeforeSpawn = true;
         proceedStart();
         writeState();
     }
@@ -699,6 +705,17 @@ public final class Supervisor {
         crash(why);
     }
 
+    // ═════════════════════════ 띄우기 전 점유 확인 (DESIGN §9.8.2) ═════════════════════════
+
+    /** 점유 확인 한 번의 상한 — {@code health.timeout} 이 더 짧으면 그것. 아무것도 없으면 연결 거절로 곧바로 끝난다. */
+    static final Duration PROBE_LIMIT = Duration.ofSeconds(2);
+
+    /** {@code health.url} 이 이미 200 으로 답하는가 — 이 앱이 런처 밖에서 돌고 있다. {@code health.url} 이 없으면 false. 어느 스레드에서나. */
+    static boolean alreadyAnswering(AppConfig cfg) {
+        if (cfg.health().url() == null) return false;
+        return HealthChecker.check(cfg.health().url(), min(PROBE_LIMIT, cfg.health().timeout())).ok();
+    }
+
     // ═════════════════════════ 앱의 종료 예고 (DESIGN §9.8.1) ═════════════════════════
 
     /** 원격 앱이 예고 뒤 답하지 않을 때까지 상태를 묻는 간격의 상한 — {@code health.interval} 이 더 짧으면 그것. */
@@ -849,6 +866,15 @@ public final class Supervisor {
             goOffline(cfg.remote() ? "cannot start an app on another PC" : "not approved - the launcher does not start it (launcher --ctl approve "
                     + cfg.id() + ")");
             return;
+        }
+        if (probeBeforeSpawn) {
+            probeBeforeSpawn = false;
+            if (alreadyAnswering(cfg)) {
+                // 런처 밖에서 이미 돈다 — 또 띄우면 포트를 두고 다투다 크래시를 거듭한다. 그 앱이 등록 요청을 보내면 붙는다(DESIGN §9.8.2)
+                Log.warn(cfg.id(), "health.url " + cfg.health().url() + " already answers - not starting another copy");
+                goOffline("already answering on health.url - started outside the launcher? not starting another copy");
+                return;
+            }
         }
         try {
             Optional<Path> jar = ensureJar();

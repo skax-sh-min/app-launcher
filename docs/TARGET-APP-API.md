@@ -354,8 +354,8 @@ Content-Type: application/json
 | HTTP · `result`/`code` | 뜻 |
 |---|---|
 | `201 registered` | 새로 등록했다. `token` 이 이 프로세스의 앱 토큰이다 |
-| `200 adopted` | 이미 등록된 자동 등록 앱 — 이 프로세스에 다시 붙었다. 새 `token` |
-| `200 known` | 사람이 쓴 설정이거나 `enabled=false` — 런처는 이 프로세스를 감시하지 않는다. `token` 없음 |
+| `200 adopted` | 이미 등록된 앱 — 이 프로세스에 다시 붙었다. 새 `token`. 운영자가 쓴 설정도 런처가 띄울 jar 와 같은 jar 로 실행했으면 붙는다 |
+| `200 known` | `enabled=false` 이거나, 운영자가 쓴 설정인데 다른 jar 로 실행했다 — 런처는 이 프로세스를 감시하지 않는다. `token` 없음 |
 | `400 bad-request` | 본문의 값이 잘못됐거나 설정 파일로 옮길 수 없다 |
 | `403 register-disabled` · `remote-disabled` · `not-local` · `browser` | 런처가 등록을 받지 않는다 / 다른 PC 의 등록을 받지 않는다 / 서브넷 밖 / 브라우저발 |
 | `409 id-taken` · `home-taken` · `jar-mismatch` · `already-running` · `updating` · `config-error` | 같은 id·폴더의 다른 등록, 런처가 띄우는 jar 와 다름, 이미 감시 중, 업데이트 중, 그 앱 설정 오류 |

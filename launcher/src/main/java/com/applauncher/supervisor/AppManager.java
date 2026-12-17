@@ -307,7 +307,7 @@ public final class AppManager implements Peers {
             AppConfig c = s.cfg;
             if (c.enabled() && c.launchable() && c.run().startOnLauncherStart() && !s.desiredStopped() && !s.locked()
                     && (s.state() == AppState.STOPPED || s.state() == AppState.OFFLINE)) {
-                start(c.id());
+                start(c.id(), false);
             }
         }
     }
@@ -337,6 +337,14 @@ public final class AppManager implements Peers {
     // ═════════════════════════ 수명주기 동작 ═════════════════════════
 
     public OpResult start(String id) {
+        return start(id, true);
+    }
+
+    /**
+     * @param probe 띄우기 전 점유 확인을 여기서도 해서 409 로 바로 알릴지 — 관리 요청이면 true. 런처 기동의 자동 시작은 false(앱마다 supervisor 가
+     *              자기 루프에서 확인한다 — 앱이 많아도 기동이 그만큼 늦어지지 않게)
+     */
+    private OpResult start(String id, boolean probe) {
         OpResult bad = check(id);
         if (bad != null) return bad;
         Supervisor s = sups.get(id);
@@ -347,6 +355,11 @@ public final class AppManager implements Peers {
             if (!resume) return notLaunchable(s);
             s.submit(s::doStart);
             return OpResult.accepted("monitoring " + id + " again");
+        }
+        if (probe && !s.state().active() && !s.hasProcess() && Supervisor.alreadyAnswering(s.cfg)) {
+            // 런처 밖에서 이미 돈다(DESIGN §9.8.2) — 연동 라이브러리를 넣은 앱이면 등록 요청으로 붙는다
+            return OpResult.error(409, "already-answering", id + " already answers on " + s.cfg.health().url()
+                    + " - it runs outside the launcher; stop that process first (an app with the integration library joins by itself)");
         }
         List<String> alsoStarted = new ArrayList<>();
         for (String d : set.allDependencies(id)) {
