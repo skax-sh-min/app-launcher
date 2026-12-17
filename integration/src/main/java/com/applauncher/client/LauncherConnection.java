@@ -158,6 +158,21 @@ public final class LauncherConnection {
         }
     }
 
+    /**
+     * 런처가 이 앱을 잃었다(생존 알림에 {@code 401} — 설정 파일을 지우고 런처를 다시 띄웠거나 런처 home 을 다시 설치했다) — 연결된 앱이면 등록을
+     * 처음부터 다시 한다(재시도 규칙 그대로, DESIGN §9.8.3). 연결된 상태가 아니면 아무것도 하지 않는다.
+     */
+    public void lost(String why) {
+        synchronized (lock) {
+            if (state != State.CONNECTED || registration == null || worker != null && worker.isAlive()) return;
+            LOG.log(Level.INFO, "[app-launcher] {0} - registering again", why);
+            attempts = 0;
+            startWorker(registration.settings().retryDelays());
+            message = why + " - registering again";
+            lock.notifyAll();
+        }
+    }
+
     private Thread startWorker(List<Duration> delays) {
         state = State.CONNECTING;
         message = "asking the launcher at " + registration.launcherUrl();

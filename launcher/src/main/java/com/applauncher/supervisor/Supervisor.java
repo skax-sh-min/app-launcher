@@ -108,6 +108,10 @@ public final class Supervisor {
     private StopNotice stopNotice;
     /** 마지막으로 받은 생명주기 알림 — 보이기용. 없으면 null. */
     private volatile Map<String, Object> lastLifecycle;
+    /** 마지막으로 받은 생존 알림의 시각 — 보이기용. 없으면 null. */
+    private volatile Instant lastAliveAt;
+    /** 생존 알림으로 상태 확인을 하는 중인 대상(프로세스, 원격 앱이면 {@link #ALIVE_REMOTE}) — 겹쳐 묻지 않게. 루프에서만. */
+    private Object aliveProbeFor;
     /**
      * 다음 {@link #spawn} 이 띄우기 전에 {@code health.url} 이 이미 답하는지 볼 것인가 — 새로 시작할 때({@link #doStart})만 켠다. 크래시 뒤
      * 재시작 · 선행 앱 때문의 재시작 · 업데이트는 묻지 않는다(DESIGN §9.8.2). 루프에서만.
@@ -760,6 +764,69 @@ public final class Supervisor {
                 + " for up to " + Durations.format(cfg.shutdown().timeout()));
         if (cfg.remote()) nextHealthAt = Instant.now();
         return OpResult.accepted("noted - the launcher confirms the shutdown itself");
+    }
+
+    // ═════════════════════════ 앱의 생존 알림 (DESIGN §9.8.3) ═════════════════════════
+
+    private static final Object ALIVE_REMOTE = new Object();
+
+    /**
+     * 앱이 살아 있다고 알렸다({@code event=alive}). 감시 중이면 아무것도 하지 않는다 — 상태 확인 결과를 대신하지 않는다. 감시를 멈춘
+     * {@code OFFLINE} 이면 곧바로 상태 확인을 한 번 하고(루프 밖에서) 답하면 감시를 다시 시작한다. {@code STOPPED} 는 사람의 뜻이라 바꾸지 않는다.
+     * 루프에서.
+     *
+     * @param pid 같은 PC 앱의 pid — 런처가 아는 프로세스가 아니면 409. 원격 앱은 쓰지 않는다
+     */
+    OpResult aliveNotice(long pid) {
+        lastAliveAt = Instant.now();
+        if (busy) return monitored("an update is in progress");
+        boolean watched = state == AppState.STARTING || state == AppState.RUNNING || state == AppState.UNHEALTHY;
+        Object target;
+        if (cfg.remote()) {
+            target = ALIVE_REMOTE;
+        } else {
+            AppProcess p = proc;
+            if (p == null || !p.alive()) {
+                return OpResult.error(409, "pid-mismatch", "the launcher has no running process for " + cfg.id() + " (" + state.lower() + ")");
+            }
+            if (p.pid() != pid) {
+                return OpResult.error(409, "pid-mismatch", "process " + pid + " is not the one the launcher watches (pid " + p.pid() + ")");
+            }
+            target = p;
+        }
+        if (watched) return monitored("watching it");
+        if (state != AppState.OFFLINE) return new OpResult(200, "not-monitored", "not watching it (" + state.lower() + ")", Map.of());
+        if (aliveProbeFor == target) return new OpResult(202, "checking", "already checking the app", Map.of());
+        if (cfg.health().url() == null) {
+            // 같은 PC 이고 상태 확인 URL 이 없다 — 살아 있는 프로세스가 판정의 전부다
+            resumeWatching("the app is alive again (alive notice) - monitoring resumed");
+            writeState();
+            return monitored("monitoring resumed");
+        }
+        aliveProbeFor = target;
+        AppConfig c = cfg;
+        Thread.ofVirtual().name("alive-" + c.id()).start(() -> {
+            HealthChecker.Result r = HealthChecker.check(c.health().url(), c.health().timeout());
+            submit(() -> aliveProbed(target, r));
+        });
+        return new OpResult(202, "checking", "the launcher checks the app and resumes monitoring if it answers", Map.of());
+    }
+
+    /** 생존 알림 뒤의 상태 확인 결과 — 그 사이 상태나 프로세스가 바뀌었으면 버린다. 루프에서. */
+    private void aliveProbed(Object target, HealthChecker.Result r) {
+        if (aliveProbeFor == target) aliveProbeFor = null;
+        if (state != AppState.OFFLINE || (!cfg.remote() && proc != target)) return;
+        if (!r.ok()) {
+            Log.info(cfg.id(), "the app says it is alive but health.url does not answer (" + r.error() + ") - still offline");
+            return;
+        }
+        Log.info(cfg.id(), "the app is alive again (alive notice) - monitoring resumed");
+        resumeWatching("the app is alive again (alive notice) - monitoring resumed");
+        writeState();
+    }
+
+    private static OpResult monitored(String why) {
+        return new OpResult(200, "monitored", why, Map.of());
     }
 
     private static OpResult ignored(String why) {
@@ -1545,6 +1612,7 @@ public final class Supervisor {
             m.put("restartAt", state == AppState.RESTARTING && restartAt != null ? restartAt.toString() : null);
             m.put("logFile", logFilePath());
             m.put("lastLifecycle", lastLifecycle);
+            m.put("lastAliveAt", lastAliveAt == null ? null : lastAliveAt.toString());
             m.put("update", updateStatus(false, false));
         }
         return m;

@@ -107,4 +107,91 @@ class LifecycleTest {
         assertFalse(o.sent());
         assertEquals(0, o.status());
     }
+    // ── 생존 알림 (DESIGN §9.8.3) ──
+
+    private static long alives(LifecycleTestLauncher l) {
+        return l.requests().stream().filter(r -> r.contains("\"event\":\"alive\"")).count();
+    }
+
+    private static void waitFor(java.util.function.BooleanSupplier cond, String what) throws InterruptedException {
+        long until = System.nanoTime() + 10_000_000_000L;
+        while (!cond.getAsBoolean()) {
+            assertTrue(System.nanoTime() < until, "timed out waiting for " + what);
+            Thread.sleep(20);
+        }
+    }
+
+    @Test
+    void aliveNoticesGoOutPeriodicallyUntilTheAppStops() throws Exception {
+        try (LifecycleTestLauncher launcher = new LifecycleTestLauncher()) {
+            LauncherLifecycle l = new LauncherLifecycle(true, launcher.url(), TOKEN, "demo").aliveInterval(java.time.Duration.ofMillis(50));
+            l.markReady();
+            waitFor(() -> alives(launcher) >= 3, "three alive notices");
+            String req = launcher.requests().get(0);
+            assertTrue(req.startsWith("Bearer " + TOKEN + " | ") && req.contains("\"pid\":" + ProcessHandle.current().pid()), req);
+            assertTrue(l.announceStopping("context-closed").sent());
+            long after = alives(launcher);
+            Thread.sleep(300);
+            assertTrue(alives(launcher) <= after + 1, "no alive notices after the stop notice");
+            assertNull(l.aliveProblem());
+        }
+    }
+
+    @Test
+    void anOlderLauncherEndsAliveNotices() throws Exception {
+        try (LifecycleTestLauncher launcher = new LifecycleTestLauncher()) {
+            launcher.status.set(400);                          // 0.2.0 의 첫 구현: alive 를 모른다(bad-event)
+            LauncherLifecycle l = new LauncherLifecycle(true, launcher.url(), TOKEN, "demo").aliveInterval(java.time.Duration.ofMillis(30));
+            l.markReady();
+            waitFor(() -> l.aliveProblem() != null, "alive notices to stop");
+            assertTrue(l.aliveProblem().contains("older launcher"), l.aliveProblem());
+            Thread.sleep(200);
+            assertEquals(1, alives(launcher));
+        }
+    }
+
+    @Test
+    void aRejectedTokenFromARegistrationRegistersAgain() throws Exception {
+        try (LifecycleTestLauncher launcher = new LifecycleTestLauncher()) {
+            launcher.status.set(401);
+            java.util.concurrent.atomic.AtomicInteger again = new java.util.concurrent.atomic.AtomicInteger();
+            LauncherLifecycle l = new LauncherLifecycle(true, "", "", "demo").aliveInterval(java.time.Duration.ofMillis(30))
+                    .onTokenRejected(again::incrementAndGet);
+            l.markReady();
+            Thread.sleep(150);
+            assertEquals(0, alives(launcher), "no token yet - nothing is sent");
+            l.useRegistration(launcher.url(), TOKEN, "demo");
+            waitFor(() -> again.get() == 1, "a new registration to be asked for");
+            Thread.sleep(200);
+            assertEquals(1, alives(launcher), "waits for the new token");
+            assertEquals(1, again.get());
+
+            launcher.status.set(202);
+            l.useRegistration(launcher.url(), "f".repeat(64), "demo");  // 다시 등록했다
+            waitFor(() -> alives(launcher) >= 3, "alive notices with the new token");
+            assertTrue(launcher.requests().get(launcher.requests().size() - 1).startsWith("Bearer " + "f".repeat(64)));
+        }
+    }
+
+    @Test
+    void aRejectedTokenFromTheLauncherEndsAliveNotices() throws Exception {
+        try (LifecycleTestLauncher launcher = new LifecycleTestLauncher()) {
+            launcher.status.set(401);
+            LauncherLifecycle l = new LauncherLifecycle(true, launcher.url(), TOKEN, "demo").aliveInterval(java.time.Duration.ofMillis(30))
+                    .onTokenRejected(() -> { throw new AssertionError("a launcher-started app does not register"); });
+            l.markReady();
+            waitFor(() -> l.aliveProblem() != null, "alive notices to stop");
+            assertTrue(l.aliveProblem().contains("rotated"), l.aliveProblem());
+        }
+    }
+
+    @Test
+    void aliveNoticesCanBeTurnedOff() throws Exception {
+        try (LifecycleTestLauncher launcher = new LifecycleTestLauncher()) {
+            LauncherLifecycle l = new LauncherLifecycle(true, launcher.url(), TOKEN, "demo").aliveInterval(java.time.Duration.ZERO);
+            l.markReady();
+            Thread.sleep(200);
+            assertEquals(0, alives(launcher));
+        }
+    }
 }

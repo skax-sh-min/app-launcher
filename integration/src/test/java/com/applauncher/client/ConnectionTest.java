@@ -163,4 +163,29 @@ class ConnectionTest {
         assertTrue(off.status().message().contains("turned off"));
         assertEquals(LauncherConnection.State.OFF, off.connect(WAIT).state());
     }
+    @Test
+    void aLostAppRegistersAgainFromTheStart() throws Exception {
+        int port = freePort();
+        AtomicInteger asked = new AtomicInteger();
+        HttpServer l = launcher(port, asked, new AtomicReference<>(registered()));
+        try {
+            List<LauncherRegistration.Result> answers = new CopyOnWriteArrayList<>();
+            LauncherConnection c = new LauncherConnection();
+            c.begin(registration(port, Duration.ofMillis(20), 5), answers::add).join(10_000);
+            assertEquals(LauncherConnection.State.CONNECTED, c.status().state());
+            c.lost("the launcher no longer knows this app");
+            long until = System.nanoTime() + 10_000_000_000L;
+            while (answers.size() < 2) {
+                assertTrue(System.nanoTime() < until, "no second registration");
+                Thread.sleep(20);
+            }
+            assertEquals(LauncherConnection.State.CONNECTED, c.status().state());
+            assertEquals(2, asked.get());
+        } finally {
+            l.stop(0);
+        }
+        LauncherConnection idle = new LauncherConnection();
+        idle.lost("x");
+        assertEquals(LauncherConnection.State.NOT_READY, idle.status().state(), "nothing to redo before a registration");
+    }
 }

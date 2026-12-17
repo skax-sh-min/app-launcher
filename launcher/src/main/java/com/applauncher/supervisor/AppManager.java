@@ -680,14 +680,15 @@ public final class AppManager implements Peers {
     static final Duration LIFECYCLE_WAIT = Duration.ofSeconds(1);
     static final int MAX_LIFECYCLE_REASON = 200;
 
-    /** {@code POST /apps/{id}/lifecycle} — 앱의 생명주기 알림(DESIGN §9.8). 이 버전은 {@code stopping} 만 안다. */
+    /** {@code POST /apps/{id}/lifecycle} — 앱의 생명주기 알림(DESIGN §9.8): {@code stopping}(종료 예고) · {@code alive}(생존). */
     public OpResult lifecycle(String id, Map<String, Object> body) {
         Supervisor s = sups.get(id);
         if (s == null) return OpResult.error(404, "unknown-app", "no app named " + id);
         if (s.locked()) return OpResult.error(409, "locked", "locked by another launcher");
         Object ev = body.get("event");
-        if (!"stopping".equals(ev)) {
-            return OpResult.error(400, "bad-event", "unknown event " + (ev == null ? "(none)" : "'" + ev + "'") + " - this launcher knows: stopping");
+        if (!"stopping".equals(ev) && !"alive".equals(ev)) {
+            return OpResult.error(400, "bad-event", "unknown event " + (ev == null ? "(none)" : "'" + ev + "'")
+                    + " - this launcher knows: stopping, alive");
         }
         long pid = com.applauncher.util.Json.num(body, "pid", 0);
         if (!s.cfg.remote() && pid <= 0) return OpResult.error(400, "bad-request", "pid is required for an app on this PC");
@@ -695,6 +696,7 @@ public final class AppManager implements Peers {
         if (why.length() > MAX_LIFECYCLE_REASON) why = why.substring(0, MAX_LIFECYCLE_REASON);
         String w = why;
         try {
+            if ("alive".equals(ev)) return s.call(() -> s.aliveNotice(pid)).get(LIFECYCLE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
             return s.call(() -> s.stoppingNotice(pid, w)).get(LIFECYCLE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
         } catch (java.util.concurrent.TimeoutException e) {
             return OpResult.accepted("queued - the launcher is busy with this app");

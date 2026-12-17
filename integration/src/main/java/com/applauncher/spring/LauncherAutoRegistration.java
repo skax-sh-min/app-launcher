@@ -78,6 +78,8 @@ public class LauncherAutoRegistration implements ApplicationListener<Application
             return;
         }
         launcherUrl = r.launcherUrl();
+        // 런처가 이 앱을 잃으면(생존 알림에 401) 등록을 처음부터 다시 한다(DESIGN §9.8.3)
+        if (lifecycle != null) lifecycle.onTokenRejected(() -> connection.lost("the launcher no longer knows this app"));
         connection.begin(r, this::accept);
     }
 

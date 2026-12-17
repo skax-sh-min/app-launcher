@@ -296,7 +296,7 @@ Linux/macOS:
 |---|---|---|
 | 상태 확인 주기 | `health.interval`(기본 10초) | `monitor.interval`(기본 10분, 런처 전체 설정) |
 | 죽었을 때 | 런처가 다시 띄운다(크래시 한도까지) | **다시 띄우지 않고 감시를 멈춘다**(`OFFLINE`) |
-| 다시 감시 | — | 앱이 다시 실행되어 등록 요청을 보내거나, 관리자가 `--ctl start <id>` |
+| 다시 감시 | — | 앱이 다시 실행되어 등록 요청을 보내거나, 살아 있던 앱이 다시 답하게 되어 생존 알림(5분마다)을 보내거나, 관리자가 `--ctl start <id>` |
 | 런처 기동 때 | `start.on-launcher-start`(기본 true) | 띄우지 않는다(`start.on-launcher-start=false`) |
 
 - "죽음"은 프로세스 종료(같은 PC 앱은 바로 안다), 연속 `monitor.failure-threshold`(3)회 무응답, 시작 대기 시간 초과다.

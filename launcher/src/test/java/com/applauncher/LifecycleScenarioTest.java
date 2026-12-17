@@ -166,7 +166,7 @@ class LifecycleScenarioTest {
             assertEquals(401, h.sendAs(otherToken, "POST", path, ok).status());
             assertEquals(403, h.sendAs(h.adminToken(), "POST", path, ok).status(), "the admin token is not the app");
             assertEquals(405, h.sendAs(token, "GET", path, "").status());
-            assertEquals("bad-event", h.sendAs(token, "POST", path, "{\"event\":\"alive\",\"pid\":" + pid + "}").str("code"));
+            assertEquals("bad-event", h.sendAs(token, "POST", path, "{\"event\":\"hello\",\"pid\":" + pid + "}").str("code"));
             assertEquals("bad-request", h.sendAs(token, "POST", path, "{\"event\":\"stopping\"}").str("code"), "pid is required");
             LauncherHarness.Res wrong = h.sendAs(token, "POST", path, "{\"event\":\"stopping\",\"pid\":" + (pid + 100_000) + "}");
             assertEquals(409, wrong.status());
@@ -191,6 +191,83 @@ class LifecycleScenarioTest {
             assertEquals(202, late.status());
             assertEquals("ignored", late.str("code"));
             assertEquals("stopped", h.state("svc"));
+        }
+    }
+
+    // ── 생존 알림 (DESIGN §9.8.3) ──
+
+    @Test
+    void anAliveNoticeResumesWatchingAPausedAppOnceItAnswers() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path sick = tmp.resolve("sick");
+            Path home = h.app("reg", "origin", "registered", "jar.path", "reg-1.0.0.jar", "env.STUB_PORT", String.valueOf(port),
+                    "env.STUB_UNHEALTHY_FILE", sick.toString().replace('\\', '/'), "health.url", url(port, "/health"),
+                    "health.interval", "100ms", "health.failure-threshold", "2", "shutdown.url", url(port, "/shutdown"));
+            StubJars.write(home.resolve("reg-1.0.0.jar"), "1.0.0");
+            h.start();
+            h.awaitState("reg", "offline", T);
+            h.post("/apps/reg/start");
+            long pid = pid(h.awaitState("reg", "running", T));
+            String token = Files.readString(home.resolve(".launcher/app.token")).strip();
+            String path = "/apps/reg/lifecycle";
+            String alive = "{\"event\":\"alive\",\"pid\":" + pid + "}";
+
+            assertEquals("monitored", h.sendAs(token, "POST", path, alive).str("code"), "a watched app: nothing to do");
+            assertEquals("pid-mismatch", h.sendAs(token, "POST", path, "{\"event\":\"alive\",\"pid\":" + (pid + 100_000) + "}").str("code"));
+            assertEquals("bad-request", h.sendAs(token, "POST", path, "{\"event\":\"alive\"}").str("code"), "pid is required");
+
+            // 잠깐 답하지 않아 감시를 멈췄다 — 지금은 앱이 다시 일어나도 아무도 알려 주지 않는다(G3)
+            Files.writeString(sick, "x");
+            h.awaitState("reg", "offline", T);
+            LauncherHarness.Res stillSick = h.sendAs(token, "POST", path, alive);
+            assertEquals(202, stillSick.status());
+            assertEquals("checking", stillSick.str("code"));
+            Thread.sleep(500);
+            assertEquals("offline", h.state("reg"), "it still does not answer - stays offline");
+
+            Files.delete(sick);
+            assertEquals("checking", h.sendAs(token, "POST", path, alive).str("code"));
+            Map<String, Object> m = h.awaitState("reg", "running", T);
+            assertEquals(pid, pid(m), "the same process is watched again");
+            assertTrue(m.get("lastAliveAt") != null);
+            assertTrue(h.consoleText().contains("alive again"), h.consoleText());
+
+            // 사람이 멈춘 앱은 그대로 둔다 — 그 프로세스는 이미 없다
+            assertEquals(202, h.post("/apps/reg/stop").status());
+            h.awaitState("reg", "stopped", T);
+            assertEquals(409, h.sendAs(token, "POST", path, alive).status());
+            assertEquals("stopped", h.state("reg"));
+        }
+    }
+
+    @Test
+    void anAliveNoticeResumesWatchingARemoteApp() throws Exception {
+        PauseAndRemoteScenarioTest.pretendRemoteIsAnotherPc();
+        try (PauseAndRemoteScenarioTest.FakeRemoteApp app = PauseAndRemoteScenarioTest.fakeRemoteOrSkip();
+             LauncherHarness h = new LauncherHarness(tmp)) {
+            h.app("far", "origin", "registered", "run.type", "remote", "remote.host", PauseAndRemoteScenarioTest.REMOTE,
+                    "remote.home", "C:/apps/far", "health.url", app.url("/health"), "health.interval", "100ms",
+                    "health.failure-threshold", "2", "shutdown.url", app.url("/shutdown"));
+            h.start();
+            h.awaitState("far", "running", T);
+            String token = Files.readString(h.home.resolve("apps-home/far/.launcher/app.token")).strip();
+            String path = "/apps/far/lifecycle";
+
+            app.healthy.set(false);
+            h.awaitState("far", "offline", T);
+            assertEquals("checking", h.sendAs(token, "POST", path, "{\"event\":\"alive\"}").str("code"));
+            Thread.sleep(400);
+            assertEquals("offline", h.state("far"));
+            app.healthy.set(true);
+            assertEquals("checking", h.sendAs(token, "POST", path, "{\"event\":\"alive\"}").str("code"));
+            h.awaitState("far", "running", T);
+
+            assertEquals(200, h.post("/apps/far/stop").status());
+            LauncherHarness.Res r = h.sendAs(token, "POST", path, "{\"event\":\"alive\"}");
+            assertEquals(200, r.status());
+            assertEquals("not-monitored", r.str("code"), "a stopped app stays stopped");
+            assertEquals("stopped", h.state("far"));
         }
     }
 

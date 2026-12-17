@@ -25,6 +25,11 @@ import java.util.logging.Logger;
  * <p>런처 주소: {@code LAUNCHER_API_URL}, 없으면 {@code LAUNCHER_LIFECYCLE_URL}(런처가 토큰을 넘기는 모든 앱에 준다). 스스로 등록한 앱은
  * 등록한 런처 주소({@link #useRegistration}). 주소의 호스트는 루프백 · 이 PC 의 IP · 같은 서브넷의 IP 리터럴만 — 아니면 토큰을 싣지 않는다.
  *
+ * <p><b>생존 알림</b>({@code event=alive}, DESIGN §9.8.3): 준비가 끝나고 런처 주소와 토큰이 있으면 데몬 스레드 하나가
+ * {@link #DEFAULT_ALIVE_INTERVAL}(±20%)마다 보낸다 — 잠깐 답하지 않아 감시가 멈춘({@code OFFLINE}) 앱을 런처가 다시 감시하게 한다. 런처가
+ * 토큰을 모르면({@code 401}) 스스로 등록한 앱은 {@link #onTokenRejected} 로 등록을 다시 하게 하고, 런처가 띄운 앱은 그만둔다. 이 알림을 모르는
+ * 옛 런처({@code 404} · {@code 400})에도 그만둔다. 종료 예고를 보낸 뒤에는 보내지 않는다.
+ *
  * <p>Spring 이 없는 앱은 준비가 끝난 뒤 {@link #install()} 을 한 번 부른다 — JVM 종료 hook 에서 보낸다.
  */
 public final class LauncherLifecycle {
@@ -38,6 +43,8 @@ public final class LauncherLifecycle {
     /** 종료 스레드가 기다리는 최대 시간. */
     static final Duration WAIT = Duration.ofSeconds(2);
     static final int MAX_REASON = 200;
+    /** 생존 알림의 기본 간격 — 앱마다 ±20% 흩뜨린다. */
+    public static final Duration DEFAULT_ALIVE_INTERVAL = Duration.ofMinutes(5);
 
     /**
      * 보낸 결과.
@@ -60,6 +67,15 @@ public final class LauncherLifecycle {
     private final AtomicBoolean announced = new AtomicBoolean();
     private final AtomicBoolean installed = new AtomicBoolean();
     private volatile HttpClient http;
+    private volatile Duration aliveInterval = DEFAULT_ALIVE_INTERVAL;
+    /** 토큰을 등록으로 받았는가 — 런처가 토큰을 모르면 등록을 다시 할 수 있다. */
+    private volatile boolean fromRegistration;
+    private volatile Runnable onTokenRejected;
+    private final Object aliveLock = new Object();
+    private Thread aliveThread;
+    /** 생존 알림을 그만뒀다 — 옛 런처 · 토큰 거절(런처가 띄운 앱) · 종료. */
+    private volatile boolean aliveStopped;
+    private volatile String aliveProblem;
 
     /**
      * @param enabled false 면 아무것도 보내지 않는다
@@ -87,16 +103,106 @@ public final class LauncherLifecycle {
         return of(settings, enabled, System.getenv());
     }
 
-    /** 스스로 등록한 앱 — 등록한 런처 주소와 받은 토큰 · 앱 id 로 알린다(메모리에만). */
+    /** 스스로 등록한 앱 — 등록한 런처 주소와 받은 토큰 · 앱 id 로 알린다(메모리에만). 생존 알림도 이때부터. */
     public void useRegistration(String launcherUrl, String token, String appId) {
         this.url = clean(launcherUrl);
         this.token = clean(token);
         if (appId != null && !appId.isBlank()) this.appId = appId.strip();
+        fromRegistration = true;
+        aliveProblem = null;
+        startAlive();
     }
 
-    /** 앱이 요청을 받을 준비가 됐다 — 이 뒤의 종료만 알린다. */
+    /** 생존 알림의 간격 — {@link #markReady} 전에. 0 이하면 보내지 않는다. */
+    public LauncherLifecycle aliveInterval(Duration interval) {
+        this.aliveInterval = interval == null ? DEFAULT_ALIVE_INTERVAL : interval;
+        return this;
+    }
+
+    /** 런처가 등록으로 받은 토큰을 모를 때({@code 401}) 부를 것 — 보통 등록을 처음부터 다시 한다({@link LauncherConnection#lost}). */
+    public LauncherLifecycle onTokenRejected(Runnable action) {
+        this.onTokenRejected = action;
+        return this;
+    }
+
+    /** 앱이 요청을 받을 준비가 됐다 — 이 뒤의 종료만 알린다. 생존 알림도 이때부터. */
     public void markReady() {
         ready.set(true);
+        startAlive();
+    }
+
+    // ── 생존 알림 ──
+
+    private void startAlive() {
+        if (!enabled || aliveInterval.isZero() || aliveInterval.isNegative() || !ready.get() || aliveStopped) return;
+        if (url.isEmpty() || token.isEmpty()) return;          // 런처와 무관한 앱 — 등록하면 그때 시작한다
+        synchronized (aliveLock) {
+            if (aliveThread != null && aliveThread.isAlive()) return;
+            Thread t = new Thread(this::aliveLoop, "app-launcher-alive");
+            t.setDaemon(true);
+            aliveThread = t;
+            t.start();
+        }
+    }
+
+    private void aliveLoop() {
+        boolean failureLogged = false;
+        while (!aliveStopped && !announced.get()) {
+            long base = aliveInterval.toMillis();
+            long wait = (long) (base * (0.8 + 0.4 * java.util.concurrent.ThreadLocalRandom.current().nextDouble()));
+            try {
+                Thread.sleep(Math.max(1, wait));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            if (aliveStopped || announced.get() || launcherStopping.get()) return;
+            if (skipReason() != null) continue;                // 토큰을 다시 받는 중 등
+            Outcome o = sendAlive();
+            if (o.sent() && o.status() / 100 == 2) {
+                failureLogged = false;
+                continue;
+            }
+            if (o.status() == 401) {
+                Runnable again = onTokenRejected;
+                if (fromRegistration && again != null) {
+                    LOG.log(Level.INFO, "[app-launcher] the launcher no longer knows this app - registering again");
+                    token = "";                                // 새 토큰을 받을 때까지 보내지 않는다
+                    aliveProblem = "the launcher no longer knows this app's token - registering again";
+                    again.run();
+                    return;                                    // 등록되면 useRegistration 이 다시 시작한다
+                }
+                stopAlive("the launcher rejected this app's token (it was rotated?) - alive notices stop until the app restarts");
+                return;
+            }
+            if (o.status() == 404 || o.status() == 400) {
+                stopAlive("the launcher does not take alive notices (older launcher)");
+                return;
+            }
+            if (!failureLogged) {
+                LOG.log(Level.INFO, "[app-launcher] could not send an alive notice: {0}", o.detail());
+                failureLogged = true;
+            }
+        }
+    }
+
+    private void stopAlive(String why) {
+        aliveStopped = true;
+        aliveProblem = why;
+        LOG.log(Level.INFO, "[app-launcher] {0}", why);
+    }
+
+    /** 생존 알림을 한 번 보낸다 — 시험과 생존 알림 스레드. */
+    Outcome sendAlive() {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("event", "alive");
+        body.put("pid", ProcessHandle.current().pid());
+        return send(body);
+    }
+
+    /** 생존 알림이 멈춘 사유, 보내는 중이면 null. */
+    public String aliveProblem() {
+        return aliveProblem;
     }
 
     /** 런처가 종료를 요청했다 — 런처가 이미 알므로 알리지 않는다. */
@@ -144,6 +250,7 @@ public final class LauncherLifecycle {
         String skip = skipReason();
         if (skip != null) return Outcome.skipped(skip);
         if (!announced.compareAndSet(false, true)) return Outcome.skipped("already announced");
+        aliveStopped = true;                                   // 끝나는 중 — 생존 알림은 그만
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("event", "stopping");
         body.put("pid", ProcessHandle.current().pid());

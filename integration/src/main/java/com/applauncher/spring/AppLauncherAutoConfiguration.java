@@ -82,7 +82,7 @@ public class AppLauncherAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public LauncherLifecycle launcherLifecycle(LauncherSettings settings, AppLauncherProperties props) {
-        return LauncherLifecycle.of(settings, props.getLifecycle().getEnabled());
+        return LauncherLifecycle.of(settings, props.getLifecycle().getEnabled()).aliveInterval(props.getLifecycle().getAliveInterval());
     }
 
     @Bean

@@ -41,8 +41,18 @@ public class AppLauncherProperties {
 
     /** {@code app-launcher.lifecycle.*} — 비면 환경변수 {@code APP_LAUNCHER_LIFECYCLE}, 그것도 없으면 켜짐. */
     public static class Lifecycle {
-        /** 종료 예고를 보낼지. 비면 APP_LAUNCHER_LIFECYCLE, 그것도 없으면 true. */
+        /** 종료 예고·생존 알림을 보낼지. 비면 APP_LAUNCHER_LIFECYCLE, 그것도 없으면 true. */
         private Boolean enabled;
+        /** 생존 알림 간격(±20%) — 0 이면 보내지 않는다. */
+        private java.time.Duration aliveInterval = com.applauncher.client.LauncherLifecycle.DEFAULT_ALIVE_INTERVAL;
+
+        public java.time.Duration getAliveInterval() {
+            return aliveInterval;
+        }
+
+        public void setAliveInterval(java.time.Duration aliveInterval) {
+            this.aliveInterval = aliveInterval;
+        }
 
         public Boolean getEnabled() {
             return enabled;
