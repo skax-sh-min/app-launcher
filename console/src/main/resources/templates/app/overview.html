@@ -114,7 +114,8 @@
                             <span th:if="${app.remoteHost != null}">해당 없음 (원격 앱)</span>
                             <span th:if="${app.remoteHost == null and app.approved == true}">승인됨</span>
                             <span th:if="${app.remoteHost == null and app.approved == false}" class="text-warning-emphasis">
-                                승인 전 — 런처 PC 에서 <code th:text="|launcher --ctl approve ${app.id}|"></code></span>
+                                승인 전 — <a th:href="@{/apps/{id}/approve(id=${app.id})}">승인 탭</a>(런처 PC) 또는
+                                <code th:text="|launcher --ctl approve ${app.id}|"></code></span>
                         </dd>
                         <th:block th:if="${app.remoteHost != null}">
                             <dt class="col-sm-4">원격 주소</dt>

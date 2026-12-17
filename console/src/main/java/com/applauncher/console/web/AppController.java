@@ -2,6 +2,7 @@ package com.applauncher.console.web;
 
 import com.applauncher.console.launcher.LauncherApi;
 import com.applauncher.console.launcher.LauncherException;
+import com.applauncher.console.launcher.Models;
 import com.applauncher.console.launcher.Models.AppDetail;
 import com.applauncher.console.launcher.Models.LogView;
 import jakarta.servlet.http.HttpServletRequest;
@@ -29,10 +30,12 @@ public class AppController {
     public static final Pattern ID = Pattern.compile("[a-z0-9][a-z0-9-]{0,39}");
     static final List<Integer> TAILS = List.of(200, 500, 2000);
 
-    /** 탭 — 이름 · 조각(상수). 업데이트·설정·승인 탭은 다음 단계(§9.7 구현 순서 3·4). */
+    /** 탭 — 이름 · 조각(상수). 설정 탭은 다음 단계(§9.7 구현 순서 4). */
     public enum Tab {
         OVERVIEW("개요", "app/overview :: tab"),
-        LOGS("로그", "app/logs :: tab");
+        UPDATE("업데이트", "app/update :: tab"),
+        LOGS("로그", "app/logs :: tab"),
+        APPROVE("승인", "app/approve :: tab");
 
         private final String label;
         private final String fragment;
@@ -55,6 +58,11 @@ public class AppController {
             return fragment.substring(0, fragment.indexOf(" ::"));
         }
 
+        /** 탭 이름 줄에 보이는가 — 승인 탭은 승인 대기 앱만. 주소로 직접 열면 어느 앱이든 열린다("승인됨" 등을 보인다). */
+        boolean shown(AppDetail app) {
+            return this != APPROVE || (Boolean.FALSE.equals(app.approved()) && app.remoteHost() == null);
+        }
+
         static Tab parse(String s) {
             for (Tab t : values()) {
                 if (t.path().equals(s)) return t;
@@ -64,9 +72,11 @@ public class AppController {
     }
 
     private final LauncherApi api;
+    private final com.applauncher.console.security.Locality locality;
 
-    public AppController(LauncherApi api) {
+    public AppController(LauncherApi api, com.applauncher.console.security.Locality locality) {
         this.api = api;
+        this.locality = locality;
     }
 
     @GetMapping("/apps/{id}")
@@ -97,7 +107,25 @@ public class AppController {
         model.addAttribute("app", app);
         model.addAttribute("headerPoll", headerPoll(app));
         model.addAttribute("tab", t);
-        model.addAttribute("tabs", Tab.values());
+        model.addAttribute("tabs", java.util.Arrays.stream(Tab.values()).filter(x -> x == t || x.shown(app)).toList());
+        if (t == Tab.UPDATE) {
+            Models.UpdateInfo u = update(id, app);
+            model.addAttribute("update", u);
+            model.addAttribute("steps", u == null ? List.of() : UpdateSteps.of(u.job()));
+            model.addAttribute("rollingBack", u != null && UpdateSteps.rollingBack(u.job()));
+            // 진행 중이면 2초, 아니면 10초
+            model.addAttribute("tabPoll", (u != null && u.job() != null ? "every 2s" : "every 10s")
+                    + ", apps-changed from:body, visible-again from:body");
+            // 적용은 런처가 띄울 수 있는 앱만(원격 앱은 새 버전 알림만, 승인 전 앱은 409)
+            model.addAttribute("canApply", u != null && Boolean.TRUE.equals(u.available()) && u.job() == null
+                    && app.remoteHost() == null && !Boolean.FALSE.equals(app.approved()));
+        }
+        if (t == Tab.APPROVE) {
+            boolean pending = Boolean.FALSE.equals(app.approved()) && app.remoteHost() == null;
+            model.addAttribute("pending", pending);
+            model.addAttribute("approval", pending ? api.approval(id) : null);
+            model.addAttribute("launcherPc", locality.launcherPc(req));
+        }
         if (t == Tab.LOGS) {
             int n = TAILS.contains(tail) ? tail : 200;
             model.addAttribute("tail", n);
@@ -118,6 +146,17 @@ public class AppController {
         } catch (LauncherException e) {
             if (e.status() == 404) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "no app named " + id);
             throw e;
+        }
+    }
+
+    /** 업데이트 상태 — 설정 오류 앱 등 런처가 모르는 앱이면 null. */
+    private Models.UpdateInfo update(String id, AppDetail app) {
+        if ("config-error".equals(app.state())) return null;
+        try {
+            return api.update(id);
+        } catch (LauncherException e) {
+            if (e.unreachable()) throw e;
+            return null;
         }
     }
 

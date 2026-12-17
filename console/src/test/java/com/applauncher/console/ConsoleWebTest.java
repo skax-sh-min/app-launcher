@@ -70,6 +70,27 @@ class ConsoleWebTest {
         launcher.answer("POST /apps/chroma/stop", 409, "{\"code\":\"has-running-dependents\",\"message\":\"chroma is required by running apps\","
                 + "\"dependents\":[\"rag-agent\"]}");
         launcher.answer("POST /apps/rag-agent/start", 409, "{\"code\":\"not-approved\",\"message\":\"not approved\"}");
+        updateAndApprovalAnswers(launcher);
+    }
+
+    /** 업데이트 중인 rag-agent, 승인 대기 앱 hand — {@link ApproveFromLanTest} 도 쓴다. */
+    static void updateAndApprovalAnswers(FakeLauncher l) {
+        l.answer("GET /apps/rag-agent/update", 200, "{\"appId\":\"rag-agent\",\"source\":\"github\",\"current\":\"0.5.6\","
+                + "\"latest\":\"0.5.7\",\"available\":true,\"notes\":\"- <script>x</script> fixed\",\"checkedAt\":\"2026-12-17T00:30:00Z\","
+                + "\"checkError\":null,\"job\":{\"version\":\"0.5.7\",\"stage\":\"waiting-stop\",\"waitingSince\":\"2026-12-17T00:31:00Z\","
+                + "\"waitReason\":\"indexing 3 files\",\"waitDeadline\":null},\"lastResult\":{\"status\":\"rolled-back\",\"version\":\"0.5.5\","
+                + "\"from\":\"0.5.4\",\"reason\":\"not healthy\",\"at\":\"2026-12-16T00:00:00Z\",\"backup\":\"C:/b/1\",\"restore\":\"ok\","
+                + "\"hook.pre-update\":\"ok\"},\"canCheck\":false,\"canApply\":false}");
+        l.answer("POST /apps/rag-agent/update/check", 200, "{\"code\":\"ok\",\"message\":\"checked\",\"update\":{\"current\":\"0.5.6\","
+                + "\"latest\":\"0.5.7\",\"available\":true,\"checkError\":null}}");
+        l.answer("POST /apps/rag-agent/update/apply?version=0.5.7&force=true", 202, "{\"code\":\"accepted\",\"message\":\"updating\"}");
+        l.answer("POST /apps/rag-agent/update/cancel", 409, "{\"code\":\"not-waiting\",\"message\":\"nothing to cancel\"}");
+        l.answer("GET /apps/hand", 200, "{\"id\":\"hand\",\"state\":\"running\",\"reason\":\"\",\"approved\":false,\"origin\":\"registered\","
+                + "\"updateSource\":\"none\",\"dependsOn\":[],\"requiredBy\":[],\"restartNeeded\":[]}");
+        l.answer("GET /apps/hand/approve", 200, "{\"code\":\"ok\",\"message\":\"m\",\"app\":{\"id\":\"hand\",\"approved\":false,"
+                + "\"home\":\"C:/hand\",\"jar\":\"C:/hand/hand-1.0.0.jar\",\"jarBytes\":2097152,\"jarSha256\":\"ab12\",\"jarOwner\":\"PC\\\\me\","
+                + "\"javaBin\":\"C:/jdk/bin/java.exe\",\"javaOpts\":[\"-Xmx64m\"],\"args\":[],\"warnings\":[\"C:/hand can be changed by Users\"]}}");
+        l.answer("POST /apps/hand/approve", 200, "{\"code\":\"ok\",\"message\":\"approved hand\"}");
     }
 
     private HttpResponse<String> get(String path, String... headers) throws Exception {
@@ -175,6 +196,55 @@ class ConsoleWebTest {
         assertEquals(404, get("/apps/rag-agent/__%24%7B7*7%7D__").statusCode(), "unknown tab");
         assertEquals(404, get("/apps/Bad_Id/overview").statusCode());
         assertEquals(404, get("/apps/ghost/overview").statusCode(), "the launcher does not know it");
+    }
+
+    @Test
+    void theUpdateTabShowsTheJobItsStepsAndTheLastResult() throws Exception {
+        String b = get("/apps/rag-agent/update").body();
+        assertTrue(b.contains("indexing 3 files") && b.contains("정지 확인"), "waiting-stop with its reason");
+        assertTrue(b.contains("update/cancel"), "cancel while waiting for stop-check");
+        assertTrue(b.contains("되돌림") && b.contains("C:/b/1") && b.contains("hook.pre-update"), "last result");
+        assertTrue(b.contains("&lt;script&gt;x&lt;/script&gt;"), "release notes are text");
+        assertFalse(b.contains("update/apply/confirm"), "no apply button while an update runs");
+        assertTrue(b.contains("every 2s"), "a running update polls fast");
+    }
+
+    @Test
+    void checkApplyAndCancelGoToTheLauncher() throws Exception {
+        String token = csrf();
+        HttpResponse<String> check = post("/apps/rag-agent/update/check", "HX-Request", "true", "X-CSRF-TOKEN", token);
+        assertTrue(check.headers().firstValue("HX-Trigger").orElse("").contains("0.5.7"), "toast names the new version");
+
+        String modal = get("/apps/rag-agent/update/apply/confirm?version=0.5.7", "HX-Request", "true").body();
+        assertTrue(modal.contains("name=\"force\"") && !modal.contains("checked"), "force is a separate, unchecked box");
+        assertEquals(400, get("/apps/rag-agent/update/apply/confirm?version=../x").statusCode());
+
+        HttpResponse<String> apply = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/apps/rag-agent/update/apply"))
+                .header("HX-Request", "true").header("X-CSRF-TOKEN", token).header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString("version=0.5.7&force=true")).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, apply.statusCode());
+        assertTrue(apply.headers().firstValue("HX-Trigger").orElse("").contains("close-modal"));
+        assertTrue(launcher.seen.stream().anyMatch(s -> s.path().equals("/apps/rag-agent/update/apply?version=0.5.7&force=true")));
+
+        HttpResponse<String> cancel = post("/apps/rag-agent/update/cancel", "HX-Request", "true", "X-CSRF-TOKEN", token);
+        assertTrue(cancel.headers().firstValue("HX-Trigger").orElse("").contains("warning"), "a refusal is a warning toast");
+    }
+
+    @Test
+    void approvalFromTheLauncherPcNeedsTheAppId() throws Exception {
+        String tab = get("/apps/hand/approve").body();
+        assertTrue(tab.contains("C:/hand/hand-1.0.0.jar") && tab.contains("2.0 MB") && tab.contains("can be changed by Users"), tab);
+        assertTrue(tab.contains("data-must-equal=\"hand\""), "the launcher PC gets the form");
+        assertTrue(get("/apps/hand/overview").body().contains(">승인</a>"), "the approve tab is listed for a pending app");
+        assertFalse(get("/apps/rag-agent/overview").body().contains(">승인</a>"), "not for an approved app");
+
+        String token = csrf();
+        HttpResponse<String> wrong = post("/apps/hand/approve?confirm=hnd", "HX-Request", "true", "X-CSRF-TOKEN", token);
+        assertEquals(200, wrong.statusCode());
+        assertTrue(launcher.seen.stream().noneMatch(s -> s.path().equals("/apps/hand/approve") && s.method().equals("POST")));
+        HttpResponse<String> ok = post("/apps/hand/approve?confirm=hand", "HX-Request", "true", "X-CSRF-TOKEN", token);
+        assertTrue(ok.headers().firstValue("HX-Trigger").orElse("").contains("success"));
+        assertTrue(launcher.seen.stream().anyMatch(s -> s.path().equals("/apps/hand/approve") && s.method().equals("POST")));
     }
 
     @Test

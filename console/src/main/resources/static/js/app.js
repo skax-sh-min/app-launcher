@@ -3,8 +3,8 @@
  *  1. 모든 htmx 요청에 CSRF 헤더를 싣는다.
  *  2. 서버의 HX-Trigger "toast" 를 Bootstrap 토스트로 보인다(글자는 textContent — HTML 로 해석하지 않는다).
  *  3. #modal 에 들어온 모달을 열고, "close-modal" 이벤트에 닫는다.
- *  4. 탭이 안 보이거나 메뉴·모달이 열려 있으면 폴링을 멈추고, 다시 보이면 바로 한 번 읽는다.
- *  (덧붙여 로그를 따라갈 때 맨 아래로 내린다.)
+ *  4. 탭이 안 보이거나 메뉴·모달이 열려 있거나 그 안의 버튼이 요청 중이면 폴링을 멈추고, 다시 보이면 바로 한 번 읽는다.
+ *  (덧붙여 로그를 따라갈 때 맨 아래로 내리고, 승인처럼 이름을 입력해야 하는 버튼은 맞게 입력해야 눌리게 한다.)
  * CSP 때문에 인라인 스크립트·hx-on 을 쓰지 않는다.
  */
 (function () {
@@ -70,20 +70,46 @@
         if (m && window.bootstrap) window.bootstrap.Modal.getOrCreateInstance(m).hide();
     });
 
-    // 4. 폴링 멈추기
+    // 4. 폴링 멈추기 — 안의 버튼이 요청 중(업데이트 확인은 35초까지)일 때 영역을 바꾸면 그 버튼이 사라져 결과 알림이 문서에 닿지 않는다
+    function busy(elt) {
+        return elt.querySelector('.dropdown-menu.show') || elt.querySelector('.htmx-request');
+    }
     document.addEventListener('htmx:beforeRequest', function (e) {
         var elt = e.detail.elt;
         if (!elt || !elt.hasAttribute || !elt.hasAttribute('data-poll')) return;
-        if (document.hidden || elt.querySelector('.dropdown-menu.show') || document.querySelector('#modal .modal.show')) {
+        if (document.hidden || document.querySelector('#modal .modal.show')) {
             e.preventDefault();
+        } else if (busy(elt)) {
+            elt.setAttribute('data-poll-missed', '');     // 안의 요청이 끝나면 한 번 읽는다(아래)
+            e.preventDefault();
+        } else {
+            elt.removeAttribute('data-poll-missed');
         }
     });
-    // 메뉴가 열리기 전에 나간 폴링의 응답이 열린 메뉴를 지우지 않게
+    // 안의 버튼 요청 때문에 건너뛴 폴링(그 버튼의 "바뀌었다" 알림 포함)은 요청이 끝나면 바로 한 번 한다
+    document.addEventListener('htmx:afterRequest', function (e) {
+        var elt = e.detail.elt;
+        var poll = elt && elt.closest ? elt.closest('[data-poll-missed]') : null;
+        if (poll && window.htmx) {
+            poll.removeAttribute('data-poll-missed');
+            setTimeout(function () { window.htmx.trigger(document.body, 'visible-again'); }, 0);
+        }
+    });
+    // 메뉴가 열리거나 버튼을 누르기 전에 나간 폴링의 응답이 그것을 지우지 않게
     document.addEventListener('htmx:beforeSwap', function (e) {
         var elt = e.detail.elt;
-        if (elt && elt.hasAttribute && elt.hasAttribute('data-poll') && elt.querySelector('.dropdown-menu.show')) {
+        if (elt && elt.hasAttribute && elt.hasAttribute('data-poll') && busy(elt)) {
             e.detail.shouldSwap = false;
         }
+    });
+
+    // 입력이 정해진 글자와 같아야 눌리는 버튼(승인 — 앱 id 를 입력)
+    document.addEventListener('input', function (e) {
+        var input = e.target;
+        if (!input || !input.hasAttribute || !input.hasAttribute('data-must-equal')) return;
+        var form = input.closest('form');
+        var button = form && form.querySelector('button[type="submit"]');
+        if (button) button.disabled = input.value.trim() !== input.getAttribute('data-must-equal');
     });
     document.addEventListener('visibilitychange', function () {
         if (!document.hidden && window.htmx) window.htmx.trigger(document.body, 'visible-again');

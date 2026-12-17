@@ -132,6 +132,15 @@ public class LauncherApi {
         return read(send("GET", "/apps/" + id, TIMEOUT, null), AppDetail.class);
     }
 
+    public Models.UpdateInfo update(String id) {
+        return read(send("GET", "/apps/" + id + "/update", TIMEOUT, null), Models.UpdateInfo.class);
+    }
+
+    /** 승인할 내용 — 원격 앱이면 런처가 409 {@code remote-app}. */
+    public Models.Approval approval(String id) {
+        return read(send("GET", "/apps/" + id + "/approve", TIMEOUT, null), Models.ApprovalReply.class).app();
+    }
+
     public LogView logs(String id, int tail) {
         return read(send("GET", "/apps/" + id + "/logs?tail=" + tail, TIMEOUT, null), LogView.class);
     }

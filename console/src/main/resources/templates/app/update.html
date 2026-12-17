@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<body>
+<!-- 업데이트 탭 — 진행 중이면 2초, 아니면 10초마다 다시 읽는다(주기는 컨트롤러가 고른다) -->
+<div id="tab-content" th:fragment="tab" data-poll
+     th:hx-get="@{/apps/{id}/update(id=${app.id})}" th:hx-trigger="${tabPoll}" hx-swap="outerHTML">
+    <ul th:replace="~{app/detail :: tabs}"></ul>
+
+    <div th:if="${update == null}" class="alert alert-secondary">업데이트 정보를 읽을 수 없습니다.</div>
+
+    <th:block th:if="${update != null}">
+        <div th:if="${update.none()}" class="alert alert-light border">
+            <i class="bi bi-info-circle"></i> 업데이트를 쓰지 않는 앱입니다 (<code>update.source=none</code>) — 런처는 실행·중지만 합니다.
+        </div>
+
+        <th:block th:unless="${update.none()}">
+            <div th:if="${rollingBack}" class="alert alert-warning" role="status">
+                <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                되돌리는 중 — <strong th:text="${update.job.version}">0.5.7</strong> 이 시험 실행을 통과하지 못해 이전 버전으로 돌아갑니다.
+            </div>
+
+            <div th:unless="${#lists.isEmpty(steps)}" class="card mb-3 border-primary">
+                <div class="card-header">
+                    <span class="spinner-border spinner-border-sm text-primary" aria-hidden="true"></span>
+                    업데이트 진행 중 → <strong th:text="${update.job.version}">0.5.7</strong>
+                </div>
+                <div class="card-body">
+                    <ol class="list-unstyled d-flex flex-wrap gap-2 mb-0" aria-label="업데이트 단계">
+                        <li th:each="s : ${steps}" class="badge"
+                            th:classappend="${s.done()} ? 'text-bg-success' : (${s.current()} ? 'text-bg-primary' : 'text-bg-light')"
+                            th:aria-current="${s.current()} ? 'step'">
+                            <i class="bi" th:classappend="${s.done()} ? 'bi-check-lg' : (${s.current()} ? 'bi-arrow-right-circle' : 'bi-circle')"></i>
+                            <span th:text="${s.label}">내려받기</span>
+                        </li>
+                    </ol>
+                    <div th:if="${update.job.stage == 'waiting-stop'}" class="mt-3 small">
+                        <p class="mb-1">
+                            <i class="bi bi-hourglass-split"></i> 앱이 지금 멈춰도 된다고 답할 때까지 기다리는 중 —
+                            <span th:text="${update.job.waitReason == null or update.job.waitReason.isBlank() ? '(앱이 사유를 알리지 않음)' : update.job.waitReason}">indexing</span>
+                        </p>
+                        <p class="mb-2 text-body-secondary">
+                            <span th:if="${update.job.waitingSince != null}">기다린 지 <span th:text="${@fmt.since(update.job.waitingSince)}">3분</span></span>
+                            · 한도 <span th:text="${update.job.waitDeadline == null ? '없음 (무제한)' : @fmt.stamp(update.job.waitDeadline)}">10:30:00</span>
+                        </p>
+                        <button type="button" class="btn btn-sm btn-outline-danger" th:hx-post="@{/apps/{id}/update/cancel(id=${app.id})}"
+                                hx-swap="none" hx-disabled-elt="this" th:hx-confirm="|${update.job.version} 업데이트를 취소할까요?|">
+                            <i class="bi bi-x-circle"></i> 취소
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="row g-3">
+                <div class="col-lg-6">
+                    <div class="card h-100">
+                        <div class="card-header">버전</div>
+                        <div class="card-body">
+                            <dl class="row small">
+                                <dt class="col-sm-4">소스</dt>
+                                <dd class="col-sm-8" th:text="${update.source}">github</dd>
+                                <dt class="col-sm-4">지금</dt>
+                                <dd class="col-sm-8" th:text="${update.current ?: '—'}">0.5.6</dd>
+                                <dt class="col-sm-4">최신</dt>
+                                <dd class="col-sm-8">
+                                    <span th:text="${update.latest ?: '모름 (아직 확인 안 함)'}">0.5.7</span>
+                                    <span th:if="${update.available}" class="badge text-bg-primary"><i class="bi bi-arrow-up-circle-fill"></i> 새 버전</span>
+                                </dd>
+                                <dt class="col-sm-4">마지막 확인</dt>
+                                <dd class="col-sm-8">
+                                    <span th:if="${update.checkedAt == null}">아직 안 함</span>
+                                    <span th:if="${update.checkedAt != null}" th:text="|${@fmt.stamp(update.checkedAt)} (${@fmt.ago(update.checkedAt)})|"></span>
+                                </dd>
+                                <th:block th:if="${update.checkError != null}">
+                                    <dt class="col-sm-4">확인 오류</dt>
+                                    <dd class="col-sm-8 text-danger text-break" th:text="${update.checkError}"></dd>
+                                </th:block>
+                            </dl>
+                            <div class="d-flex flex-wrap gap-2">
+                                <button type="button" class="btn btn-sm btn-outline-primary" th:hx-post="@{/apps/{id}/update/check(id=${app.id})}"
+                                        hx-swap="none" hx-disabled-elt="this" th:disabled="${update.job != null}">
+                                    <span class="spinner-border spinner-border-sm htmx-indicator" aria-hidden="true"></span>
+                                    <i class="bi bi-arrow-clockwise"></i> 지금 확인
+                                </button>
+                                <button th:if="${canApply}" type="button" class="btn btn-sm btn-primary"
+                                        th:hx-get="@{/apps/{id}/update/apply/confirm(id=${app.id},version=${update.latest})}"
+                                        hx-target="#modal" hx-swap="innerHTML">
+                                    <i class="bi bi-cloud-arrow-down"></i> <span th:text="|적용 ${update.latest}…|">적용 0.5.7…</span>
+                                </button>
+                            </div>
+                            <p th:if="${app.remoteHost != null}" class="small text-body-secondary mt-2 mb-0">
+                                다른 PC 의 앱입니다 — 런처는 새 버전을 알려 줄 뿐이고, 적용은 그 PC 에서 합니다.
+                            </p>
+                            <p th:if="${@fmt.pendingApproval(app.approved, app.remoteHost) and update.available}"
+                               class="small text-warning-emphasis mt-2 mb-0">승인 전에는 적용할 수 없습니다.</p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="col-lg-6">
+                    <div class="card h-100">
+                        <div class="card-header">마지막 결과</div>
+                        <div class="card-body">
+                            <p th:if="${update.lastResult == null}" class="small text-body-secondary mb-0">아직 업데이트한 적이 없습니다.</p>
+                            <dl th:if="${update.lastResult != null}" class="row small mb-0" th:with="r=${update.lastResult}">
+                                <dt class="col-sm-4">결과</dt>
+                                <dd class="col-sm-8"><span th:replace="~{fragments/common :: result(${r['status']})}"></span></dd>
+                                <dt class="col-sm-4">버전</dt>
+                                <dd class="col-sm-8" th:text="|${r['from'] == null or r['from'].isEmpty() ? '(없음)' : r['from']} → ${r['version']}|">0.5.6 → 0.5.7</dd>
+                                <dt class="col-sm-4">시각</dt>
+                                <dd class="col-sm-8" th:text="${@fmt.stamp(r['at'])}">2026-12-17 10:00:00</dd>
+                                <th:block th:if="${r['reason'] != null and !r['reason'].isEmpty()}">
+                                    <dt class="col-sm-4">사유</dt>
+                                    <dd class="col-sm-8 text-break" th:text="${r['reason']}"></dd>
+                                </th:block>
+                                <th:block th:if="${r['backup'] != null and r['backup'] != 'none'}">
+                                    <dt class="col-sm-4">데이터 백업</dt>
+                                    <dd class="col-sm-8 text-break" th:text="${r['backup']}"></dd>
+                                </th:block>
+                                <th:block th:if="${r['restore'] != null and r['restore'] != 'none'}">
+                                    <dt class="col-sm-4">복원</dt>
+                                    <dd class="col-sm-8 text-break" th:text="${r['restore']}"></dd>
+                                </th:block>
+                                <th:block th:each="e : ${r}" th:if="${#strings.startsWith(e.key, 'hook.')}">
+                                    <dt class="col-sm-4" th:text="${e.key}">hook.pre-update</dt>
+                                    <dd class="col-sm-8 text-break" th:text="${e.value}">ok</dd>
+                                </th:block>
+                            </dl>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="col-12" th:if="${update.notes != null and !update.notes.isBlank()}">
+                    <div class="card">
+                        <div class="card-header">릴리즈 노트 <span class="text-body-secondary small" th:text="${update.latest}">0.5.7</span></div>
+                        <div class="card-body">
+                            <pre class="notes mb-0" th:text="${update.notes}">- fixed things</pre>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </th:block>
+    </th:block>
+</div>
+</body>
+</html>

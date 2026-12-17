@@ -55,9 +55,28 @@ public final class Models {
                             Integer crashesInWindow, String restartAt, String logFile, UpdateInfo update) {
     }
 
+    /** {@code GET /apps/{id}/update} — {@code canCheck}·{@code canApply} 는 앱 토큰 기준이라 콘솔은 쓰지 않는다. */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record UpdateInfo(String source, String current, String latest, Boolean available, String notes, String checkedAt,
-                             String checkError, Map<String, Object> job, Map<String, Object> lastResult) {
+                             String checkError, Job job, Map<String, String> lastResult) {
+        public boolean none() {
+            return source == null || source.equals("none");
+        }
+    }
+
+    /** 진행 중인 업데이트(§7.9) — {@code waiting-stop} 일 때만 기다림 필드가 있다. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Job(String version, String stage, String waitingSince, String waitReason, String waitDeadline) {
+    }
+
+    /** {@code GET /apps/{id}/approve} 의 {@code app} — 무엇을 승인하는지(§9.6). */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Approval(String id, Boolean approved, String home, String jar, Long jarBytes, String jarSha256, String jarOwner,
+                           String javaBin, List<String> javaOpts, List<String> args, List<String> warnings) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ApprovalReply(Approval app) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

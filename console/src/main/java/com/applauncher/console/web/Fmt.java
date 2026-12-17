@@ -48,6 +48,37 @@ public class Fmt {
         };
     }
 
+    /** 마지막 업데이트 결과(§7.9) — {@code ok} · {@code rolled-back} · {@code rejected} · {@code interrupted}. */
+    public Badge result(String status) {
+        if (status == null) return new Badge("없음", "light", "bi-dash-circle");
+        return switch (status) {
+            case "ok" -> new Badge("완료", "success", "bi-check-circle-fill");
+            case "rolled-back" -> new Badge("되돌림", "warning", "bi-arrow-counterclockwise");
+            case "rejected" -> new Badge("거절됨", "danger", "bi-x-octagon-fill");
+            case "interrupted" -> new Badge("중단됨", "secondary", "bi-slash-circle");
+            default -> new Badge(status, "secondary", "bi-question-circle");
+        };
+    }
+
+    /** {@code 12.3 MB}. */
+    public String bytes(Long n) {
+        if (n == null) return "—";
+        if (n < 1024) return n + " B";
+        double v = n;
+        String[] units = {"KB", "MB", "GB"};
+        int u = -1;
+        while (v >= 1024 && u < units.length - 1) {
+            v /= 1024;
+            u++;
+        }
+        return String.format(java.util.Locale.ROOT, "%.1f %s", v, units[u]);
+    }
+
+    /** 승인 대기인가 — 원격 앱은 승인할 것이 없다. */
+    public boolean pendingApproval(Boolean approved, String remoteHost) {
+        return Boolean.FALSE.equals(approved) && remoteHost == null;
+    }
+
     public boolean changing(String state) {
         return state != null && CHANGING.contains(state);
     }

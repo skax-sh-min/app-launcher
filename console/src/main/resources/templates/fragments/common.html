@@ -21,5 +21,11 @@
     <i class="bi" th:classappend="${b.icon}"></i> <span th:text="${b.label}">실행 중</span>
 </span>
 
+<!-- 업데이트 결과 배지 -->
+<span th:fragment="result(status)" th:with="b=${@fmt.result(status)}" class="badge"
+      th:classappend="|text-bg-${b.color} ${b.textClass()}|">
+    <i class="bi" th:classappend="${b.icon}"></i> <span th:text="${b.label}">완료</span>
+</span>
+
 </body>
 </html>

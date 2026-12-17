@@ -46,6 +46,47 @@
     </div>
 </div>
 
+<!-- 업데이트 적용 — 정지 확인을 기다리지 않음(force)은 따로 체크해야 한다 -->
+<div th:fragment="apply" class="modal fade" tabindex="-1" aria-labelledby="modal-title" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <form class="modal-content" th:hx-post="@{/apps/{id}/update/apply(id=${appId})}" hx-swap="none"
+              hx-disabled-elt="find button[type=submit]">
+            <input type="hidden" name="version" th:value="${version}">
+            <div class="modal-header">
+                <h2 class="modal-title h5" id="modal-title">
+                    <span th:text="${appId}">rag-agent</span> 업데이트 —
+                    <span th:text="${current ?: '?'}">0.5.6</span> → <strong th:text="${version}">0.5.7</strong>
+                </h2>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="닫기"></button>
+            </div>
+            <div class="modal-body">
+                <ol class="small mb-3">
+                    <li>새 버전을 내려받아 검증합니다(체크섬 · 서명 · build-info).</li>
+                    <li>정지 확인을 쓰는 앱이면 앱이 지금 멈춰도 된다고 답할 때까지 기다립니다 — 기다리는 동안은 취소할 수 있습니다.</li>
+                    <li>앱을 멈추고 데이터를 백업한 뒤 새 버전으로 바꿉니다.</li>
+                    <li>새 버전을 시험 실행해 상태 확인을 통과하지 못하면 이전 버전과 데이터로 되돌립니다.</li>
+                </ol>
+                <div th:if="${notes != null and !notes.isBlank()}">
+                    <div class="small fw-semibold mb-1">릴리즈 노트</div>
+                    <pre class="notes border rounded bg-body-tertiary p-2" th:text="${notes}">- fixed things</pre>
+                </div>
+                <div class="form-check border border-danger-subtle rounded p-2 ps-5">
+                    <input class="form-check-input" type="checkbox" name="force" value="true" id="apply-force">
+                    <label class="form-check-label small" for="apply-force">
+                        <strong class="text-danger">정지 확인을 기다리지 않음</strong> — 앱이 작업 중이어도 바로 멈춥니다.
+                        진행 중인 작업(색인 등)을 잃을 수 있습니다.
+                    </label>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">취소</button>
+                <button type="submit" class="btn btn-primary"><i class="bi bi-cloud-arrow-down"></i>
+                    <span th:text="|${version} 적용|">0.5.7 적용</span></button>
+            </div>
+        </form>
+    </div>
+</div>
+
 <!-- 모두 중지 -->
 <div th:fragment="stop-all" class="modal fade" tabindex="-1" aria-labelledby="modal-title" aria-hidden="true">
     <div class="modal-dialog">
