@@ -58,9 +58,10 @@ public final class Supervisor {
     private static final DateTimeFormatter JOB_TIME = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
     private static final Duration WAIT_SLICE = Duration.ofMillis(200);
 
-    /** 바뀌는 것은 승인({@code approved}) 하나뿐이다 — {@link #approve}. */
+    /** 승인({@link #approve})과 설정 API({@link #reconfigure})가 바꾼다 — 루프에서만. */
     volatile AppConfig cfg;
-    final AppLayout layout;
+    /** {@code jar.name}·{@code jar.path} 가 바뀌면 새로 만든다({@code home} 은 바뀌지 않는다). */
+    volatile AppLayout layout;
     private final Peers peers;
     private final Duration tick;
     private final ZoneId zone;
@@ -113,6 +114,10 @@ public final class Supervisor {
     private volatile Map<String, String> lastResult = Map.of();
     private volatile Instant lastManualCheck = Instant.EPOCH;
     private volatile boolean cancelRequested;
+    /** 업데이트 소스가 바뀔 때마다 늘린다 — 그 전에 시작한 확인의 결과를 버린다. */
+    private int sourceGeneration;
+    /** 지금 프로세스를 띄울 때의 실행 설정 지문({@link LaunchHashes}). 런처가 띄우지 않은 프로세스면 비어 있다. */
+    private volatile Map<String, String> launchHashes = Map.of();
     private final List<CompletableFuture<Void>> checkWaiters = new ArrayList<>();
 
     Supervisor(AppConfig cfg, Peers peers, Duration tick, ZoneId zone, String appToken) {
@@ -269,6 +274,7 @@ public final class Supervisor {
         Optional<AppProcess> adopted = ProcessControl.adopt(pid, st.get("startInstant"), log);
         if (adopted.isPresent()) {
             proc = adopted.get();
+            launchHashes = LaunchHashes.fromState(st);
             startedAt = Instant.now();
             nextHealthAt = Instant.now();
             state = AppState.STARTING;
@@ -783,6 +789,7 @@ public final class Supervisor {
         String token = appToken;
         proc = ProcessControl.start(cfg, jar, layout.logsDir(), launcherEnv(token), peers.logKeepDays(),
                 peers.inheritedEnvToDrop());
+        launchHashes = LaunchHashes.of(cfg, jar);
         runningToken = token;
         startedAt = Instant.now();
     }
@@ -815,22 +822,33 @@ public final class Supervisor {
     private void startCheck() {
         checking = true;
         scheduleNextCheck();
-        Thread.ofVirtual().name("check-" + cfg.id()).start(() -> {
+        int generation = sourceGeneration;
+        AppConfig c = cfg;
+        Thread.ofVirtual().name("check-" + c.id()).start(() -> {
             Release found = null;
             String error = null;
             try {
-                found = UpdateSource.of(cfg).latest().orElse(null);
+                found = UpdateSource.of(c).latest().orElse(null);
             } catch (IOException | RuntimeException e) {
                 error = e.getMessage() == null ? e.toString() : e.getMessage();
             }
             Release r = found;
             String err = error;
-            submit(() -> finishCheck(r, err));
+            submit(() -> finishCheck(r, err, generation));
         });
     }
 
-    private void finishCheck(Release found, String error) {
+    private void finishCheck(Release found, String error, int generation) {
         checking = false;
+        if (generation != sourceGeneration) {
+            // 확인하는 사이 업데이트 소스가 바뀌었다 — 옛 소스의 결과는 버리고 새 소스로 다시 확인한다(기다리는 쪽은 그 결과를 받는다)
+            if (cfg.updatable()) startCheck();
+            else {
+                checkWaiters.forEach(w -> w.complete(null));
+                checkWaiters.clear();
+            }
+            return;
+        }
         checkedAt = Instant.now();
         checkError = error;
         if (error == null) latest = found;
@@ -1316,6 +1334,7 @@ public final class Supervisor {
         s.put("log", p == null || p.logFile() == null ? "" : p.logFile().toString());
         s.put("desired", desiredStopped ? "stopped" : "running");
         s.put("state", state.lower());
+        if (p != null) launchHashes.forEach((k, v) -> s.put(LaunchHashes.PREFIX + k, v));
         try {
             s.put("version", displayVersion());
             layout.writeState(s);
@@ -1359,7 +1378,11 @@ public final class Supervisor {
         m.put("waitingFor", state == AppState.WAITING ? waitingFor : List.of());
         m.put("updateSource", cfg.update().source().name().toLowerCase());
         m.put("updateAvailable", cfg.updatable() && available());
+        Release lr = latest;
+        m.put("latestVersion", cfg.updatable() && lr != null ? lr.version().toString() : null);
         m.put("updating", busy);
+        List<String> rn = restartNeeded();
+        m.put("restartNeeded", detail ? rn : (Object) !rn.isEmpty());
         if (detail) {
             m.put("home", layout.home().toString());
             m.put("crashesInWindow", crashes.size());
@@ -1458,6 +1481,7 @@ public final class Supervisor {
         appToken = token;
         runningToken = token;
         proc = p.get();
+        launchHashes = Map.of();     // 런처가 띄우지 않았다 — 무엇으로 떴는지 모른다
         desiredStopped = false;
         crashes.clear();
         restartAt = null;
@@ -1473,6 +1497,72 @@ public final class Supervisor {
     void approve(AppConfig approved) {
         this.cfg = approved;
         if (state == AppState.OFFLINE && reason.startsWith("not approved")) reason = "approved - start it or wait for the app to announce itself";
+    }
+
+    // ═════════════════════════ 설정 API (DESIGN §9.7) ═════════════════════════
+
+    /**
+     * 설정을 바꿔 끼운다(파일은 AppManager 가 쓴다). 반영 시점은 키마다 다르다 — 상태 확인·재시작·선후 관계 규칙은 루프가 늘 {@link #cfg} 를 읽으므로
+     * 바로, 실행 키는 다음 시작부터, 정지 확인·백업·hook 은 다음 업데이트부터. 업데이트 소스가 바뀌면 마지막 확인 결과를 지우고 다시 확인하고,
+     * 확인 주기가 바뀌면 다음 확인 시각을 다시 센다. 루프에서.
+     *
+     * @return 바꿨으면 null, 아니면 사유(업데이트 중)
+     */
+    String reconfigure(AppConfig next) {
+        if (busy) return "updating";
+        AppConfig prev = cfg;
+        cfg = next;
+        if (!prev.run().jarName().equals(next.run().jarName()) || !java.util.Objects.equals(prev.run().jarPath(), next.run().jarPath())) {
+            layout = new AppLayout(next);
+        }
+        boolean sourceChanged = !sameSource(prev.update(), next.update());
+        if (sourceChanged) {
+            sourceGeneration++;
+            latest = null;
+            checkError = null;
+            checkedAt = null;
+        }
+        if (!next.updatable()) {
+            nextCheckAt = null;
+        } else if (sourceChanged) {
+            nextCheckAt = Instant.now();                 // 다음 틱에 새 소스로 확인한다(진행 중인 확인이 있으면 그것이 다시 확인한다)
+        } else if (!prev.update().check().equals(next.update().check())) {
+            scheduleNextCheck();
+        }
+        return null;
+    }
+
+    /** 확인 결과를 바꾸는 업데이트 소스 설정이 같은가 — 주기·적용 방식·보관 개수·크기 한도는 결과와 관계없다. */
+    private static boolean sameSource(AppConfig.Update a, AppConfig.Update b) {
+        return a.source() == b.source() && a.githubRepo().equals(b.githubRepo()) && a.githubAsset().equals(b.githubAsset())
+                && a.githubTokenEnv().equals(b.githubTokenEnv()) && java.util.Objects.equals(a.githubApiBase(), b.githubApiBase())
+                && a.githubDownloadHosts().equals(b.githubDownloadHosts()) && java.util.Objects.equals(a.folder(), b.folder())
+                && a.folderAsset().equals(b.folderAsset()) && a.verifyBuildInfo() == b.verifyBuildInfo()
+                && java.util.Objects.equals(a.signatureKey(), b.signatureKey());
+    }
+
+    /**
+     * 돌고 있는 프로세스가 지금 설정과 다른 실행 설정으로 떴으면 그 키들 — 멈춰 있거나, 원격 앱이거나, 런처가 띄우지 않은 프로세스면 빈 목록.
+     * 어느 스레드에서나.
+     */
+    List<String> restartNeeded() {
+        return restartNeeded(cfg, layout);
+    }
+
+    /** 설정을 {@code c} 로 바꾸면 재시작이 필요할 키들 — 설정 API 의 {@code dryRun}. */
+    List<String> restartNeededWith(AppConfig c) {
+        return restartNeeded(c, new AppLayout(c));
+    }
+
+    private List<String> restartNeeded(AppConfig c, AppLayout l) {
+        AppProcess p = proc;
+        Map<String, String> launched = launchHashes;
+        if (c.remote() || p == null || !p.alive() || launched.isEmpty()) return List.of();
+        try {
+            return LaunchHashes.differ(launched, LaunchHashes.of(c, l.runJar().orElse(null)));
+        } catch (IOException e) {
+            return List.of();
+        }
     }
 
     // ═════════════════════════ 작은 도우미 ═════════════════════════

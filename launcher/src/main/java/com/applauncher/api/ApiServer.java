@@ -1,8 +1,10 @@
 package com.applauncher.api;
 
 import com.applauncher.config.AppConfig;
+import com.applauncher.config.LauncherSettings;
 import com.applauncher.supervisor.AppManager;
 import com.applauncher.supervisor.OpResult;
+import com.applauncher.util.Durations;
 import com.applauncher.util.Json;
 import com.applauncher.util.Log;
 import com.applauncher.util.Tokens;
@@ -118,11 +120,7 @@ public final class ApiServer {
         switch (seg.size()) {
             case 1 -> {
                 if (method.equals("GET") && seg.get(0).equals("launcher")) {
-                    Map<String, Object> m = new LinkedHashMap<>();
-                    m.put("version", version);
-                    m.put("startedAt", startedAt.toString());
-                    m.put("configErrors", manager.configErrors());
-                    send(ex, 200, m);
+                    send(ex, 200, launcherInfo());
                     return;
                 }
                 if (method.equals("GET") && seg.get(0).equals("apps")) {
@@ -195,6 +193,16 @@ public final class ApiServer {
                     logs(ex, id, q);
                     return;
                 }
+                if (seg.get(0).equals("apps") && seg.get(2).equals("config")) {
+                    if (method.equals("GET")) {
+                        op(ex, () -> manager.configView(id));
+                        return;
+                    }
+                    if (method.equals("PUT")) {
+                        putConfig(ex, id, q);
+                        return;
+                    }
+                }
             }
             case 4 -> {
                 if (seg.get(0).equals("apps") && seg.get(2).equals("update") && method.equals("POST")) {
@@ -243,6 +251,75 @@ public final class ApiServer {
 
     /** 등록 요청 본문의 상한. */
     static final int MAX_REGISTER_BYTES = 64 * 1024;
+    /** 설정 변경 요청 본문의 상한. */
+    static final int MAX_CONFIG_BYTES = 64 * 1024;
+    /** 로그에 적는 {@code X-Launcher-Actor} 의 길이 상한. */
+    static final int MAX_ACTOR_CHARS = 100;
+
+    /** {@code GET /launcher} — 런처 버전·설정 요약과, 이 런처가 갖춘 기능({@code features}: 콘솔이 버전 비교 대신 본다, DESIGN §9.7). */
+    private Map<String, Object> launcherInfo() {
+        LauncherSettings st = manager.settings();
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("version", version);
+        m.put("startedAt", startedAt.toString());
+        m.put("configErrors", manager.configErrors());
+        m.put("home", st.home().toAbsolutePath().normalize().toString());
+        Map<String, Object> api = new LinkedHashMap<>();
+        api.put("bind", st.apiBind());
+        api.put("port", server == null ? st.apiPort() : server.getAddress().getPort());
+        m.put("api", api);
+        Map<String, Object> reg = new LinkedHashMap<>();
+        reg.put("enabled", st.registerEnabled());
+        reg.put("remote", st.registerRemote());
+        m.put("register", reg);
+        Map<String, Object> mon = new LinkedHashMap<>();
+        mon.put("interval", Durations.format(st.monitor().interval()));
+        mon.put("failureThreshold", st.monitor().failureThreshold());
+        mon.put("updateCheck", st.monitor().updateCheck());
+        m.put("monitor", mon);
+        m.put("timeZone", st.timeZone().getId());
+        m.put("features", List.of("config-api"));
+        return m;
+    }
+
+    /**
+     * {@code PUT /apps/{id}/config[?dryRun=true]} — 본문은 JSON({@code {"set":{..},"remove":[..]}}), {@code If-Match} 필수. 브라우저에서 온 요청
+     * ({@code Origin})은 받지 않는다 — 콘솔은 서버에서 부른다.
+     */
+    private void putConfig(HttpExchange ex, String id, Map<String, String> q) throws IOException {
+        if (ex.getRequestHeaders().getFirst("Origin") != null) {
+            send(ex, 403, Map.of("code", "browser", "message", "configuration changes from a web page are not taken"));
+            return;
+        }
+        String type = ex.getRequestHeaders().getFirst("Content-Type");
+        if (type == null || !type.strip().toLowerCase(java.util.Locale.ROOT).startsWith("application/json")) {
+            send(ex, 415, Map.of("code", "unsupported-media-type", "message", "Content-Type must be application/json"));
+            return;
+        }
+        byte[] raw;
+        try (InputStream in = ex.getRequestBody()) {
+            raw = in.readNBytes(MAX_CONFIG_BYTES + 1);
+        }
+        if (raw.length > MAX_CONFIG_BYTES) {
+            send(ex, 413, Map.of("code", "too-large", "message", "the change is larger than " + MAX_CONFIG_BYTES + " bytes"));
+            return;
+        }
+        Map<String, Object> body;
+        try {
+            body = raw.length == 0 ? Map.of() : Json.parseObject(new String(raw, StandardCharsets.UTF_8));
+        } catch (Json.JsonException e) {
+            send(ex, 400, Map.of("code", "bad-request", "message", "the body is not a JSON object"));
+            return;
+        }
+        String actor = ex.getRequestHeaders().getFirst("X-Launcher-Actor");
+        if (actor != null) {
+            actor = actor.replaceAll("[\\p{Cntrl}]", "").strip();
+            if (actor.length() > MAX_ACTOR_CHARS) actor = actor.substring(0, MAX_ACTOR_CHARS);
+            if (actor.isEmpty()) actor = null;
+        }
+        String a = actor;
+        op(ex, () -> manager.updateConfig(id, ex.getRequestHeaders().getFirst("If-Match"), body, "true".equals(q.get("dryRun")), a));
+    }
 
     /**
      * {@code POST /register} — 브라우저에서 온 요청({@code Origin} 헤더)과 JSON 이 아닌 본문은 받지 않는다: JSON 본문은 브라우저가 CORS 사전 요청을

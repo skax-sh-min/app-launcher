@@ -32,6 +32,11 @@ public final class ConfFile {
         return parse(Files.readAllLines(file, StandardCharsets.UTF_8), true);
     }
 
+    /** 설정 파일 내용(글자)을 읽는다 — {@link #readConfig} 와 같은 규칙. 설정 API 가 고친 내용을 쓰기 전에 검증할 때. */
+    public static Map<String, String> parseConfig(String text) {
+        return parse(text.lines().toList(), true);
+    }
+
     /** 런처가 쓴 상태 파일 읽기 — 값 뒤 주석을 해석하지 않는다(값에 {@code " #"} 가 있어도 그대로). 없으면 빈 맵. */
     public static Map<String, String> readState(Path file) throws IOException {
         if (!Files.isRegularFile(file)) return new LinkedHashMap<>();

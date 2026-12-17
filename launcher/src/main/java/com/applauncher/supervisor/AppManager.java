@@ -44,13 +44,17 @@ public final class AppManager implements Peers {
     private volatile Map<String, Supervisor> sups = new LinkedHashMap<>();
     private final Object addLock = new Object();
     private final Registrar registrar;
+    private final ConfigEditor configEditor;
     private final List<FileLock> locks = new ArrayList<>();
     private final List<FileChannel> channels = new ArrayList<>();
     private final Map<String, String> appTokens = new ConcurrentHashMap<>();   // API 스레드가 읽고 rotate 가 쓴다
     private final Map<String, Instant> lastAppRestart = new LinkedHashMap<>();
     private volatile String apiUrl;
-    /** 모든 앱의 {@code update.github.token-env} — 런처는 이 이름의 변수로 GitHub 를 부르지만, 어느 앱 · hook 에도 물려주지 않는다. */
-    private final Set<String> inheritedEnvToDrop;
+    /**
+     * 모든 앱의 {@code update.github.token-env} — 런처는 이 이름의 변수로 GitHub 를 부르지만, 어느 앱 · hook 에도 물려주지 않는다. 설정 API 가
+     * 이름을 바꿔도 옛 이름은 남긴다(한 번 토큰 이름이었던 변수는 계속 막는다).
+     */
+    private volatile Set<String> inheritedEnvToDrop;
 
     public AppManager(LauncherSettings settings, AppSet set) {
         this.settings = settings;
@@ -58,6 +62,7 @@ public final class AppManager implements Peers {
         this.inheritedEnvToDrop = Set.copyOf(set.apps().values().stream().map(c -> c.update().githubTokenEnv())
                 .filter(n -> n != null && !n.isBlank()).toList());
         this.registrar = new Registrar(this, settings);
+        this.configEditor = new ConfigEditor(this, settings);
     }
 
     // ═════════════════════════ 기동 · 종료 ═════════════════════════
@@ -66,6 +71,7 @@ public final class AppManager implements Peers {
     public void open() {
         for (AppConfig cfg : set.apps().values()) {
             sups.put(cfg.id(), prepare(cfg));
+            configEditor.remember(cfg.id());
         }
         set.errors().forEach((id, why) -> Log.error(id, "not registered - " + why));
         set.warnings().forEach((id, ws) -> ws.forEach(w -> Log.warn(id, w)));
@@ -124,9 +130,52 @@ public final class AppManager implements Peers {
             set = set.plus(cfg, warnings);
             sups = next;
             warnings.forEach(w -> Log.warn(cfg.id(), w));
+            configEditor.remember(cfg.id());
             s.startLoop();
             return s;
         }
+    }
+
+    // ═════════════════════════ 설정 API (DESIGN §9.7) ═════════════════════════
+
+    /** {@code GET /apps/{id}/config}. */
+    public OpResult configView(String id) {
+        return configEditor.view(id);
+    }
+
+    /** {@code PUT /apps/{id}/config} — 자동 등록·승인과 같은 잠금으로 한 줄로 세운다. */
+    public OpResult updateConfig(String id, String ifMatch, Map<String, Object> body, boolean dryRun, String actor) {
+        synchronized (addLock) {
+            return configEditor.update(id, ifMatch, body, dryRun, actor);
+        }
+    }
+
+    AppSet appSet() {
+        return set;
+    }
+
+    /**
+     * 설정 API 가 검증한 새 묶음으로 바꿔 끼운다 — supervisor 순서도 새 시작 순서로. {@code added} 가 있으면(설정 오류였던 앱) 잠금·토큰·
+     * supervisor 를 만들고 루프를 시작한다(띄우지는 않는다). {@link #addLock} 을 쥔 요청이 부른다 — 앱의 루프 안에서 불리기도 하므로 여기서 잠그지 않는다.
+     */
+    void swapSet(AppSet next, AppConfig added) {
+        Map<String, Supervisor> cur = sups;
+        Supervisor fresh = added == null ? null : prepare(added);
+        Map<String, Supervisor> ordered = new LinkedHashMap<>();
+        for (String id : next.apps().keySet()) {
+            Supervisor x = fresh != null && id.equals(added.id()) ? fresh : cur.get(id);
+            if (x != null) ordered.put(id, x);
+        }
+        cur.forEach(ordered::putIfAbsent);
+        Set<String> drop = new java.util.HashSet<>(inheritedEnvToDrop);
+        next.apps().values().forEach(c -> {
+            String n = c.update().githubTokenEnv();
+            if (n != null && !n.isBlank()) drop.add(n);
+        });
+        inheritedEnvToDrop = Set.copyOf(drop);
+        set = next;
+        sups = ordered;
+        if (fresh != null) fresh.startLoop();
     }
 
     Supervisor supervisor(String id) {
@@ -141,7 +190,8 @@ public final class AppManager implements Peers {
         return set.errors().containsKey(id);
     }
 
-    LauncherSettings settings() {
+    /** 런처 설정 — {@code GET /launcher} 가 보인다. */
+    public LauncherSettings settings() {
         return settings;
     }
 
@@ -202,6 +252,12 @@ public final class AppManager implements Peers {
      * 승인 — 앱 설정의 {@code approved} 한 줄을 {@code true} 로 바꿔 쓰고(임시 파일 → 원자적 이동) 바로 반영한다. 다른 줄은 건드리지 않는다.
      */
     public OpResult approve(String id) {
+        synchronized (addLock) {      // 설정 API 와 같은 파일을 쓴다 — 한 줄로 세운다
+            return approveLocked(id);
+        }
+    }
+
+    private OpResult approveLocked(String id) {
         Supervisor s = sups.get(id);
         if (s == null) return OpResult.error(404, "unknown-app", "no app named " + id);
         if (s.cfg.remote()) return OpResult.error(409, "remote-app", id + " runs on another PC - there is nothing to approve");
@@ -222,6 +278,7 @@ public final class AppManager implements Peers {
             java.nio.file.Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
             Files.writeString(tmp, String.join("\n", lines) + "\n", java.nio.charset.StandardCharsets.UTF_8);
             com.applauncher.util.ConfFile.moveReplacing(tmp, file);
+            configEditor.remember(id);
         } catch (IOException e) {
             return OpResult.error(500, "io", "cannot update " + file + ": " + e.getMessage());
         }
