@@ -208,8 +208,14 @@ class AppLauncherAutoConfigurationTest {
     void closingTheReadyContextAnnouncesTheShutdownOnce() throws Exception {
         try (com.applauncher.client.LifecycleTestLauncher launcher = new com.applauncher.client.LifecycleTestLauncher()) {
             lifecycleRunner(launcher).run(ctx -> {
-                assertThat(ctx).hasSingleBean(com.applauncher.client.LauncherLifecycle.class).hasSingleBean(LauncherLifecycleNotifier.class);
+                assertThat(ctx).hasSingleBean(com.applauncher.client.LauncherLifecycle.class).hasSingleBean(LauncherLifecycleNotifier.class)
+                        .hasSingleBean(com.applauncher.client.LauncherConnection.class);
+                com.applauncher.client.LauncherConnection connection = ctx.getBean(com.applauncher.client.LauncherConnection.class);
+                assertThat(connection.status().state()).isEqualTo(com.applauncher.client.LauncherConnection.State.NOT_READY);
                 ready(ctx);
+                // 런처가 띄운 앱(주소·토큰이 있다) — 접속할 일이 없다
+                assertThat(connection.status().state()).isEqualTo(com.applauncher.client.LauncherConnection.State.MANAGED);
+                assertThat(connection.status().canConnect()).isFalse();
                 assertThat(launcher.requests()).isEmpty();
             });
             assertThat(launcher.requests()).hasSize(1);

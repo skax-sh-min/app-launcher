@@ -96,12 +96,15 @@ class RegistrationTest {
             RegistrationSettings s = new RegistrationSettings(true, "127.0.0.1", busy.getAddress().getPort(), "demo", "", List.of(), "", "",
                     "manual", Duration.ofMillis(20), 3);
             AtomicReference<LauncherRegistration.Result> answer = new AtomicReference<>();
+            LauncherConnection c = new LauncherConnection();
             long t0 = System.nanoTime();
-            assertFalse(new LauncherRegistration(s, urls(), List.of()).loop(answer::set));
+            c.begin(new LauncherRegistration(s, urls(), List.of()), answer::set).join(10_000);
             long ms = (System.nanoTime() - t0) / 1_000_000;
             assertEquals(3, asked.get());
             assertNull(answer.get(), "no answer is handed over");
             assertTrue(ms >= 60, "waited 20ms then 40ms, took " + ms + "ms");
+            assertEquals(LauncherConnection.State.NO_LAUNCHER, c.status().state());
+            assertEquals(3, c.status().attempts());
         } finally {
             busy.stop(0);
         }

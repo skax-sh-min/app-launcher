@@ -2,6 +2,7 @@ package com.applauncher.spring;
 
 import com.applauncher.client.Hosts;
 import com.applauncher.client.LauncherClient;
+import com.applauncher.client.LauncherConnection;
 import com.applauncher.client.LauncherLifecycle;
 import com.applauncher.client.LauncherRegistration;
 import com.applauncher.client.LauncherRequestGuard;
@@ -33,16 +34,19 @@ public class LauncherAutoRegistration implements ApplicationListener<Application
     private final Environment env;
     /** 등록하면 종료 예고도 그 런처로 보낸다(DESIGN §9.8). 없을 수 있다. */
     private final LauncherLifecycle lifecycle;
-    private volatile Thread worker;
+    /** 진행과 결과 — 앱 화면의 [런처 접속] 버튼이 이것으로 지금 다시 묻는다(DESIGN §9.8.7). */
+    private final LauncherConnection connection;
+    private final java.util.concurrent.atomic.AtomicBoolean started = new java.util.concurrent.atomic.AtomicBoolean();
     private volatile String launcherUrl = "";
 
     public LauncherAutoRegistration(RegistrationSettings registration, LauncherSettings settings, LauncherClient client,
                                     LauncherRequestGuard guard, AppLauncherProperties props, Environment env) {
-        this(registration, settings, client, guard, props, env, null);
+        this(registration, settings, client, guard, props, env, null, new LauncherConnection());
     }
 
     public LauncherAutoRegistration(RegistrationSettings registration, LauncherSettings settings, LauncherClient client,
-                                    LauncherRequestGuard guard, AppLauncherProperties props, Environment env, LauncherLifecycle lifecycle) {
+                                    LauncherRequestGuard guard, AppLauncherProperties props, Environment env, LauncherLifecycle lifecycle,
+                                    LauncherConnection connection) {
         this.registration = registration;
         this.settings = settings;
         this.client = client;
@@ -50,22 +54,31 @@ public class LauncherAutoRegistration implements ApplicationListener<Application
         this.props = props;
         this.env = env;
         this.lifecycle = lifecycle;
+        this.connection = connection;
     }
 
     @Override
     public void onApplicationEvent(ApplicationReadyEvent event) {
-        if (worker != null || !settings.enabled()) return;
-        if (!settings.token().isEmpty() || !settings.url().isEmpty()) return;   // 런처가 띄운 앱 — 이미 등록돼 있다
+        if (!started.compareAndSet(false, true)) return;
+        if (!settings.enabled()) {
+            connection.markOff("turned off (app-launcher.enabled=false)");
+            return;
+        }
+        if (!settings.token().isEmpty() || !settings.url().isEmpty()) {
+            connection.markManaged("started by the launcher");                  // 런처가 띄운 앱 — 이미 등록돼 있다
+            return;
+        }
         LauncherRegistration.Urls urls = urls();
         LauncherRegistration r = new LauncherRegistration(registration, urls, List.of(event.getArgs()));
         String address = env.getProperty("server.address", "").strip();
         if (!r.remote() && !address.isEmpty() && Hosts.literal(address).map(a -> !a.isLoopbackAddress() && !a.isAnyLocalAddress()).orElse(false)) {
             // 이 PC 의 특정 주소에만 열려 있다 — 런처의 정지 확인·종료 요청은 127.0.0.1 로 가므로 닿지 않는다(DESIGN §4.3)
             LOG.log(Level.INFO, "[app-launcher] not registering: server.address={0} - the launcher calls the app on 127.0.0.1", address);
+            connection.markOff("server.address=" + address + " - the launcher calls the app on 127.0.0.1");
             return;
         }
         launcherUrl = r.launcherUrl();
-        worker = r.start(this::accept);
+        connection.begin(r, this::accept);
     }
 
     /** 런처의 답 — 받아들였으면 토큰과 주소를 쓴다. */

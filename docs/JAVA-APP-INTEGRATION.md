@@ -215,7 +215,51 @@ app-launcher.register.retry-attempts=5    # 처음 요청 포함 최대 횟수. 
   "런처로 실행되지 않음"으로 보인다.
 - 결과는 앱 로그의 `[app-launcher]` 줄에 남는다. 운영 절차·제약·거절 사유는 [설치·운영 가이드 7절](INSTALLATION.md)을 본다.
 
-### 3.5 종료 예고
+### 3.5 런처 접속 버튼
+
+자동 등록은 약 15분(5회)에서 그만둔다. 그보다 늦게 뜬 런처나, 거절(`id-taken` 등)의 원인을 고친 뒤에는 앱을 재시작하지 않고
+관리 화면의 [런처 접속] 버튼으로 다시 등록한다. 스타터가 `LauncherConnection` 빈을 주므로 앱은 버튼과 상태 표시만 만든다
+(업데이트 카드와 같이 관리자 전용 + CSRF, 런처 호출은 앱 서버에서만). 보내는 것은 자동 등록과 같은 요청 하나다.
+
+```java
+import com.applauncher.client.LauncherConnection;
+import java.time.Duration;
+import org.springframework.stereotype.Service;
+
+@Service
+final class LauncherConnectService {
+    private final LauncherConnection connection;
+
+    LauncherConnectService(LauncherConnection connection) {
+        this.connection = connection;
+    }
+
+    LauncherConnection.Status status() {
+        return connection.status();               // 화면: state · message · canConnect()
+    }
+
+    LauncherConnection.Status connect() {
+        return connection.connect(Duration.ofSeconds(10));   // 지금 한 번 묻고 최대 10초 기다린다
+    }
+}
+```
+
+| `state` | 화면에서의 의미 | 버튼 (`canConnect()`) |
+|---|---|---|
+| `NOT_READY` | 앱이 아직 준비되지 않음 | 끔 |
+| `MANAGED` | 런처가 띄운 앱 — 이미 연결됨 | 끔 |
+| `OFF` | 자동 등록을 하지 않음. `message` 가 사유(꺼짐, `java -jar` 아님 등) | 끔 |
+| `CONNECTING` | 묻는 중이거나 다음 재시도를 기다림(`nextAttemptAt`) | 켬 — 기다리지 않고 지금 묻는다 |
+| `CONNECTED` | 런처가 이 앱을 감시함 | 끔 |
+| `KNOWN` | 런처가 이 id 를 알지만 이 프로세스는 감시하지 않음(운영자가 쓴 설정) | 켬 |
+| `REFUSED` | 런처가 거절함. `code`·`message` 를 운영자에게 보인다 | 켬 — 원인을 고친 뒤 |
+| `NO_LAUNCHER` | 런처가 답하지 않아 그만둠 | 켬 — 런처를 띄운 뒤 |
+
+- `connect()` 는 한 번만 묻는다(다시 5회 재시도를 시작하지 않는다). 여러 번 눌러도 요청은 겹치지 않는다.
+- `wait` 안에 답이 없으면 `CONNECTING` 으로 돌아온다 — 화면은 `status()` 를 다시 읽는다. 앱의 요청 제한 시간은 `wait` 보다 길게.
+- 받아들여지면 토큰이 엔드포인트 보호·`LauncherClient`·종료 예고에 바로 쓰인다(자동 등록과 같다).
+
+### 3.6 종료 예고
 
 앱이 **스스로** 끝날 때(창 닫기, Ctrl+C, SIGTERM, `System.exit`) 스타터가 런처에 종료를 미리 알린다
 (`POST /apps/{id}/lifecycle`, [설계 문서](DESIGN.md) §9.8). 그러면 런처는 이 종료를 크래시로 세지 않고 `STOPPED` 로 둔다 —
@@ -330,6 +374,7 @@ LauncherClient.Status status = launcher.status();
 자동 등록은 `LauncherRegistration` 으로 한다. 설정은 환경변수(3.4 의 괄호 안 이름)에서 읽고, URL 과 앱 인자는 앱이 넘긴다.
 
 ```java
+import com.applauncher.client.LauncherConnection;
 import com.applauncher.client.LauncherRegistration;
 import com.applauncher.client.RegistrationSettings;
 
@@ -337,16 +382,18 @@ RegistrationSettings rs = RegistrationSettings.fromEnvironment("my-tool");      
 LauncherRegistration registration = new LauncherRegistration(rs,
         new LauncherRegistration.Urls("http://127.0.0.1:9000/health", null, "http://127.0.0.1:9000/shutdown"),
         java.util.List.of(args));
-registration.start(result -> {                                                   // 백그라운드 — 런처가 답하면 한 번
+LauncherConnection connection = new LauncherConnection();
+connection.begin(registration, result -> {                                       // 백그라운드 — 런처가 답할 때마다
     if (result.accepted()) {
         guard.useRegistration(result.token(), result.remote() ? rs.host() : null);
         launcher.useRegistration(result.apiUrl(), result.token(), result.appId());
         lifecycle.useRegistration(registration.launcherUrl(), result.token(), result.appId());
     }
 });
+// 관리 화면의 [런처 접속] 버튼(3.5): connection.connect(java.time.Duration.ofSeconds(10))
 ```
 
-종료 예고(3.5)는 `LauncherLifecycle` 로 한다. 앱이 요청을 받을 준비가 된 뒤 `install()` 을 한 번 부르면 JVM 종료 hook 에서 보낸다.
+종료 예고(3.6)는 `LauncherLifecycle` 로 한다. 앱이 요청을 받을 준비가 된 뒤 `install()` 을 한 번 부르면 JVM 종료 hook 에서 보낸다.
 런처의 종료 요청(`/shutdown`)을 처리하는 코드에서는 종료를 시작하기 전에 `launcherRequestedShutdown()` 을 부른다(런처가 이미 안다).
 
 ```java
