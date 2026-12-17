@@ -72,6 +72,42 @@ class RegistrationTest {
     }
 
     @Test
+    void retriesDoubleTheWaitAndStopAfterFiveAttempts() {
+        RegistrationSettings d = RegistrationSettings.resolve(null, null, 0, null, null, null, null, null, null, null, Map.of());
+        assertEquals(5, d.retryAttempts());
+        assertEquals(List.of(Duration.ofMinutes(1), Duration.ofMinutes(2), Duration.ofMinutes(4), Duration.ofMinutes(8)), d.retryDelays());
+        RegistrationSettings once = RegistrationSettings.resolve(null, null, 0, null, null, null, null, null, null, Duration.ofSeconds(10), 1, Map.of());
+        assertEquals(List.of(), once.retryDelays(), "1 means: ask once, never again");
+        assertEquals(5, RegistrationSettings.resolve(null, null, 0, null, null, null, null, null, null, null, -3, Map.of()).retryAttempts());
+    }
+
+    @Test
+    void givesUpWhenNoLauncherAnswers() throws Exception {
+        loopbackIsAnotherPc();
+        java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger();
+        HttpServer busy = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 4);
+        busy.createContext("/register", ex -> {
+            asked.incrementAndGet();
+            ex.sendResponseHeaders(503, -1);                 // 받을 수 없다 — 연결 실패와 같이 센다
+            ex.close();
+        });
+        busy.start();
+        try {
+            RegistrationSettings s = new RegistrationSettings(true, "127.0.0.1", busy.getAddress().getPort(), "demo", "", List.of(), "", "",
+                    "manual", Duration.ofMillis(20), 3);
+            AtomicReference<LauncherRegistration.Result> answer = new AtomicReference<>();
+            long t0 = System.nanoTime();
+            assertFalse(new LauncherRegistration(s, urls(), List.of()).loop(answer::set));
+            long ms = (System.nanoTime() - t0) / 1_000_000;
+            assertEquals(3, asked.get());
+            assertNull(answer.get(), "no answer is handed over");
+            assertTrue(ms >= 60, "waited 20ms then 40ms, took " + ms + "ms");
+        } finally {
+            busy.stop(0);
+        }
+    }
+
+    @Test
     void springApplicationNamesBecomeAppIds() {
         assertEquals("rag-agent", RegistrationSettings.normalizeId("RAG_Agent"));
         assertEquals("my-app-v2", RegistrationSettings.normalizeId(" -My App v2"));

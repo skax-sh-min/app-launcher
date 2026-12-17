@@ -119,6 +119,18 @@ public final class LauncherHarness implements AutoCloseable {
         return new Res(r.statusCode(), body instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of("value", body));
     }
 
+    /** 주어진 토큰(null 이면 없음)으로 JSON 본문을 보낸다 — 앱이 보내는 요청. */
+    @SuppressWarnings("unchecked")
+    public Res sendAs(String token, String method, String path, String json) throws Exception {
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + svc.port() + path))
+                .timeout(Duration.ofSeconds(60)).method(method, HttpRequest.BodyPublishers.ofString(json))
+                .header("Content-Type", "application/json");
+        if (token != null) b.header("Authorization", "Bearer " + token);
+        HttpResponse<String> r = http.send(b.build(), HttpResponse.BodyHandlers.ofString());
+        Object body = Json.parse(r.body());
+        return new Res(r.statusCode(), body instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of("value", body));
+    }
+
     public int port() {
         return svc.port();
     }

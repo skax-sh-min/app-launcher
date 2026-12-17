@@ -2,6 +2,7 @@ package com.applauncher.spring;
 
 import com.applauncher.client.Hosts;
 import com.applauncher.client.LauncherClient;
+import com.applauncher.client.LauncherLifecycle;
 import com.applauncher.client.LauncherRegistration;
 import com.applauncher.client.LauncherRequestGuard;
 import com.applauncher.client.LauncherSettings;
@@ -30,16 +31,25 @@ public class LauncherAutoRegistration implements ApplicationListener<Application
     private final LauncherRequestGuard guard;
     private final AppLauncherProperties props;
     private final Environment env;
+    /** 등록하면 종료 예고도 그 런처로 보낸다(DESIGN §9.8). 없을 수 있다. */
+    private final LauncherLifecycle lifecycle;
     private volatile Thread worker;
+    private volatile String launcherUrl = "";
 
     public LauncherAutoRegistration(RegistrationSettings registration, LauncherSettings settings, LauncherClient client,
                                     LauncherRequestGuard guard, AppLauncherProperties props, Environment env) {
+        this(registration, settings, client, guard, props, env, null);
+    }
+
+    public LauncherAutoRegistration(RegistrationSettings registration, LauncherSettings settings, LauncherClient client,
+                                    LauncherRequestGuard guard, AppLauncherProperties props, Environment env, LauncherLifecycle lifecycle) {
         this.registration = registration;
         this.settings = settings;
         this.client = client;
         this.guard = guard;
         this.props = props;
         this.env = env;
+        this.lifecycle = lifecycle;
     }
 
     @Override
@@ -54,6 +64,7 @@ public class LauncherAutoRegistration implements ApplicationListener<Application
             LOG.log(Level.INFO, "[app-launcher] not registering: server.address={0} - the launcher calls the app on 127.0.0.1", address);
             return;
         }
+        launcherUrl = r.launcherUrl();
         worker = r.start(this::accept);
     }
 
@@ -62,6 +73,8 @@ public class LauncherAutoRegistration implements ApplicationListener<Application
         if (!result.accepted()) return;
         guard.useRegistration(result.token(), result.remote() ? registration.host() : null);
         client.useRegistration(result.apiUrl(), result.token(), result.appId());
+        // 앱용 API 주소(apiUrl)는 앱용 API 를 쓰는 앱에만 온다 — 종료 예고는 등록한 런처 주소로
+        if (lifecycle != null && !launcherUrl.isEmpty()) lifecycle.useRegistration(launcherUrl, result.token(), result.appId());
     }
 
     private LauncherRegistration.Urls urls() {

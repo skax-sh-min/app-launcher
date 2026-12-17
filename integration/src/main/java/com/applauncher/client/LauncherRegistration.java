@@ -26,7 +26,8 @@ import java.util.logging.Logger;
 
 /**
  * 자동 등록 — 런처 밖에서 실행된 앱이 같은 PC(또는 같은 서브넷의 PC)의 런처에 스스로 등록한다(DESIGN §9.6). 감지는 따로 하지 않는다: 등록 요청에
- * 연결이 안 되면 런처가 없는 것이고, {@link RegistrationSettings#retryInterval()} 마다 다시 한다(PC 가 켜질 때 앱이 런처보다 먼저 뜰 수 있다).
+ * 연결이 안 되면 런처가 없는 것이고, 간격을 두 배씩 늘리며 다시 하다가({@link RegistrationSettings#retryDelays()} — 기본 1·2·4·8분) 그만둔다
+ * (PC 가 켜질 때 앱이 런처보다 먼저 뜰 수 있지만, 런처 없이 실행되는 앱도 있다).
  *
  * <ul>
  *   <li>런처가 같은 PC 면 {@code java -jar <jar 하나>} 로 실행됐을 때만 등록한다 — 런처는 그렇게만 다시 띄울 수 있다. pid · jar · java ·
@@ -174,8 +175,8 @@ public final class LauncherRegistration {
     }
 
     /**
-     * 백그라운드(데몬 스레드)에서 등록한다 — 런처가 없거나(연결 안 됨) 잠시 받을 수 없으면(429 · 5xx) 간격을 두고 다시 하고, 답을 받으면
-     * {@code onAnswer} 를 한 번 부르고 끝난다. 등록하지 않을 사유가 있으면 로그만 남기고 null.
+     * 백그라운드(데몬 스레드)에서 등록한다 — 런처가 없거나(연결 안 됨) 잠시 받을 수 없으면(429 · 5xx) 간격을 늘리며 정해진 횟수까지 다시 하고,
+     * 답을 받으면 {@code onAnswer} 를 한 번 부르고 끝난다. 끝내 답이 없으면 부르지 않고 끝난다. 등록하지 않을 사유가 있으면 로그만 남기고 null.
      */
     public Thread start(Consumer<Result> onAnswer) {
         String skip = skipReason();
@@ -189,38 +190,60 @@ public final class LauncherRegistration {
         return t;
     }
 
-    private void loop(Consumer<Result> onAnswer) {
+    /**
+     * 런처가 답할 때까지 — 연결이 안 되거나 잠시 받을 수 없으면(429 · 5xx) 간격을 두 배씩 늘리며 {@link RegistrationSettings#retryAttempts()} 번까지
+     * 보내고, 다 실패하면 그만둔다(런처 없이 실행되는 앱도 있다, DESIGN §9.6).
+     *
+     * @return 런처가 답했으면 true
+     */
+    boolean loop(Consumer<Result> onAnswer) {
         boolean missingLogged = false;
-        while (!Thread.currentThread().isInterrupted()) {
+        List<java.time.Duration> delays = settings.retryDelays();
+        for (int attempt = 0; attempt <= delays.size() && !Thread.currentThread().isInterrupted(); attempt++) {
+            if (attempt > 0) {
+                try {
+                    Thread.sleep(delays.get(attempt - 1).toMillis());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+            String retry = attempt < delays.size() ? "trying again in " + delays.get(attempt).toSeconds() + "s" : "giving up";
             try {
                 Result r = registerOnce();
                 if (r.status() == 429 || r.status() / 100 == 5) {
-                    LOG.log(Level.INFO, "[app-launcher] the launcher cannot take the registration now ({0}) - trying again", r.message());
+                    LOG.log(Level.INFO, "[app-launcher] the launcher cannot take the registration now ({0}) - {1}", new Object[] {r.message(), retry});
                 } else {
                     log(r);
                     onAnswer.accept(r);
-                    return;
+                    return true;
                 }
             } catch (IOException e) {
                 if (!missingLogged) {
-                    LOG.log(Level.INFO, "[app-launcher] no launcher at {0} ({1}) - trying again every {2}s",
-                            new Object[] {launcherUrl(), e.getClass().getSimpleName(), settings.retryInterval().toSeconds()});
+                    LOG.log(Level.INFO, "[app-launcher] no launcher at {0} ({1}) - trying {2} more time(s), waiting {3}",
+                            new Object[] {launcherUrl(), e.getClass().getSimpleName(), delays.size() - attempt, describe(delays.subList(attempt, delays.size()))});
                     missingLogged = true;
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                return;
+                return false;
             } catch (RuntimeException e) {
                 LOG.log(Level.WARNING, "[app-launcher] registration failed: {0}", e.toString());
-                return;
-            }
-            try {
-                Thread.sleep(settings.retryInterval().toMillis());
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
+                return false;
             }
         }
+        if (!Thread.currentThread().isInterrupted()) {
+            LOG.log(Level.INFO, "[app-launcher] no launcher answered after {0} attempt(s) - not registering; the app runs without a launcher"
+                    + " (restart the app to try again)", settings.retryAttempts());
+        }
+        return false;
+    }
+
+    private static String describe(List<java.time.Duration> delays) {
+        if (delays.isEmpty()) return "-";
+        List<String> s = new ArrayList<>();
+        for (java.time.Duration d : delays) s.add(d.toSeconds() + "s");
+        return String.join(", ", s);
     }
 
     private void log(Result r) {

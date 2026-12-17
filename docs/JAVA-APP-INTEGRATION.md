@@ -187,7 +187,8 @@ app-launcher.shutdown-delay-millis=300   # 종료 요청에 202를 보낸 뒤 �
 ### 3.4 런처에 자동 등록
 
 스타터는 앱이 준비되면(`ApplicationReadyEvent` — 웹 서버가 열린 뒤) 런처에 등록 요청(`POST /register`)을 보낸다. 런처가 띄운 앱
-(`LAUNCHER_APP_TOKEN`이 있는 앱)은 보내지 않는다. 연결이 안 되면 런처가 없는 것으로 보고 1분마다 다시 보낸다.
+(`LAUNCHER_APP_TOKEN`이 있는 앱)은 보내지 않는다. 연결이 안 되면 런처가 없는 것으로 보고 1·2·4·8분 뒤 다시 보내고, 처음 요청을
+포함해 5회째도 실패하면 그만둔다(런처 없이 실행되는 앱도 있으므로). 그 뒤에 뜬 런처에 등록하려면 앱을 다시 시작한다.
 
 ```properties
 # 비면 괄호의 환경변수, 그것도 없으면 기본값
@@ -199,7 +200,8 @@ app-launcher.register.env=            # APP_LAUNCHER_REGISTER_ENV — 런처가 
 app-launcher.register.github-repo=    # APP_LAUNCHER_GITHUB_REPO — 공개 저장소 owner/name. 있으면 업데이트 설정까지
 app-launcher.register.github-asset=   # APP_LAUNCHER_GITHUB_ASSET — 기본은 실행 중인 jar 이름의 버전을 {version}으로
 app-launcher.register.update-apply=   # APP_LAUNCHER_UPDATE_APPLY, 기본 manual (auto 면 승인 뒤 자동 적용)
-app-launcher.register.retry-interval=1m
+app-launcher.register.retry-interval=1m   # 첫 간격 — 다시 할 때마다 두 배
+app-launcher.register.retry-attempts=5    # 처음 요청 포함 최대 횟수. 다 실패하면 그만둔다
 # 앱 id: app-launcher.app-id → APP_LAUNCHER_APP_ID → spring.application.name(소문자, [a-z0-9-] 밖은 '-', 40자까지)
 ```
 
@@ -212,6 +214,21 @@ app-launcher.register.retry-interval=1m
   앱과 같다. 런처가 앱용 API 를 열지 않은 앱(업데이트 설정도 `app-api.allow-restart` 도 없는 앱)은 `LauncherClient` 가 계속
   "런처로 실행되지 않음"으로 보인다.
 - 결과는 앱 로그의 `[app-launcher]` 줄에 남는다. 운영 절차·제약·거절 사유는 [설치·운영 가이드 7절](INSTALLATION.md)을 본다.
+
+### 3.5 종료 예고
+
+앱이 **스스로** 끝날 때(창 닫기, Ctrl+C, SIGTERM, `System.exit`) 스타터가 런처에 종료를 미리 알린다
+(`POST /apps/{id}/lifecycle`, [설계 문서](DESIGN.md) §9.8). 그러면 런처는 이 종료를 크래시로 세지 않고 `STOPPED` 로 둔다 —
+사람이 일부러 끈 앱을 다시 띄우지 않고, 다른 PC 의 앱이 내려간 것도 수 초 안에 안다. 앱이 할 일은 없다.
+
+- 런처가 띄웠거나(토큰을 받은 앱) 스스로 등록한 앱만 보낸다. 준비(`ApplicationReadyEvent`) 전의 종료(기동 실패)와 런처가 요청한
+  종료는 보내지 않는다.
+- 한 번만, 다시 하지 않는다. 별도 데몬 스레드에서 보내고 종료는 **최대 2초**만 기다린다(연결 300ms). 실패해도 앱 종료는 그대로
+  진행되고 런처는 평소 감시로 알아챈다. 강제 종료·정전에는 보내지 못한다.
+- 런처 주소는 `LAUNCHER_API_URL`, 없으면 `LAUNCHER_LIFECYCLE_URL`(런처가 토큰을 넘기는 모든 앱에 준다). 스스로 등록한 앱은 등록한
+  런처 주소.
+- 끄기: `app-launcher.lifecycle.enabled=false` (환경변수 `APP_LAUNCHER_LIFECYCLE=false`).
+- 런처가 종료 코드를 아는 경우(런처가 띄운 프로세스) 종료 코드가 이긴다 — 0 이 아니면 예고가 있어도 크래시다.
 
 ## 4. 앱의 업데이트 화면 연결
 
@@ -324,8 +341,20 @@ registration.start(result -> {                                                  
     if (result.accepted()) {
         guard.useRegistration(result.token(), result.remote() ? rs.host() : null);
         launcher.useRegistration(result.apiUrl(), result.token(), result.appId());
+        lifecycle.useRegistration(registration.launcherUrl(), result.token(), result.appId());
     }
 });
+```
+
+종료 예고(3.5)는 `LauncherLifecycle` 로 한다. 앱이 요청을 받을 준비가 된 뒤 `install()` 을 한 번 부르면 JVM 종료 hook 에서 보낸다.
+런처의 종료 요청(`/shutdown`)을 처리하는 코드에서는 종료를 시작하기 전에 `launcherRequestedShutdown()` 을 부른다(런처가 이미 안다).
+
+```java
+import com.applauncher.client.LauncherLifecycle;
+
+LauncherLifecycle lifecycle = LauncherLifecycle.of(settings, null);   // null: APP_LAUNCHER_LIFECYCLE, 없으면 켜짐
+// ... 서버가 열린 뒤
+lifecycle.install();
 ```
 
 ## 6. 연동 확인 체크리스트

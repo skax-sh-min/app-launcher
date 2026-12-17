@@ -655,6 +655,42 @@ public final class AppManager implements Peers {
     }
 
     /**
+     * 생명주기 알림의 토큰이 그 앱의 것인가 — 앱용 API 를 쓰지 않는 앱도(정상 종료·정지 확인 때문에 토큰을 받은 앱) 자기 알림은 보낼 수 있다.
+     * 원격 앱의 조회 전용 토큰도 맞다(DESIGN §9.8).
+     */
+    public boolean lifecycleTokenValid(String id, String token) {
+        String want = appTokens.get(id);
+        return want != null && token != null && sups.containsKey(id) && Tokens.equal(want, token);
+    }
+
+    /** 앱이 기다리는 최대 시간(2초)보다 짧게 루프를 기다린다 — 넘으면 일은 루프에 남고 202 로 답한다. */
+    static final Duration LIFECYCLE_WAIT = Duration.ofSeconds(1);
+    static final int MAX_LIFECYCLE_REASON = 200;
+
+    /** {@code POST /apps/{id}/lifecycle} — 앱의 생명주기 알림(DESIGN §9.8). 이 버전은 {@code stopping} 만 안다. */
+    public OpResult lifecycle(String id, Map<String, Object> body) {
+        Supervisor s = sups.get(id);
+        if (s == null) return OpResult.error(404, "unknown-app", "no app named " + id);
+        if (s.locked()) return OpResult.error(409, "locked", "locked by another launcher");
+        Object ev = body.get("event");
+        if (!"stopping".equals(ev)) {
+            return OpResult.error(400, "bad-event", "unknown event " + (ev == null ? "(none)" : "'" + ev + "'") + " - this launcher knows: stopping");
+        }
+        long pid = com.applauncher.util.Json.num(body, "pid", 0);
+        if (!s.cfg.remote() && pid <= 0) return OpResult.error(400, "bad-request", "pid is required for an app on this PC");
+        String why = body.get("reason") instanceof String r ? r.replaceAll("\\p{Cntrl}", " ").strip() : "";
+        if (why.length() > MAX_LIFECYCLE_REASON) why = why.substring(0, MAX_LIFECYCLE_REASON);
+        String w = why;
+        try {
+            return s.call(() -> s.stoppingNotice(pid, w)).get(LIFECYCLE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            return OpResult.accepted("queued - the launcher is busy with this app");
+        } catch (Exception e) {
+            return OpResult.error(500, "internal", e.toString());
+        }
+    }
+
+    /**
      * 앱 토큰을 새로 만든다 — 옛 토큰은 바로 거절되고(401), 다음 앱 기동부터 앱이 새 값을 받는다. 런처는 앱이 다시 뜰 때까지 옛 값으로 앱에
      * 말한다(정상 종료 · 정지 확인). 다른 런처가 잡은 앱의 토큰 파일은 건드리지 않는다.
      */

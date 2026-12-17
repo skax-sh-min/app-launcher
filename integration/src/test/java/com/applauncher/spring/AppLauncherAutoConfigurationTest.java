@@ -197,6 +197,47 @@ class AppLauncherAutoConfigurationTest {
                 });
     }
 
+    private WebApplicationContextRunner lifecycleRunner(com.applauncher.client.LifecycleTestLauncher launcher) {
+        return new WebApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(AppLauncherAutoConfiguration.class))
+                .withUserConfiguration(AppConfig.class)
+                .withPropertyValues("app-launcher.url=" + launcher.url(), "app-launcher.token=" + TOKEN, "app-launcher.app-id=demo");
+    }
+
+    @Test
+    void closingTheReadyContextAnnouncesTheShutdownOnce() throws Exception {
+        try (com.applauncher.client.LifecycleTestLauncher launcher = new com.applauncher.client.LifecycleTestLauncher()) {
+            lifecycleRunner(launcher).run(ctx -> {
+                assertThat(ctx).hasSingleBean(com.applauncher.client.LauncherLifecycle.class).hasSingleBean(LauncherLifecycleNotifier.class);
+                ready(ctx);
+                assertThat(launcher.requests()).isEmpty();
+            });
+            assertThat(launcher.requests()).hasSize(1);
+            assertThat(launcher.requests().get(0)).startsWith("Bearer " + TOKEN + " | ").contains("\"event\":\"stopping\"")
+                    .contains("\"reason\":\"context-closed\"");
+        }
+    }
+
+    @Test
+    void noNoticeBeforeReadyWhenTheLauncherAskedOrWhenTurnedOff() throws Exception {
+        try (com.applauncher.client.LifecycleTestLauncher launcher = new com.applauncher.client.LifecycleTestLauncher()) {
+            lifecycleRunner(launcher).run(ctx -> assertThat(ctx).hasNotFailed());          // 준비 전에 닫힘 — 기동 실패와 같다
+            lifecycleRunner(launcher).run(ctx -> {
+                ready(ctx);
+                ctx.publishEvent(new LauncherShutdownRequestedEvent(this, "127.0.0.1"));     // 런처가 요청한 종료 — 런처가 이미 안다
+            });
+            lifecycleRunner(launcher).withPropertyValues("app-launcher.lifecycle.enabled=false").run(this::ready);
+            assertThat(launcher.requests()).isEmpty();
+        }
+    }
+
+    /** 컨텍스트를 준비 상태로 만든다 — 시험 러너는 ApplicationReadyEvent 를 내지 않는다. */
+    private void ready(org.springframework.boot.test.context.assertj.AssertableWebApplicationContext ctx) {
+        org.springframework.web.context.ConfigurableWebApplicationContext real = ctx.getSourceApplicationContext();
+        real.publishEvent(new org.springframework.boot.context.event.ApplicationReadyEvent(new org.springframework.boot.SpringApplication(),
+                new String[0], real, java.time.Duration.ZERO));
+    }
+
     @Test
     void anAppDefinedClientWins() {
         runner.withBean("myClient", LauncherClient.class, () -> new LauncherClient(new LauncherSettings(false, "", "", "x", null)))

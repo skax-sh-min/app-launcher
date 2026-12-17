@@ -19,11 +19,16 @@ import java.util.Map;
  * githubRepo     APP_LAUNCHER_GITHUB_REPO      (없음) — 공개 저장소 owner/name. 있으면 업데이트 설정까지
  * githubAsset    APP_LAUNCHER_GITHUB_ASSET     (실행 중인 jar 이름에서)
  * updateApply    APP_LAUNCHER_UPDATE_APPLY     manual
- * retryInterval  -                             1m          런처를 못 찾았을 때 다시 묻는 간격
+ * retryInterval  -                             1m          런처를 못 찾았을 때 다시 묻는 첫 간격 — 다시 할 때마다 두 배
+ * retryAttempts  -                             5           등록 요청의 최대 횟수(처음 요청 포함). 다 실패하면 그만둔다
  * </pre>
  */
 public record RegistrationSettings(boolean enabled, String host, int port, String appId, String healthUrl, List<String> envNames,
-                                   String githubRepo, String githubAsset, String updateApply, Duration retryInterval) {
+                                   String githubRepo, String githubAsset, String updateApply, Duration retryInterval,
+                                   int retryAttempts) {
+
+    /** 등록 요청의 기본 최대 횟수 — 1·2·4·8분 간격으로 다섯 번(약 15분). 런처 없이 실행되는 앱이 끝없이 시도하지 않게(DESIGN §9.6). */
+    public static final int DEFAULT_RETRY_ATTEMPTS = 5;
 
     public static final String ENV_ENABLED = "APP_LAUNCHER_REGISTER";
     public static final String ENV_HOST = "APP_LAUNCHER_HOST";
@@ -45,6 +50,27 @@ public record RegistrationSettings(boolean enabled, String host, int port, Strin
         githubRepo = clean(githubRepo);
         githubAsset = clean(githubAsset);
         updateApply = clean(updateApply).isEmpty() ? "manual" : clean(updateApply).toLowerCase(Locale.ROOT);
+        if (retryInterval == null || retryInterval.isNegative() || retryInterval.isZero()) retryInterval = Duration.ofMinutes(1);
+        if (retryAttempts < 1) retryAttempts = DEFAULT_RETRY_ATTEMPTS;
+    }
+
+    /** 횟수를 적지 않은 것 — {@link #DEFAULT_RETRY_ATTEMPTS}. */
+    public RegistrationSettings(boolean enabled, String host, int port, String appId, String healthUrl, List<String> envNames,
+                                String githubRepo, String githubAsset, String updateApply, Duration retryInterval) {
+        this(enabled, host, port, appId, healthUrl, envNames, githubRepo, githubAsset, updateApply, retryInterval, DEFAULT_RETRY_ATTEMPTS);
+    }
+
+    /**
+     * 다시 하기 전에 기다리는 시간들 — 첫 간격부터 두 배씩, {@code retryAttempts - 1} 개. 기본은 1·2·4·8분.
+     */
+    public List<Duration> retryDelays() {
+        List<Duration> out = new ArrayList<>();
+        Duration d = retryInterval;
+        for (int i = 1; i < retryAttempts; i++) {
+            out.add(d);
+            d = d.multipliedBy(2);
+        }
+        return List.copyOf(out);
     }
 
     /**
@@ -55,12 +81,21 @@ public record RegistrationSettings(boolean enabled, String host, int port, Strin
     public static RegistrationSettings resolve(Boolean enabled, String host, int port, String appId, String healthUrl, String envNames,
                                                String githubRepo, String githubAsset, String updateApply, Duration retryInterval,
                                                Map<String, String> env) {
+        return resolve(enabled, host, port, appId, healthUrl, envNames, githubRepo, githubAsset, updateApply, retryInterval, 0, env);
+    }
+
+    /**
+     * @param retryAttempts 앱 설정 값. 0 이하면 {@link #DEFAULT_RETRY_ATTEMPTS}
+     */
+    public static RegistrationSettings resolve(Boolean enabled, String host, int port, String appId, String healthUrl, String envNames,
+                                               String githubRepo, String githubAsset, String updateApply, Duration retryInterval,
+                                               int retryAttempts, Map<String, String> env) {
         boolean on = enabled != null ? enabled : !"false".equalsIgnoreCase(clean(env.get(ENV_ENABLED)));
         int p = port > 0 ? port : parsePort(env.get(ENV_PORT));
         return new RegistrationSettings(on, or(or(host, env.get(ENV_HOST)), DEFAULT_HOST), p, or(appId, env.get(ENV_APP_ID)),
                 or(healthUrl, env.get(ENV_HEALTH_URL)), names(or(envNames, env.get(ENV_NAMES))), or(githubRepo, env.get(ENV_GITHUB_REPO)),
                 or(githubAsset, env.get(ENV_GITHUB_ASSET)), or(updateApply, env.get(ENV_UPDATE_APPLY)),
-                retryInterval == null || retryInterval.isNegative() || retryInterval.isZero() ? Duration.ofMinutes(1) : retryInterval);
+                retryInterval, retryAttempts);
     }
 
     /** 환경변수만으로 — Spring 이 없는 앱. */
@@ -82,7 +117,7 @@ public record RegistrationSettings(boolean enabled, String host, int port, Strin
     /** 앱 설정의 app id 가 비었을 때 쓸 값으로 바꾼 사본. */
     public RegistrationSettings withAppIdIfEmpty(String id) {
         return appId.isEmpty() ? new RegistrationSettings(enabled, host, port, id, healthUrl, envNames, githubRepo, githubAsset,
-                updateApply, retryInterval) : this;
+                updateApply, retryInterval, retryAttempts) : this;
     }
 
     private static int parsePort(String v) {

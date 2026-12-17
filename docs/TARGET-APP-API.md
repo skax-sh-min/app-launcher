@@ -38,6 +38,7 @@ JDK 전용 클라이언트와 Spring Boot 자동 설정(스타터)이 함께 들
 | `LAUNCHER_APP_VERSION` | 실행 중인 앱 버전. 정보용 |
 | `LAUNCHER_API_URL` | 앱용 API의 기본 URL. `app-api.enabled=true`이고 업데이트가 활성화되었거나 `app-api.allow-restart=true`일 때 전달. 런처의 실제 bind 주소와 포트로 만든다(기본 `http://127.0.0.1:7070`, `api.bind`가 `0.0.0.0`이면 `127.0.0.1`). 앱 자신의 포트나 정지 확인·종료 주소와는 별개다 |
 | `LAUNCHER_APP_TOKEN` | 앱별 토큰. 앱용 API 호출과 정지 확인·종료 요청 인증에 사용 |
+| `LAUNCHER_LIFECYCLE_URL` | 종료 예고(4.8)를 보낼 런처 주소. 토큰을 받는 모든 앱에 전달(`LAUNCHER_API_URL` 과 같은 값). `LAUNCHER_API_URL` 과 따로 두는 것은, 그 값이 있으면 앱용 API 를 쓸 수 있다는 뜻이기 때문이다 |
 
 업데이트를 사용하지 않아도 `shutdown.url`이 설정되어 있거나 `app-api.allow-restart=true`이면 토큰이 전달된다.
 정지 확인은 업데이트 사용 앱에만 적용된다. 환경변수가 없으면 런처 연동을 비활성화하거나
@@ -310,7 +311,8 @@ Content-Type: application/json
 
 - **토큰이 없다.** 런처는 대신 요청이 이 PC(루프백 · 이 PC 의 IP) 또는 런처 PC 와 같은 서브넷에서 왔는지 보고, `Origin` 헤더가 있는
   요청(브라우저)과 JSON 이 아닌 본문, 64KB 넘는 본문을 거절한다. 런처가 띄운 앱(`LAUNCHER_APP_TOKEN` 이 있다)은 보내지 않는다.
-- 앱이 준비된 뒤(요청을 받을 수 있을 때) 한 번 보낸다. 연결이 안 되면 런처가 없는 것이다 — 간격(예: 1분)을 두고 다시 보낸다.
+- 앱이 준비된 뒤(요청을 받을 수 있을 때) 한 번 보낸다. 연결이 안 되면 런처가 없는 것이다 — 간격을 늘리며(Java 라이브러리는 1·2·4·8분)
+  다시 보내고, 정해진 횟수(Java 라이브러리는 처음 포함 5회)에서 그만둔다. 런처 없이 실행되는 앱이 끝없이 시도하지 않게.
   `429`·`5xx` 도 다시 보낸다. 그 밖의 답을 받으면 멈춘다.
 
 같은 PC 의 런처에 보내는 본문:
@@ -361,7 +363,39 @@ Content-Type: application/json
 
 - `token` 은 메모리에만 두고 `LAUNCHER_APP_TOKEN` 처럼 쓴다 — 정지 확인·종료 요청의 `X-Launcher-Token` 확인과 앱용 API 호출.
 - `apiUrl` 은 앱용 API 를 쓸 수 있는 앱(업데이트 설정이 있거나 `app-api.allow-restart=true`)에만 온다 — `LAUNCHER_API_URL` 처럼 쓴다.
-- 원격 앱(`"remote": true`)의 토큰은 `GET /apps/{id}/update` 만 부를 수 있다(그 밖은 `403`).
+- 원격 앱(`"remote": true`)의 토큰은 `GET /apps/{id}/update` 와 종료 예고(4.8)만 부를 수 있다(그 밖은 `403`).
+- 종료 예고는 등록 요청을 보낸 런처 주소로 보낸다(`apiUrl` 이 없는 앱도).
+
+### 4.8 종료 예고
+
+앱이 **스스로** 끝날 때(사람이 창을 닫음, SIGTERM, 앱의 종료 명령) 런처에 미리 알린다. 런처는 알림을 힌트로만 쓰고 직접 확인한
+뒤 상태를 바꾼다 — 같은 PC 면 프로세스가 끝나기를, 다른 PC 면 상태 확인이 실패하기를 `shutdown.timeout` 동안 기다린다. 확인되면
+크래시가 아니라 `STOPPED`("the app shut itself down")가 되고 다시 띄우지 않는다. 설계는 [설계 문서](DESIGN.md) §9.8.
+
+```http
+POST /apps/{id}/lifecycle
+Authorization: Bearer <LAUNCHER_APP_TOKEN>
+Content-Type: application/json
+
+{"event":"stopping","pid":12345,"reason":"context-closed"}
+```
+
+- 주소: `LAUNCHER_API_URL`, 없으면 `LAUNCHER_LIFECYCLE_URL`. 스스로 등록한 앱은 등록한 런처 주소. 토큰은 그 앱의 앱 토큰이다 — 앱용 API
+  를 쓰지 않는 앱의 토큰, 원격 앱의 조회 전용 토큰도 된다. 관리자 토큰은 `403`.
+- `pid`: 이 프로세스의 pid. 같은 PC 의 앱은 필수(없으면 `400`). 원격 앱은 보내지 않아도 된다. `reason`: 보이기용(200자까지).
+- 보내지 않는다: 준비 전(기동 실패는 크래시다), 런처가 종료를 요청했을 때(3.3 — 런처가 이미 안다), 토큰이 없을 때.
+- 한 번만, 짧게(연결 300ms, 전체 2초) 보내고 다시 하지 않는다. 종료를 늦추지 않는 것이 먼저다 — 못 보내도 런처의 평소 감시가 잡는다.
+
+| 응답 | 뜻 |
+|---|---|
+| `202 accepted` | 받았다. 런처가 확인한다 (`already noted` — 이미 받음) |
+| `202 ignored` | 받았지만 할 일이 없다 — 런처가 멈추는 중·업데이트 중이거나 감시하지 않는 상태 |
+| `400 bad-event` · `bad-request` | 모르는 `event`(이 버전은 `stopping` 만) · `pid` 없음 |
+| `401` | 이 앱의 토큰이 아니다(토큰 교체 뒤의 옛 토큰 포함) |
+| `409 pid-mismatch` | 런처가 감시하는 프로세스가 아니다 — 무시했다 |
+| `404` | 이 경로가 없는 옛 런처 — 보내지 않아도 된다 |
+
+- 런처가 종료 코드를 알면(런처가 띄운 프로세스) 코드가 이긴다 — 0 이 아니면 예고가 있어도 크래시다.
 
 ## 5. 등록 예와 체크리스트
 

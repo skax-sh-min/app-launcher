@@ -101,6 +101,13 @@ public final class Supervisor {
     /** 원격 앱이 등록·다시 알림 때 알려 준 버전 — 그 PC 의 jar 를 읽을 수 없다. 모르면 빈 값. */
     private volatile String reportedVersion = "";
     private Instant nextCheckAt;
+    /**
+     * 앱의 종료 예고(DESIGN §9.8.1) — 예고한 대상(프로세스, 원격 앱이면 감시 회차)이 지금 대상과 같을 때만 유효하다. 대상이 바뀌거나
+     * {@code shutdown.timeout} 이 지나면 버린다. 루프에서만.
+     */
+    private StopNotice stopNotice;
+    /** 마지막으로 받은 생명주기 알림 — 보이기용. 없으면 null. */
+    private volatile Map<String, Object> lastLifecycle;
     private volatile boolean exitLoop;
     private volatile boolean shuttingDown;
 
@@ -510,6 +517,7 @@ public final class Supervisor {
 
     private void tickOnce() {
         Instant now = Instant.now();
+        expireStopNotice(now);
         switch (state) {
             case WAITING -> tickWaiting(now);
             case STARTING -> tickStarting(now);
@@ -521,8 +529,16 @@ public final class Supervisor {
                 // 감시는 멈췄다 — 남겨 둔(답하지 않던) 프로세스가 끝나면 놓기만 한다
                 AppProcess p = proc;
                 if (p != null && !p.alive()) {
+                    StopNotice n = noticeFor(p);
+                    String clean = n == null ? null : cleanExit(p, n);
+                    stopNotice = null;
                     proc = null;
-                    Log.info(cfg.id(), "the unresponsive process " + p.pid() + " has exited");
+                    if (clean != null && !cfg.restart().onCleanExit()) {
+                        desiredStopped = true;
+                        setState(AppState.STOPPED, clean);
+                    } else {
+                        Log.info(cfg.id(), "the unresponsive process " + p.pid() + " has exited");
+                    }
                     writeState();
                 }
             }
@@ -563,7 +579,7 @@ public final class Supervisor {
             becomeRunning();
             return;
         }
-        if (Duration.between(startedAt, now).compareTo(cfg.health().startupTimeout()) > 0) {
+        if (Duration.between(startedAt, now).compareTo(cfg.health().startupTimeout()) > 0 && noticeFor(healthTarget()) == null) {
             Log.warn(cfg.id(), "not healthy within health.startup-timeout (" + Durations.format(cfg.health().startupTimeout()) + ")");
             if (pauses()) {
                 goOffline("not healthy within health.startup-timeout");   // 런처 밖에서 뜬 프로세스일 수 있다 — 죽이지 않는다
@@ -612,6 +628,14 @@ public final class Supervisor {
         if (healthFor == p) healthFor = null;
         if (p != healthTarget()) return;
         if (p instanceof AppProcess ap && !ap.alive()) return;   // 죽은 프로세스는 다음 tick 이 크래시로 다룬다
+        StopNotice n = noticeFor(p);
+        if (n != null && !r.ok() && (state == AppState.STARTING || state == AppState.RUNNING || state == AppState.UNHEALTHY)) {
+            lastHealth = r;
+            if (cfg.remote()) remoteShutItselfDown(n);       // 예고 뒤 첫 무응답 = 앱이 내려갔다(원격은 프로세스를 볼 수 없다)
+            // 같은 PC: 예고 시간 동안은 무응답을 세지 않는다 — 판정은 프로세스 종료(tick)가 한다
+            else nextHealthAt = Instant.now().plus(noticePoll());
+            return;
+        }
         switch (state) {
             case STARTING -> {
                 lastHealth = r;
@@ -627,6 +651,7 @@ public final class Supervisor {
                 // 그 사이 멈췄다
             }
         }
+        if (n != null && cfg.remote()) nextHealthAt = Instant.now().plus(noticePoll());
     }
 
     private void runningHealthResult(HealthChecker.Result r) {
@@ -654,20 +679,123 @@ public final class Supervisor {
 
     private void processExited() {
         AppProcess p = proc;
+        StopNotice n = noticeFor(p);
+        stopNotice = null;
         proc = null;
         var code = p.exitCode();
-        if (code.isPresent() && code.getAsInt() == 0 && !cfg.restart().onCleanExit()) {
+        String clean = cleanExit(p, n);
+        if (clean != null && !cfg.restart().onCleanExit()) {
             desiredStopped = true;
-            setState(AppState.STOPPED, "exited normally (code 0)");
+            setState(AppState.STOPPED, clean);
             writeState();
             return;
         }
-        String why = code.isPresent() ? "exited with code " + code.getAsInt() : "exited (exit code unknown - adopted process)";
+        String why = code.isPresent() ? "exited with code " + code.getAsInt() + (n == null ? "" : " after announcing its shutdown")
+                : n != null ? "exited after announcing its shutdown" : "exited (exit code unknown - adopted process)";
         if (pauses()) {
             goOffline(why);
             return;
         }
         crash(why);
+    }
+
+    // ═════════════════════════ 앱의 종료 예고 (DESIGN §9.8.1) ═════════════════════════
+
+    /** 원격 앱이 예고 뒤 답하지 않을 때까지 상태를 묻는 간격의 상한 — {@code health.interval} 이 더 짧으면 그것. */
+    static final Duration NOTICE_POLL = Duration.ofSeconds(2);
+
+    private record StopNotice(Object target, Instant at, String why, String reasonBefore) {
+        String detail() {
+            return why.isEmpty() ? "" : ": " + why;
+        }
+    }
+
+    /**
+     * 앱이 종료를 예고했다({@code POST /apps/{id}/lifecycle}, event=stopping). 알림은 힌트다 — 상태는 런처의 확인으로만 바꾼다: 같은 PC 면 프로세스
+     * 종료를, 원격이면 상태 확인의 첫 무응답을 기다린다. 런처가 그 앱을 멈추는 중이거나 감시하지 않는 상태면 받기만 한다. 루프에서.
+     *
+     * @param pid 같은 PC 앱의 pid — 지금 프로세스가 아니면 409. 원격 앱은 쓰지 않는다
+     */
+    OpResult stoppingNotice(long pid, String why) {
+        Map<String, Object> rec = new LinkedHashMap<>();
+        rec.put("event", "stopping");
+        rec.put("at", Instant.now().toString());
+        rec.put("pid", cfg.remote() || pid <= 0 ? null : pid);
+        rec.put("reason", why);
+        lastLifecycle = rec;
+        if (busy) return ignored("an update is in progress - the launcher stops the app itself");
+        Object target = healthTarget();
+        boolean watched = state == AppState.STARTING || state == AppState.RUNNING || state == AppState.UNHEALTHY;
+        if (cfg.remote()) {
+            if (target == null || !watched) return ignored("not watching it (" + state.lower() + ")");
+        } else {
+            AppProcess p = proc;
+            if (p == null || !p.alive()) return ignored("no running process (" + state.lower() + ")");
+            if (p.pid() != pid) {
+                return OpResult.error(409, "pid-mismatch", "process " + pid + " is not the one the launcher watches (pid " + p.pid() + ")");
+            }
+            if (!watched && state != AppState.OFFLINE) return ignored(state.lower());
+        }
+        if (noticeFor(target) != null) return OpResult.accepted("already noted");
+        stopNotice = new StopNotice(target, Instant.now(), why, reason);
+        reason = "the app announced its shutdown" + (why.isEmpty() ? "" : " (" + why + ")");
+        Log.info(cfg.id(), reason + " - " + (cfg.remote() ? "confirming with health checks" : "waiting for the process to exit")
+                + " for up to " + Durations.format(cfg.shutdown().timeout()));
+        if (cfg.remote()) nextHealthAt = Instant.now();
+        return OpResult.accepted("noted - the launcher confirms the shutdown itself");
+    }
+
+    private static OpResult ignored(String why) {
+        return new OpResult(202, "ignored", "noted but nothing to do: " + why, Map.of());
+    }
+
+    /** 이 대상에 대한 유효한 예고, 없으면 null. */
+    private StopNotice noticeFor(Object target) {
+        StopNotice n = stopNotice;
+        return n != null && target != null && n.target() == target ? n : null;
+    }
+
+    /** 대상이 바뀐 예고는 버리고, {@code shutdown.timeout} 안에 끝나지 않은 예고는 버리고 평소 감시로 돌아간다. */
+    private void expireStopNotice(Instant now) {
+        StopNotice n = stopNotice;
+        if (n == null) return;
+        if (n.target() != healthTarget()) {
+            stopNotice = null;
+            return;
+        }
+        if (!now.isBefore(n.at().plus(cfg.shutdown().timeout()))) {
+            stopNotice = null;
+            Log.warn(cfg.id(), "the app announced its shutdown but is still " + (cfg.remote() ? "answering" : "running") + " after "
+                    + Durations.format(cfg.shutdown().timeout()) + " - watching it as usual");
+            if (reason.startsWith("the app announced its shutdown")) reason = n.reasonBefore();
+        }
+    }
+
+    /**
+     * 끝난 프로세스가 스스로 정상 종료했으면 그 사유, 아니면 null — 종료 코드를 알면 코드가 이긴다(0 만 정상). 모르면(다시 붙은 프로세스) 앱의
+     * 예고가 있을 때만 정상이다.
+     */
+    private static String cleanExit(AppProcess p, StopNotice n) {
+        var code = p.exitCode();
+        if (code.isPresent()) {
+            if (code.getAsInt() != 0) return null;
+            return "exited normally (code 0)" + (n == null ? "" : " after announcing its shutdown" + n.detail());
+        }
+        return n == null ? null : "the app shut itself down (announced" + n.detail() + ")";
+    }
+
+    /** 원격 앱이 예고 뒤 답하지 않는다 — 스스로 내려갔다. 다시 실행되면 등록 요청으로 다시 붙는다. */
+    private void remoteShutItselfDown(StopNotice n) {
+        stopNotice = null;
+        remoteSession = null;
+        consecutiveFailures = 0;
+        desiredStopped = true;
+        setState(AppState.STOPPED, "the app shut itself down (announced" + n.detail() + ", then stopped answering)");
+        writeState();
+    }
+
+    private Duration noticePoll() {
+        return min(NOTICE_POLL, cfg.health().interval());
     }
 
     /**
@@ -798,11 +926,13 @@ public final class Supervisor {
         Map<String, String> env = new LinkedHashMap<>();
         env.put("LAUNCHER_APP_ID", cfg.id());
         env.put("LAUNCHER_APP_VERSION", layout.runVersion());
-        if (token != null && (cfg.appApiOn() || cfg.shutdown().url() != null
-                || (cfg.updatable() && cfg.stopCheck().url() != null))) {
-            env.put("LAUNCHER_APP_TOKEN", token);
-        }
+        boolean tokenGiven = token != null && (cfg.appApiOn() || cfg.shutdown().url() != null
+                || (cfg.updatable() && cfg.stopCheck().url() != null));
+        if (tokenGiven) env.put("LAUNCHER_APP_TOKEN", token);
         if (cfg.appApiOn() && peers.apiUrl() != null) env.put("LAUNCHER_API_URL", peers.apiUrl());
+        // 토큰을 받는 모든 앱 — 종료 예고를 보낼 곳(DESIGN §9.8.4). LAUNCHER_API_URL 과 따로 두는 것은, 그 값이 있으면 연동 라이브러리가
+        // 앱용 API 를 쓸 수 있는 것으로 보기 때문이다(앱용 API 가 꺼진 앱의 업데이트 카드가 거절만 받게 된다)
+        if (tokenGiven && peers.apiUrl() != null) env.put("LAUNCHER_LIFECYCLE_URL", peers.apiUrl());
         return env;
     }
 
@@ -1388,6 +1518,7 @@ public final class Supervisor {
             m.put("crashesInWindow", crashes.size());
             m.put("restartAt", state == AppState.RESTARTING && restartAt != null ? restartAt.toString() : null);
             m.put("logFile", logFilePath());
+            m.put("lastLifecycle", lastLifecycle);
             m.put("update", updateStatus(false, false));
         }
         return m;

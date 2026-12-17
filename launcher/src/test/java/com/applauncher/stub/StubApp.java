@@ -26,9 +26,10 @@ import java.util.Properties;
  * STUB_DATA_DIR          망가뜨릴 데이터 폴더: app.db 덮어쓰기 · app.db-wal 만들기 · new.txt 만들기 · old.txt 지우기
  * STUB_BUSY_FILE         이 파일이 있으면 /stop-check 가 ready:false (사유 = 파일 내용)
  * STUB_MARKER            기동할 때마다 "started &lt;version&gt; &lt;pid&gt;" 를 덧붙인다
+ * STUB_ANNOUNCE_STOP     1 이면 끝날 때(종료 hook) 런처에 종료 예고를 보낸다 — LAUNCHER_LIFECYCLE_URL(없으면 LAUNCHER_API_URL)로
  * </pre>
  * 경로: {@code GET /health}, {@code POST /shutdown} · {@code GET /stop-check}(X-Launcher-Token = LAUNCHER_APP_TOKEN 일 때만),
- * {@code GET /env}(LAUNCHER_* 를 key=value 로).
+ * {@code GET /env}(LAUNCHER_* 를 key=value 로), {@code POST /quit?code=N}(스스로 끝난다 — 종료 hook 이 돈다).
  */
 public final class StubApp {
 
@@ -104,6 +105,19 @@ public final class StubApp {
                     reply(ex, 200, "{\"ready\":true}");
                 }
             });
+            server.createContext("/quit", ex -> {
+                String q = ex.getRequestURI().getQuery();
+                int code = q != null && q.startsWith("code=") ? Integer.parseInt(q.substring(5)) : 0;
+                reply(ex, 200, "quitting " + code);
+                new Thread(() -> {
+                    try {
+                        Thread.sleep(100);
+                    } catch (InterruptedException ignored) {
+                        // 끝낸다
+                    }
+                    System.exit(code);
+                }).start();
+            });
             server.createContext("/env", ex -> {
                 StringBuilder sb = new StringBuilder();
                 System.getenv().forEach((k, v) -> {
@@ -113,6 +127,7 @@ public final class StubApp {
             });
             server.start();
         }
+        if ("1".equals(System.getenv("STUB_ANNOUNCE_STOP"))) Runtime.getRuntime().addShutdownHook(new Thread(StubApp::announceStop));
         System.out.println("stub " + version + " up (pid " + ProcessHandle.current().pid() + ")");
         String exitAfter = System.getenv("STUB_EXIT_AFTER_MS");
         if (exitAfter != null) {
@@ -120,6 +135,25 @@ public final class StubApp {
             System.exit(Integer.parseInt(env("STUB_EXIT_CODE", "1")));
         }
         Thread.currentThread().join();
+    }
+
+    /** 런처에 종료 예고 — 연동 라이브러리가 하는 것과 같은 요청. 실패는 무시한다. */
+    private static void announceStop() {
+        String base = env("LAUNCHER_LIFECYCLE_URL", env("LAUNCHER_API_URL", ""));
+        String token = System.getenv("LAUNCHER_APP_TOKEN");
+        String id = System.getenv("LAUNCHER_APP_ID");
+        if (base.isEmpty() || token == null || id == null) return;
+        try {
+            java.net.http.HttpClient c = java.net.http.HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(1)).build();
+            String body = "{\"event\":\"stopping\",\"pid\":" + ProcessHandle.current().pid() + ",\"reason\":\"stub-quit\"}";
+            var r = c.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(base + "/apps/" + id + "/lifecycle"))
+                    .timeout(java.time.Duration.ofSeconds(2)).header("Authorization", "Bearer " + token)
+                    .header("Content-Type", "application/json").POST(java.net.http.HttpRequest.BodyPublishers.ofString(body)).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
+            System.out.println("announced stop: " + r.statusCode() + " " + r.body());
+        } catch (Exception e) {
+            System.out.println("could not announce stop: " + e);
+        }
     }
 
     private static String env(String k, String def) {

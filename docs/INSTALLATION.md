@@ -280,7 +280,9 @@ Linux/macOS:
 [DESIGN.md §9.6](DESIGN.md)에 있다.
 
 - 감지는 따로 하지 않는다. 앱이 준비되면(웹 서버가 열린 뒤) 런처에 등록 요청을 보내고, 연결이 안 되면 런처가 없는
-  것으로 보고 1분마다 다시 보낸다. PC가 켜질 때 앱이 런처보다 먼저 떠도 런처가 뜨면 등록된다.
+  것으로 보고 1·2·4·8분 뒤 다시 보낸다(처음 요청 포함 5회, 약 15분). PC가 켜질 때 앱이 런처보다 먼저 떠도 그 안에 런처가
+  뜨면 등록된다. 5회째도 실패하면 그만두고 앱은 런처 없이 그대로 돈다 — 그 뒤에 뜬 런처에 등록하려면 앱을 다시 시작한다.
+  더 오래 기다려야 하는 PC 는 `app-launcher.register.retry-interval`(첫 간격)·`retry-attempts`(횟수)를 늘린다.
 - 런처가 띄운 앱(`LAUNCHER_APP_TOKEN` 환경변수가 있는 앱)은 이미 등록돼 있으므로 요청하지 않는다.
 - 한 번 등록된 앱은 다시 만들지 않는다. 같은 앱이 다시 실행되면 "다시 알림"으로 그 프로세스에 다시 붙는다.
 
@@ -325,7 +327,7 @@ Linux/macOS:
    | `APP_LAUNCHER_UPDATE_APPLY` | `manual` | `auto` 면 새 버전을 찾으면 바로 적용한다(승인 뒤) |
 
    같은 값을 앱 설정 `app-launcher.register.*`(`host`, `port`, `enabled`, `env`, `health-url`, `github-repo`, `github-asset`,
-   `update-apply`, `retry-interval`)으로 적어도 된다. 앱 설정이 환경변수보다 이긴다.
+   `update-apply`, `retry-interval`, `retry-attempts`)으로 적어도 된다. 앱 설정이 환경변수보다 이긴다.
 3. 등록을 확인한다. 런처는 `apps/<id>.properties` 를 만들고 그 프로세스에 붙는다. 상태 목록에서 승인 전 앱은 `*` 로 보인다.
 
    ```powershell
@@ -443,7 +445,7 @@ Linux/macOS:
 
 | 답 | 뜻 · 할 일 |
 |---|---|
-| `no launcher at http://…` | 런처에 연결이 안 된다 — 런처 실행 여부, `APP_LAUNCHER_HOST`/`PORT`, 방화벽, `api.bind` 확인. 1분마다 다시 시도한다 |
+| `no launcher at http://…` | 런처에 연결이 안 된다 — 런처 실행 여부, `APP_LAUNCHER_HOST`/`PORT`, 방화벽, `api.bind` 확인. 1·2·4·8분 뒤 다시 시도하고 5회째에 그만둔다 |
 | `not registering: …` | 앱 쪽에서 등록하지 않을 사유(꺼짐, id 없음, `java -jar` 아님, 서브넷 밖 주소 등) |
 | `403 register-disabled` / `remote-disabled` | 런처의 `register.enabled` / `register.remote` 가 꺼져 있다 |
 | `403 not-local` | 요청이 런처 PC 의 서브넷 밖에서 왔다 |

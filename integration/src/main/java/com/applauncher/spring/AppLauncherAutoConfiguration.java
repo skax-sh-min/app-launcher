@@ -1,6 +1,7 @@
 package com.applauncher.spring;
 
 import com.applauncher.client.LauncherClient;
+import com.applauncher.client.LauncherLifecycle;
 import com.applauncher.client.LauncherRequestGuard;
 import com.applauncher.client.LauncherSettings;
 import com.applauncher.client.RegistrationSettings;
@@ -29,6 +30,7 @@ import org.springframework.web.servlet.DispatcherServlet;
  *   <li>{@link LauncherSettings} · {@link LauncherClient} · {@link LauncherRequestGuard} · {@link LauncherShutdown}</li>
  *   <li>서블릿 웹 앱이면 {@link LauncherEndpoints}({@code {base-path}/stop-check}, {@code /shutdown}, {@code /health})</li>
  *   <li>{@link LauncherAutoRegistration} — 런처 밖에서 실행됐으면 준비가 끝난 뒤 런처에 스스로 등록한다(DESIGN §9.6)</li>
+ *   <li>{@link LauncherLifecycle} · {@link LauncherLifecycleNotifier} — 앱이 스스로 끝날 때 런처에 종료를 미리 알린다(DESIGN §9.8)</li>
  *   <li>Spring Security 가 있으면 그 경로 전용 체인 — CSRF·세션·로그인 없이 통과시키고 확인은 엔드포인트가 한다. 앱의 체인보다 먼저 잡도록
  *       {@code app-launcher.security-order}(기본 {@code HIGHEST_PRECEDENCE + 100}).</li>
  * </ul>
@@ -71,16 +73,28 @@ public class AppLauncherAutoConfiguration {
     public RegistrationSettings launcherRegistrationSettings(AppLauncherProperties props, LauncherSettings settings) {
         AppLauncherProperties.Register r = props.getRegister();
         return RegistrationSettings.resolve(r.getEnabled(), r.getHost(), r.getPort(), props.getAppId(), r.getHealthUrl(), r.getEnv(),
-                r.getGithubRepo(), r.getGithubAsset(), r.getUpdateApply(), r.getRetryInterval(), System.getenv())
+                r.getGithubRepo(), r.getGithubAsset(), r.getUpdateApply(), r.getRetryInterval(), r.getRetryAttempts(), System.getenv())
                 .withAppIdIfEmpty(RegistrationSettings.normalizeId(settings.appId()));
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public LauncherLifecycle launcherLifecycle(LauncherSettings settings, AppLauncherProperties props) {
+        return LauncherLifecycle.of(settings, props.getLifecycle().getEnabled());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public LauncherLifecycleNotifier launcherLifecycleNotifier(LauncherLifecycle lifecycle) {
+        return new LauncherLifecycleNotifier(lifecycle);
     }
 
     @Bean
     @ConditionalOnMissingBean
     public LauncherAutoRegistration launcherAutoRegistration(RegistrationSettings registration, LauncherSettings settings,
                                                              LauncherClient client, LauncherRequestGuard guard, AppLauncherProperties props,
-                                                             Environment env) {
-        return new LauncherAutoRegistration(registration, settings, client, guard, props, env);
+                                                             Environment env, LauncherLifecycle lifecycle) {
+        return new LauncherAutoRegistration(registration, settings, client, guard, props, env, lifecycle);
     }
 
     @Bean
