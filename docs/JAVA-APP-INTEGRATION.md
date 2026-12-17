@@ -187,7 +187,8 @@ app-launcher.shutdown-delay-millis=300   # 종료 요청에 202를 보낸 뒤 �
 ### 3.4 런처에 자동 등록
 
 스타터는 앱이 준비되면(`ApplicationReadyEvent` — 웹 서버가 열린 뒤) 런처에 등록 요청(`POST /register`)을 보낸다. 런처가 띄운 앱
-(`LAUNCHER_APP_TOKEN`이 있는 앱)은 보내지 않는다. 연결이 안 되면 런처가 없는 것으로 보고 1분마다 다시 보낸다.
+(`LAUNCHER_APP_TOKEN`이 있는 앱)은 보내지 않는다. 연결이 안 되면 런처가 없는 것으로 보고 1·2·4·8분 뒤 다시 보내고, 처음 요청을
+포함해 5회째도 실패하면 그만둔다(런처 없이 실행되는 앱도 있으므로). 그 뒤에 뜬 런처에 등록하려면 앱을 다시 시작한다.
 
 ```properties
 # 비면 괄호의 환경변수, 그것도 없으면 기본값
@@ -199,7 +200,8 @@ app-launcher.register.env=            # APP_LAUNCHER_REGISTER_ENV — 런처가 
 app-launcher.register.github-repo=    # APP_LAUNCHER_GITHUB_REPO — 공개 저장소 owner/name. 있으면 업데이트 설정까지
 app-launcher.register.github-asset=   # APP_LAUNCHER_GITHUB_ASSET — 기본은 실행 중인 jar 이름의 버전을 {version}으로
 app-launcher.register.update-apply=   # APP_LAUNCHER_UPDATE_APPLY, 기본 manual (auto 면 승인 뒤 자동 적용)
-app-launcher.register.retry-interval=1m
+app-launcher.register.retry-interval=1m   # 첫 간격 — 다시 할 때마다 두 배
+app-launcher.register.retry-attempts=5    # 처음 요청 포함 최대 횟수. 다 실패하면 그만둔다
 # 앱 id: app-launcher.app-id → APP_LAUNCHER_APP_ID → spring.application.name(소문자, [a-z0-9-] 밖은 '-', 40자까지)
 ```
 
@@ -212,6 +214,76 @@ app-launcher.register.retry-interval=1m
   앱과 같다. 런처가 앱용 API 를 열지 않은 앱(업데이트 설정도 `app-api.allow-restart` 도 없는 앱)은 `LauncherClient` 가 계속
   "런처로 실행되지 않음"으로 보인다.
 - 결과는 앱 로그의 `[app-launcher]` 줄에 남는다. 운영 절차·제약·거절 사유는 [설치·운영 가이드 7절](INSTALLATION.md)을 본다.
+
+### 3.5 런처 접속 버튼
+
+자동 등록은 약 15분(5회)에서 그만둔다. 그보다 늦게 뜬 런처나, 거절(`id-taken` 등)의 원인을 고친 뒤에는 앱을 재시작하지 않고
+관리 화면의 [런처 접속] 버튼으로 다시 등록한다. 스타터가 `LauncherConnection` 빈을 주므로 앱은 버튼과 상태 표시만 만든다
+(업데이트 카드와 같이 관리자 전용 + CSRF, 런처 호출은 앱 서버에서만). 보내는 것은 자동 등록과 같은 요청 하나다.
+
+```java
+import com.applauncher.client.LauncherConnection;
+import java.time.Duration;
+import org.springframework.stereotype.Service;
+
+@Service
+final class LauncherConnectService {
+    private final LauncherConnection connection;
+
+    LauncherConnectService(LauncherConnection connection) {
+        this.connection = connection;
+    }
+
+    LauncherConnection.Status status() {
+        return connection.status();               // 화면: state · message · canConnect()
+    }
+
+    LauncherConnection.Status connect() {
+        return connection.connect(Duration.ofSeconds(10));   // 지금 한 번 묻고 최대 10초 기다린다
+    }
+}
+```
+
+| `state` | 화면에서의 의미 | 버튼 (`canConnect()`) |
+|---|---|---|
+| `NOT_READY` | 앱이 아직 준비되지 않음 | 끔 |
+| `MANAGED` | 런처가 띄운 앱 — 이미 연결됨 | 끔 |
+| `OFF` | 자동 등록을 하지 않음. `message` 가 사유(꺼짐, `java -jar` 아님 등) | 끔 |
+| `CONNECTING` | 묻는 중이거나 다음 재시도를 기다림(`nextAttemptAt`) | 켬 — 기다리지 않고 지금 묻는다 |
+| `CONNECTED` | 런처가 이 앱을 감시함 | 끔 |
+| `KNOWN` | 런처가 이 id 를 알지만 이 프로세스는 감시하지 않음(운영자가 쓴 설정) | 켬 |
+| `REFUSED` | 런처가 거절함. `code`·`message` 를 운영자에게 보인다 | 켬 — 원인을 고친 뒤 |
+| `NO_LAUNCHER` | 런처가 답하지 않아 그만둠 | 켬 — 런처를 띄운 뒤 |
+
+- `connect()` 는 한 번만 묻는다(다시 5회 재시도를 시작하지 않는다). 여러 번 눌러도 요청은 겹치지 않는다.
+- `wait` 안에 답이 없으면 `CONNECTING` 으로 돌아온다 — 화면은 `status()` 를 다시 읽는다. 앱의 요청 제한 시간은 `wait` 보다 길게.
+- 받아들여지면 토큰이 엔드포인트 보호·`LauncherClient`·종료 예고에 바로 쓰인다(자동 등록과 같다).
+
+### 3.6 종료 예고
+
+앱이 **스스로** 끝날 때(창 닫기, Ctrl+C, SIGTERM, `System.exit`) 스타터가 런처에 종료를 미리 알린다
+(`POST /apps/{id}/lifecycle`, [설계 문서](DESIGN.md) §9.8). 그러면 런처는 이 종료를 크래시로 세지 않고 `STOPPED` 로 둔다 —
+사람이 일부러 끈 앱을 다시 띄우지 않고, 다른 PC 의 앱이 내려간 것도 수 초 안에 안다. 앱이 할 일은 없다.
+
+- 런처가 띄웠거나(토큰을 받은 앱) 스스로 등록한 앱만 보낸다. 준비(`ApplicationReadyEvent`) 전의 종료(기동 실패)와 런처가 요청한
+  종료는 보내지 않는다.
+- 한 번만, 다시 하지 않는다. 별도 데몬 스레드에서 보내고 종료는 **최대 2초**만 기다린다(연결 300ms). 실패해도 앱 종료는 그대로
+  진행되고 런처는 평소 감시로 알아챈다. 강제 종료·정전에는 보내지 못한다.
+- 런처 주소는 `LAUNCHER_API_URL`, 없으면 `LAUNCHER_LIFECYCLE_URL`(런처가 토큰을 넘기는 모든 앱에 준다). 스스로 등록한 앱은 등록한
+  런처 주소.
+- 끄기: `app-launcher.lifecycle.enabled=false` (환경변수 `APP_LAUNCHER_LIFECYCLE=false`).
+- 런처가 종료 코드를 아는 경우(런처가 띄운 프로세스) 종료 코드가 이긴다 — 0 이 아니면 예고가 있어도 크래시다.
+
+### 3.7 생존 알림
+
+스타터는 앱이 준비된 뒤 **5분(±20%)마다** 런처에 "살아 있다"를 알린다(`event=alive`). 앱이 잠깐 답하지 않아 런처가 감시를 멈췄어도
+(`OFFLINE`), 다시 답하게 되면 이 알림으로 런처가 확인하고 감시를 다시 시작한다. 앱이 할 일은 없다.
+
+- 런처 주소와 토큰이 있을 때만 보낸다 — 런처가 띄운 앱, 스스로 등록한 앱(등록 뒤).
+- 런처가 이 앱의 토큰을 모르면(`401` — 런처의 설정 파일을 지우고 다시 띄웠거나 런처를 다시 설치했다) 스스로 등록한 앱은 **등록을 처음부터
+  다시 한다**(3.4 의 재시도 규칙). 런처가 띄운 앱은 그만둔다(관리자가 토큰을 바꿨다 — 다음 기동부터 맞다).
+- 생존 알림을 모르는 옛 런처(`404`·`400`)에는 그만둔다. 실패는 처음 한 번만 로그를 남긴다.
+- 간격: `app-launcher.lifecycle.alive-interval=5m` — `0` 이면 보내지 않는다. `app-launcher.lifecycle.enabled=false` 면 종료 예고와 함께 꺼진다.
 
 ## 4. 앱의 업데이트 화면 연결
 
@@ -313,6 +385,7 @@ LauncherClient.Status status = launcher.status();
 자동 등록은 `LauncherRegistration` 으로 한다. 설정은 환경변수(3.4 의 괄호 안 이름)에서 읽고, URL 과 앱 인자는 앱이 넘긴다.
 
 ```java
+import com.applauncher.client.LauncherConnection;
 import com.applauncher.client.LauncherRegistration;
 import com.applauncher.client.RegistrationSettings;
 
@@ -320,12 +393,26 @@ RegistrationSettings rs = RegistrationSettings.fromEnvironment("my-tool");      
 LauncherRegistration registration = new LauncherRegistration(rs,
         new LauncherRegistration.Urls("http://127.0.0.1:9000/health", null, "http://127.0.0.1:9000/shutdown"),
         java.util.List.of(args));
-registration.start(result -> {                                                   // 백그라운드 — 런처가 답하면 한 번
+LauncherConnection connection = new LauncherConnection();
+connection.begin(registration, result -> {                                       // 백그라운드 — 런처가 답할 때마다
     if (result.accepted()) {
         guard.useRegistration(result.token(), result.remote() ? rs.host() : null);
         launcher.useRegistration(result.apiUrl(), result.token(), result.appId());
+        lifecycle.useRegistration(registration.launcherUrl(), result.token(), result.appId());
     }
 });
+// 관리 화면의 [런처 접속] 버튼(3.5): connection.connect(java.time.Duration.ofSeconds(10))
+```
+
+종료 예고(3.6)는 `LauncherLifecycle` 로 한다. 앱이 요청을 받을 준비가 된 뒤 `install()` 을 한 번 부르면 JVM 종료 hook 에서 보낸다.
+런처의 종료 요청(`/shutdown`)을 처리하는 코드에서는 종료를 시작하기 전에 `launcherRequestedShutdown()` 을 부른다(런처가 이미 안다).
+
+```java
+import com.applauncher.client.LauncherLifecycle;
+
+LauncherLifecycle lifecycle = LauncherLifecycle.of(settings, null);   // null: APP_LAUNCHER_LIFECYCLE, 없으면 켜짐
+// ... 서버가 열린 뒤
+lifecycle.install();
 ```
 
 ## 6. 연동 확인 체크리스트

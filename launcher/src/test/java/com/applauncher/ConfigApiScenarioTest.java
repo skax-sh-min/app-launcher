@@ -214,7 +214,7 @@ class ConfigApiScenarioTest {
         try (LauncherHarness h = new LauncherHarness(tmp)) {
             h.start();
             Map<String, Object> m = h.get("/launcher").body();
-            assertEquals(List.of("config-api"), m.get("features"));
+            assertEquals(List.of("config-api", "lifecycle"), m.get("features"));
             assertEquals(h.port(), ((Number) ((Map<?, ?>) m.get("api")).get("port")).intValue());
             assertEquals("10m", ((Map<?, ?>) m.get("monitor")).get("interval"));
             assertEquals(true, ((Map<?, ?>) m.get("register")).get("enabled"));

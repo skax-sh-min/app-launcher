@@ -164,6 +164,46 @@ class RegisterScenarioTest {
         }
     }
 
+    /** DESIGN §9.8.2 — 사람이 쓴 설정 앱을 런처보다 먼저 손으로 띄웠다: 런처는 또 띄우지 않고, 그 앱의 등록 요청으로 붙는다. */
+    @Test
+    void aHandWrittenAppStartedFirstByHandIsJoinedNotStartedTwice() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path home = h.app("svc", "jar.path", "svc-1.0.0.jar", "env.STUB_PORT", String.valueOf(port),
+                    "health.url", "http://127.0.0.1:" + port + "/health", "health.interval", "100ms",
+                    "shutdown.url", "http://127.0.0.1:" + port + "/shutdown");
+            Path jar = StubJars.write(home.resolve("svc-1.0.0.jar"), "1.0.0");
+            Process p = runByHand(home, jar, port);
+
+            h.start();
+            Map<String, Object> m = h.awaitState("svc", "offline", T);
+            assertTrue(String.valueOf(m.get("reason")).contains("already answering"), String.valueOf(m.get("reason")));
+            assertTrue(Files.notExists(home.resolve("logs")) || Files.list(home.resolve("logs")).findAny().isEmpty(),
+                    "the launcher did not start a second copy");
+            assertTrue(p.isAlive());
+            Res start = h.post("/apps/svc/start");
+            assertEquals(409, start.status());
+            assertEquals("already-answering", start.str("code"));
+
+            // 그 앱이 등록 요청을 보낸다 — 런처가 띄울 jar 와 같으므로 붙는다(새로 실행하는 것은 없다)
+            Res r = h.rawPost("127.0.0.1", "/register", body("svc", p.pid(), home, jar, port));
+            assertEquals(200, r.status(), String.valueOf(r.body()));
+            assertEquals("adopted", r.str("result"));
+            assertEquals(64, r.str("token").length());
+            Map<String, Object> watched = h.awaitState("svc", "running", T);
+            assertEquals(p.pid(), ((Number) watched.get("pid")).longValue());
+            assertEquals("config", watched.get("origin"));
+            assertEquals("already-running", h.rawPost("127.0.0.1", "/register", body("svc", p.pid(), home, jar, port)).str("code"));
+
+            // 붙은 뒤로는 사람이 쓴 설정 그대로 — 죽으면 런처가 다시 띄운다
+            p.destroyForcibly().waitFor();
+            long next = ((Number) h.await("svc", x -> "running".equals(x.get("state")) && x.get("pid") != null
+                    && ((Number) x.get("pid")).longValue() != p.pid(), T, "to be restarted by the launcher").get("pid")).longValue();
+            assertNotEquals(p.pid(), next);
+            assertTrue(Files.list(home.resolve("logs")).findAny().isPresent(), "now the launcher runs it");
+        }
+    }
+
     @Test
     void registrationRulesAndConflicts() throws Exception {
         try (LauncherHarness h = new LauncherHarness(tmp)) {

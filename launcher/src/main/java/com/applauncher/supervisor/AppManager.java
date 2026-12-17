@@ -307,7 +307,7 @@ public final class AppManager implements Peers {
             AppConfig c = s.cfg;
             if (c.enabled() && c.launchable() && c.run().startOnLauncherStart() && !s.desiredStopped() && !s.locked()
                     && (s.state() == AppState.STOPPED || s.state() == AppState.OFFLINE)) {
-                start(c.id());
+                start(c.id(), false);
             }
         }
     }
@@ -337,6 +337,14 @@ public final class AppManager implements Peers {
     // ═════════════════════════ 수명주기 동작 ═════════════════════════
 
     public OpResult start(String id) {
+        return start(id, true);
+    }
+
+    /**
+     * @param probe 띄우기 전 점유 확인을 여기서도 해서 409 로 바로 알릴지 — 관리 요청이면 true. 런처 기동의 자동 시작은 false(앱마다 supervisor 가
+     *              자기 루프에서 확인한다 — 앱이 많아도 기동이 그만큼 늦어지지 않게)
+     */
+    private OpResult start(String id, boolean probe) {
         OpResult bad = check(id);
         if (bad != null) return bad;
         Supervisor s = sups.get(id);
@@ -347,6 +355,11 @@ public final class AppManager implements Peers {
             if (!resume) return notLaunchable(s);
             s.submit(s::doStart);
             return OpResult.accepted("monitoring " + id + " again");
+        }
+        if (probe && !s.state().active() && !s.hasProcess() && Supervisor.alreadyAnswering(s.cfg)) {
+            // 런처 밖에서 이미 돈다(DESIGN §9.8.2) — 연동 라이브러리를 넣은 앱이면 등록 요청으로 붙는다
+            return OpResult.error(409, "already-answering", id + " already answers on " + s.cfg.health().url()
+                    + " - it runs outside the launcher; stop that process first (an app with the integration library joins by itself)");
         }
         List<String> alsoStarted = new ArrayList<>();
         for (String d : set.allDependencies(id)) {
@@ -652,6 +665,44 @@ public final class AppManager implements Peers {
         if (s == null || !s.cfg.appApiOn()) return false;
         String want = appTokens.get(id);
         return want != null && Tokens.equal(want, token);
+    }
+
+    /**
+     * 생명주기 알림의 토큰이 그 앱의 것인가 — 앱용 API 를 쓰지 않는 앱도(정상 종료·정지 확인 때문에 토큰을 받은 앱) 자기 알림은 보낼 수 있다.
+     * 원격 앱의 조회 전용 토큰도 맞다(DESIGN §9.8).
+     */
+    public boolean lifecycleTokenValid(String id, String token) {
+        String want = appTokens.get(id);
+        return want != null && token != null && sups.containsKey(id) && Tokens.equal(want, token);
+    }
+
+    /** 앱이 기다리는 최대 시간(2초)보다 짧게 루프를 기다린다 — 넘으면 일은 루프에 남고 202 로 답한다. */
+    static final Duration LIFECYCLE_WAIT = Duration.ofSeconds(1);
+    static final int MAX_LIFECYCLE_REASON = 200;
+
+    /** {@code POST /apps/{id}/lifecycle} — 앱의 생명주기 알림(DESIGN §9.8): {@code stopping}(종료 예고) · {@code alive}(생존). */
+    public OpResult lifecycle(String id, Map<String, Object> body) {
+        Supervisor s = sups.get(id);
+        if (s == null) return OpResult.error(404, "unknown-app", "no app named " + id);
+        if (s.locked()) return OpResult.error(409, "locked", "locked by another launcher");
+        Object ev = body.get("event");
+        if (!"stopping".equals(ev) && !"alive".equals(ev)) {
+            return OpResult.error(400, "bad-event", "unknown event " + (ev == null ? "(none)" : "'" + ev + "'")
+                    + " - this launcher knows: stopping, alive");
+        }
+        long pid = com.applauncher.util.Json.num(body, "pid", 0);
+        if (!s.cfg.remote() && pid <= 0) return OpResult.error(400, "bad-request", "pid is required for an app on this PC");
+        String why = body.get("reason") instanceof String r ? r.replaceAll("\\p{Cntrl}", " ").strip() : "";
+        if (why.length() > MAX_LIFECYCLE_REASON) why = why.substring(0, MAX_LIFECYCLE_REASON);
+        String w = why;
+        try {
+            if ("alive".equals(ev)) return s.call(() -> s.aliveNotice(pid)).get(LIFECYCLE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+            return s.call(() -> s.stoppingNotice(pid, w)).get(LIFECYCLE_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            return OpResult.accepted("queued - the launcher is busy with this app");
+        } catch (Exception e) {
+            return OpResult.error(500, "internal", e.toString());
+        }
     }
 
     /**

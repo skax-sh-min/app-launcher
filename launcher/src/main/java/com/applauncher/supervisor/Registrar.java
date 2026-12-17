@@ -107,12 +107,20 @@ final class Registrar {
                 return OpResult.error(409, "id-taken", id + " is already registered for " + where(c) + " - use another app id");
             }
             if (s.hasProcess()) return OpResult.error(409, "already-running", id + " is already running and watched by the launcher");
-            if (!c.registration().registered() || !c.enabled()) {
-                return known(id, c.registration().registered() ? id + " is disabled (enabled=false) - not watched"
-                        : id + " is set up by hand - the launcher starts it itself");
-            }
+            if (!c.enabled()) return known(id, id + " is disabled (enabled=false) - not watched");
             Optional<Path> runs = s.layout.runJar();
-            if (runs.isEmpty() || !samePath(runs.get(), jar)) {
+            boolean sameJar = runs.isPresent() && samePath(runs.get(), jar);
+            if (!c.registration().registered()) {
+                // 사람이 쓴 설정 — 런처가 띄울 jar 와 같으면 그 프로세스에 붙는다(DESIGN §9.8.2). 붙기만 하고 새로 실행하는 것이 없다.
+                // 다른 jar 면 그 프로세스는 이 설정의 앱이 아니다 — 감시하지 않는다
+                if (!sameJar) {
+                    return known(id, id + " is set up by hand to run " + runs.map(Path::toString).orElse("(no jar)")
+                            + " - this process runs another jar, so the launcher does not watch it");
+                }
+                if (s.busy()) return OpResult.error(409, "updating", id + " is being updated");
+                return adopted(s, pid, version, apiUrlSeen, List.of());
+            }
+            if (!sameJar) {
                 return OpResult.error(409, "jar-mismatch", "the launcher runs " + runs.map(Path::toString).orElse("(no jar)") + " for " + id
                         + " - start that jar, or start it with: launcher --ctl start " + id).with("jar", runs.map(Path::toString).orElse(null));
             }
