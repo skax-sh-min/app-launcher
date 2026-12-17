@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" xmlns:layout="http://www.ultraq.net.nz/thymeleaf/layout"
+      layout:decorate="~{layout/base}">
+<head>
+    <title th:text="${app.id}">app</title>
+</head>
+<body>
+<section layout:fragment="content">
+
+    <a class="small text-decoration-none" th:href="@{/}"><i class="bi bi-arrow-left"></i> 목록</a>
+
+    <!-- 상태 머리 — 바뀌는 중이면 2초, 아니면 10초마다 다시 읽는다(서버가 상태를 보고 주기를 고른다) -->
+    <div id="status-header" th:fragment="header" data-poll class="border-bottom pb-3 mb-3 mt-2"
+         th:hx-get="@{/apps/{id}/header(id=${app.id})}"
+         th:hx-trigger="${headerPoll}"
+         hx-swap="outerHTML">
+        <th:block th:if="${partial}"><div th:replace="~{fragments/common :: banner-clear}"></div></th:block>
+        <div class="d-flex flex-wrap align-items-center gap-2">
+            <h1 class="h4 mb-0 me-1" th:text="${app.id}">rag-agent</h1>
+            <span th:replace="~{fragments/common :: badge(${app.state})}"></span>
+            <span class="text-body-secondary small" th:if="${app.since != null}" th:text="${@fmt.since(app.since)}">3일 2시간</span>
+            <span class="text-body-secondary small" th:if="${app.pid != null}">· pid <span th:text="${app.pid}">12345</span></span>
+            <span class="text-body-secondary small" th:if="${app.version != null}">· <span th:text="${app.version}">0.5.6</span></span>
+            <span th:if="${app.updateAvailable}" class="badge text-bg-primary"><i class="bi bi-arrow-up-circle-fill"></i>
+                <span th:text="${app.latestVersion}">0.5.7</span></span>
+            <span th:if="${app.approved == false and app.remoteHost == null}" class="badge text-bg-warning">
+                <i class="bi bi-shield-exclamation"></i> 승인 대기</span>
+            <span th:if="${app.remoteHost != null}" class="badge text-bg-light"><i class="bi bi-pc-display"></i>
+                원격 <span th:text="${app.remoteHost}">192.168.0.20</span></span>
+            <span th:unless="${#lists.isEmpty(app.restartNeeded)}" class="badge text-bg-secondary"
+                  th:title="|바뀐 실행 설정: ${@fmt.list(app.restartNeeded)}|">
+                <i class="bi bi-arrow-clockwise"></i> 재시작 필요</span>
+            <span th:if="${app.id == selfId}" class="badge text-bg-light">이 화면</span>
+
+            <div class="ms-auto d-flex gap-2" th:unless="${app.state == 'config-error'}">
+                <button type="button" class="btn btn-sm btn-outline-success" th:hx-post="@{/apps/{id}/start(id=${app.id})}"
+                        hx-swap="none" hx-disabled-elt="this"><i class="bi bi-play-fill"></i> 시작</button>
+                <button type="button" class="btn btn-sm btn-outline-primary" th:hx-post="@{/apps/{id}/restart(id=${app.id})}"
+                        hx-swap="none" hx-disabled-elt="this" th:hx-confirm="|${app.id} 를 재시작할까요?|">
+                    <i class="bi bi-arrow-repeat"></i> 재시작</button>
+                <button th:if="${app.id != selfId}" type="button" class="btn btn-sm btn-outline-danger"
+                        th:hx-post="@{/apps/{id}/stop(id=${app.id})}" hx-swap="none" hx-disabled-elt="this"
+                        th:hx-confirm="|${app.id} 를 중지할까요?|"><i class="bi bi-stop-fill"></i> 중지</button>
+                <button th:if="${app.id == selfId}" type="button" class="btn btn-sm btn-outline-danger"
+                        th:hx-get="@{/apps/{id}/stop/confirm(id=${app.id})}" hx-target="#modal" hx-swap="innerHTML"><i class="bi bi-stop-fill"></i> 중지…</button>
+            </div>
+        </div>
+        <div class="small mt-1" th:if="${app.reason != null and !app.reason.isBlank()}">
+            <span class="text-body-secondary">사유</span> <span th:text="${app.reason}">started (pid 12345)</span>
+        </div>
+    </div>
+
+    <div th:replace="~{${tab.template()} :: tab}"></div>
+
+</section>
+
+<!-- 탭 이름 줄 — 탭 조각마다 넣는다(누른 탭이 바뀌어 보이게) -->
+<ul th:fragment="tabs" class="nav nav-tabs mb-3">
+    <li class="nav-item" th:each="t : ${tabs}">
+        <a class="nav-link" th:classappend="${t == tab} ? 'active'" th:aria-current="${t == tab} ? 'page'"
+           th:href="@{/apps/{id}/{p}(id=${app.id},p=${t.path()})}"
+           th:hx-get="@{/apps/{id}/{p}(id=${app.id},p=${t.path()})}" hx-target="#tab-content" hx-swap="outerHTML" hx-push-url="true"
+           th:text="${t.label()}">개요</a>
+    </li>
+</ul>
+</body>
+</html>

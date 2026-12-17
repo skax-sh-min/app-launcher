@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" xmlns:layout="http://www.ultraq.net.nz/thymeleaf/layout"
+      layout:decorate="~{layout/base}">
+<head>
+    <title>앱 목록</title>
+</head>
+<body>
+<section layout:fragment="content">
+
+    <div class="d-flex align-items-center justify-content-between mb-3">
+        <h1 class="h4 mb-0">앱</h1>
+        <div class="d-flex gap-2">
+            <button type="button" class="btn btn-sm btn-outline-success" th:hx-post="@{/apps/start-all}" hx-swap="none"
+                    hx-disabled-elt="this" hx-confirm="설정대로 모든 앱을 시작할까요? (승인 전 · 원격 · 사용하지 않는 앱은 빼고)">
+                <i class="bi bi-play-fill"></i> 모두 시작
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-danger" th:hx-get="@{/apps/stop-all/confirm}" hx-target="#modal" hx-swap="innerHTML">
+                <i class="bi bi-stop-fill"></i> 모두 중지
+            </button>
+        </div>
+    </div>
+
+    <!-- 5초마다 이 영역만 다시 읽는다 — 요약 카드 · 설정 오류 경고 · 연결 띠 · 표가 한 조각(런처 호출 한 번) -->
+    <div id="live" th:fragment="live" data-poll
+         th:hx-get="@{/(state=${view.filter.key()})}"
+         hx-trigger="every 5s, apps-changed from:body, visible-again from:body" hx-swap="outerHTML">
+
+        <div th:unless="${view.connected}" class="alert alert-warning py-2 small" role="status">
+            <i class="bi bi-plug"></i> 런처에 연결할 수 없음 —
+            <span th:if="${view.at != null}">아래는 <span th:text="${@fmt.clock(view.at)}">10:42:13</span> 의 정보입니다.</span>
+            <span th:if="${view.at == null}">아직 받은 정보가 없습니다.</span>
+            작업 버튼은 런처가 돌아오면 다시 됩니다.
+        </div>
+
+        <div class="row row-cols-2 row-cols-md-5 g-2 mb-3">
+            <div class="col" th:each="c : ${view.cards}">
+                <a class="card h-100 text-decoration-none summary-card" th:classappend="${c.active} ? 'border-primary border-2'"
+                   th:href="@{/(state=${c.filter.key()})}">
+                    <div class="card-body py-2">
+                        <div class="small text-body-secondary" th:text="${c.filter.label()}">전체</div>
+                        <div class="fs-4 fw-semibold" th:text="${c.count}">0</div>
+                    </div>
+                </a>
+            </div>
+        </div>
+
+        <div th:each="e : ${view.configErrors}" class="alert alert-danger py-2 d-flex align-items-center gap-2" role="alert">
+            <i class="bi bi-file-earmark-x"></i>
+            <div class="flex-grow-1">
+                <strong>설정 오류</strong> · <span th:text="${e.id}">legacy-tool</span>:
+                <span th:text="${e.reason}">depends-on: no app named 'chroma'</span>
+            </div>
+            <a class="btn btn-sm btn-outline-danger" th:href="@{/apps/{id}/overview(id=${e.id})}">보기</a>
+        </div>
+
+        <div class="table-responsive">
+            <table class="table table-hover align-middle mb-1">
+                <thead>
+                <tr>
+                    <th scope="col">상태</th>
+                    <th scope="col">앱</th>
+                    <th scope="col">종류</th>
+                    <th scope="col">버전</th>
+                    <th scope="col">상태 확인</th>
+                    <th scope="col">선후 관계</th>
+                    <th scope="col" class="text-end"><span class="visually-hidden">작업</span></th>
+                </tr>
+                </thead>
+                <tbody>
+                <tr th:if="${view.rows.isEmpty()}">
+                    <td colspan="7" class="text-center text-body-secondary py-4">
+                        <span th:if="${view.filter.name() == 'ALL'}">등록된 앱이 없습니다.</span>
+                        <span th:unless="${view.filter.name() == 'ALL'}">이 조건의 앱이 없습니다.</span>
+                    </td>
+                </tr>
+                <tr th:each="a : ${view.rows}">
+                    <td><span th:replace="~{fragments/common :: badge(${a.state})}"></span></td>
+                    <td>
+                        <a class="fw-semibold" th:href="@{/apps/{id}/overview(id=${a.id})}" th:text="${a.id}">rag-agent</a>
+                        <span th:if="${a.id == selfId}" class="badge text-bg-light">이 화면</span>
+                        <span th:if="${a.approved == false and a.remoteHost == null}" class="badge text-bg-warning">
+                            <i class="bi bi-shield-exclamation"></i> 승인 대기</span>
+                        <span th:if="${a.restartNeeded}" class="badge text-bg-secondary" title="실행 설정을 바꿨는데 돌고 있는 프로세스는 옛 설정입니다">
+                            <i class="bi bi-arrow-clockwise"></i> 재시작 필요</span>
+                        <span th:if="${a.enabled == false}" class="badge text-bg-light">사용 안 함</span>
+                    </td>
+                    <td class="small" th:text="${@fmt.kind(a)}">업데이트</td>
+                    <td class="text-nowrap">
+                        <span th:text="${a.version}">0.5.6</span>
+                        <span th:if="${a.updateAvailable}" class="text-primary" title="업데이트 가능">
+                            → <span th:text="${a.latestVersion}">0.5.7</span> <i class="bi bi-arrow-up-circle-fill"></i>
+                        </span>
+                    </td>
+                    <td class="small" th:text="${@fmt.health(a.health)}">12ms · 3초 전</td>
+                    <td class="small">
+                        <span th:unless="${#lists.isEmpty(a.dependsOn)}" title="선행 앱">← <span th:text="${@fmt.list(a.dependsOn)}">chroma</span></span>
+                        <span th:unless="${#lists.isEmpty(a.requiredBy)}" title="기대는 앱">→ <span th:text="${@fmt.list(a.requiredBy)}">rag-agent</span></span>
+                    </td>
+                    <td class="text-end">
+                        <div class="dropdown">
+                            <!-- 표의 가로 스크롤 영역에 잘리지 않게 메뉴를 화면 기준(fixed)으로 띄운다 -->
+                            <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-toggle="dropdown" aria-expanded="false"
+                                    data-bs-popper-config='{"strategy":"fixed"}'
+                                    th:aria-label="|${a.id} 작업|" th:disabled="${!view.connected}">
+                                <i class="bi bi-three-dots-vertical"></i>
+                            </button>
+                            <ul class="dropdown-menu dropdown-menu-end">
+                                <li>
+                                    <button type="button" class="dropdown-item" th:hx-post="@{/apps/{id}/start(id=${a.id})}" hx-swap="none">
+                                        <i class="bi bi-play-fill"></i> 시작
+                                    </button>
+                                </li>
+                                <li>
+                                    <button type="button" class="dropdown-item" th:hx-post="@{/apps/{id}/restart(id=${a.id})}" hx-swap="none"
+                                            th:hx-confirm="|${a.id} 를 재시작할까요?|">
+                                        <i class="bi bi-arrow-repeat"></i> 재시작
+                                    </button>
+                                </li>
+                                <li>
+                                    <button th:if="${a.id != selfId}" type="button" class="dropdown-item text-danger"
+                                            th:hx-post="@{/apps/{id}/stop(id=${a.id})}" hx-swap="none" th:hx-confirm="|${a.id} 를 중지할까요?|">
+                                        <i class="bi bi-stop-fill"></i> 중지
+                                    </button>
+                                    <button th:if="${a.id == selfId}" type="button" class="dropdown-item text-danger"
+                                            th:hx-get="@{/apps/{id}/stop/confirm(id=${a.id})}" hx-target="#modal" hx-swap="innerHTML">
+                                        <i class="bi bi-stop-fill"></i> 중지…
+                                    </button>
+                                </li>
+                            </ul>
+                        </div>
+                    </td>
+                </tr>
+                </tbody>
+            </table>
+        </div>
+        <div class="text-end small text-body-secondary">
+            5초마다 새로 고침<span th:if="${view.at != null}"> · 마지막 <span th:text="${@fmt.clock(view.at)}">10:42:13</span></span>
+        </div>
+    </div>
+
+</section>
+</body>
+</html>

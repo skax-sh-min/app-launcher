@@ -6,6 +6,8 @@
 > **개정 (2026-12-09)**: 업데이트 절차를 다시 정의했다 — 데이터 백업·복원을 런처가 한다(`backup.paths`), 정지 전에 앱에 묻는다(`stop-check`), hook 은 `cmd:` 만 남긴다(§7, §8). 앱 쪽 연동은 이 저장소의 라이브러리로 제공한다(§9.5).
 >
 > **개정 (2026-12-16)**: 앱 자동 등록을 설계하고 구현했다 — 연동 라이브러리를 넣은 앱이 실행될 때 같은 PC(또는 같은 서브넷의 PC)의 런처를 찾아 스스로 등록하고, 런처는 설정 파일을 만들어 그 앱을 감시한다. 다른 PC 의 앱은 감시와 정상 종료 요청만 한다. 런처가 그 앱을 새로 띄우는 일은 관리자 승인 뒤에만 하고, 앱이 죽으면 감시를 멈추고 앱이 다시 알려 오기를 기다린다(§9.6).
+>
+> **개정 (2026-12-17)**: 웹 관리 화면을 설계하고 구현 순서 1~5 를 구현했다(콘솔은 설치 ZIP 에 들어 있고 릴리즈의 콘솔 jar 로 스스로 업데이트된다) — 앱 목록·상태·버전·업데이트를 보고 앱마다 설정을 보고 고친다. 런처에 넣지 않고 런처가 감독하는 별도 앱(`console` 모듈, Thymeleaf + Layout Dialect + HTMX)으로 두어 런처의 의존성 0 을 지키고, 로그인 없이 같은 서브넷에서만 열리며 실행 설정과 승인은 런처 PC 에서만 고친다. 런처에는 앱 설정 읽기·쓰기 API 와 앱 하나의 설정 다시 읽기를 더한다(§9.7).
 
 ---
 
@@ -29,8 +31,9 @@
 | 크래시 재시작 (횟수 제한) | 여러 서버에 걸친 배포·오케스트레이션 |
 | 주기적 liveness 확인, 실패 시 재시작 | 메트릭 수집·대시보드 |
 | 업데이트: 확인 → 받기 → 검증 → 교체 → 확인 → 실패 시 롤백 | 런처 자신의 자동 업데이트 |
-| 업데이트 때 지정한 데이터 폴더의 백업·롤백 시 복원, 정지 전 확인(§7.3, §7.4) | 웹 관리 화면 (2단계) |
-| 로컬 관리 API + CLI, 앱이 자기 업데이트 정보를 묻는 앱용 API | 원격 접속 관리 |
+| 업데이트 때 지정한 데이터 폴더의 백업·롤백 시 복원, 정지 전 확인(§7.3, §7.4) | 런처 PC 의 서브넷 밖(다른 망·인터넷)에서의 관리 |
+| 로컬 관리 API + CLI, 앱이 자기 업데이트 정보를 묻는 앱용 API | 웹 화면의 로그인·사용자 구분 |
+| 웹 관리 화면 — 앱 목록·상태·버전·업데이트, 앱마다 설정 보기·고치기. 런처 PC 와 같은 서브넷에서만 (§9.7, 설계) | |
 | 앱 사이 선후 관계 (시작·중지 순서, §5.6) | 여러 서버에 걸친 의존 관계 |
 | 업데이트 없이 실행·중지만 하는 앱 (§4.4) | |
 | 앱 자동 등록 — 연동 라이브러리를 넣은 앱이 실행될 때 같은 PC 의 런처에 등록, 승인 전에는 감시·종료만. 같은 서브넷의 다른 PC 앱은 감시·종료 요청만 (§9.6) | 다른 PC 앱의 실행·재시작·업데이트 적용 · 서브넷 밖의 등록 · 등록 해제 API |
@@ -66,6 +69,7 @@
                 │      └─────── ProcessControl ── start / stop / kill tree / adopt  │
                 │                                                                  │
                 │   ControlApi (127.0.0.1, 토큰) ◄── CLI `launcher --ctl ...`      │
+                │                                ◄── 웹 관리 화면 console (§9.7)  │
                 │   RegisterApi (토큰 없음) ◄── 앱의 연동 라이브러리 (§9.6)        │
                 └──────────────────────────────────────────────────────────────────┘
                           │ 자식 프로세스 (stdout/stderr 는 파일로 직접)
@@ -81,6 +85,7 @@
 |---|---|---|
 | `launcher` (`app-launcher`) | 런처 서비스 본체 — 실행 jar | 없음 (JDK) |
 | `integration` (`app-launcher-integration`) | 앱이 넣는 연동 라이브러리 — jar 하나에 JDK 전용 클라이언트(`com.applauncher.client`: 런처 앱용 API, 정지 확인·종료 요청의 확인 규칙)와 Spring Boot 자동 설정(`com.applauncher.spring`: 엔드포인트·보안 체인·빈 등록) (§9.5). **부모 pom 을 상속하지 않는다** — 루트는 묶어서 빌드할 뿐이다 | 실행 의존성 없음 (Spring Boot 는 provided) |
+| `console` (`app-launcher-console`) — 설계 | 웹 관리 화면 — 런처가 감독하는 별도 앱, 관리 API 의 클라이언트 (§9.7) | Spring Boot · Thymeleaf · Layout Dialect · Spring Security · WebJars(Bootstrap · Bootstrap Icons · htmx) · 연동 라이브러리 |
 
 아래는 `launcher` 모듈 안의 패키지(`com.applauncher.*`)다. 위 그림의 이름과는 이렇게 이어진다: `AppRegistry` → `AppManager`, `UpdateManager` → `Supervisor` 의 업데이트 절차와 `update` 패키지, `HealthMonitor` → `HealthChecker`, `ControlApi` → `ApiServer`.
 
@@ -121,7 +126,7 @@
 | 프로세스 트리, pid·시작 시각 | JDK `ProcessHandle` | — |
 | 파일 잠금, 원자적 이동, 트리 복사 | JDK NIO (`Files.walkFileTree`) | — |
 | 로그 회전 | 직접 구현 (날짜별 파일 + 보존 일수) | 단순하다 |
-| (2단계) 웹 관리 화면 | 미정 — 정적 HTML + API 호출로 라이브러리 없이 가능한지 먼저 본다 | |
+| 웹 관리 화면 | 런처 밖의 별도 앱(`console` 모듈) — Spring Boot + Thymeleaf + Layout Dialect + HTMX | 서버 렌더링 화면에는 템플릿·세션·CSRF·폼 바인딩이 필요하다. 런처에 넣으면 의존성 0 이 깨지므로 런처가 감독·업데이트하는 앱으로 뗀다(§9.7) |
 
 런처(`launcher` 모듈)의 라이브러리는 **0개**다. 앱에 넣는 `integration` 의 클라이언트 쪽도 JDK 만 쓴다(앱의 의존성 충돌을 만들지 않게). 자동 설정 쪽의 Spring 은 앱이 이미 가진 것을 `provided` 로 쓴다.
 
@@ -288,7 +293,7 @@ hook.timeout=120s
 - 기간은 `ms`/`s`/`m`/`h` 접미사. 접미사가 없으면 거절한다(단위 실수 방지).
 - `${home}`, `${id}`, `${version}`, `${env.<키>}`(같은 파일의 `env.<키>` 값 — 데이터 위치를 한 번만 적기 위해) 치환만 지원한다. `${env.X}` 는 `env-file` 값을 읽지 않는다(출처를 런처 설정 파일 하나로 두려고).
 - **검증 실패는 그 앱만 등록하지 않는다.** 런처 로그와 `GET /apps` 에 `config-error` 상태와 사유로 보인다.
-- 설정을 바꾸면 1단계에서는 **런처를 재시작**해야 반영된다. 앱은 멈추지 않으므로(§5.4) 부담이 작다. 실행 중 다시 읽기는 2단계. 예외는 둘이다 — 자동 등록이 만든 새 앱과 승인(`approved`)은 런처가 파일을 쓰면서 바로 반영한다(§9.6).
+- 설정을 바꾸면 1단계에서는 **런처를 재시작**해야 반영된다. 앱은 멈추지 않으므로(§5.4) 부담이 작다. 실행 중 다시 읽기는 2단계. 예외는 셋이다 — 자동 등록이 만든 새 앱과 승인(`approved`)은 런처가 파일을 쓰면서 바로 반영한다(§9.6). 설정 API(`PUT /apps/{id}/config` — 웹 관리 화면이 쓴다)로 바꾼 것도 런처가 파일을 쓰면서 바로 반영한다(§9.7). 파일을 직접 고친 것은 여전히 런처 재시작이다.
 - 같은 `home` 을 두 앱이 쓰면 둘 다 거절한다.
 - 설정 파일은 임의 명령(`cmd:` hook, `java.opts`)을 실행할 수 있으므로 **런처 서비스 계정만 쓸 수 있는 권한**으로 둔다. 운영 문서에 적는다. 구현: 런처 home · `launcher.properties` · `apps/` 를 다른 사용자가 바꿀 수 있으면 기동 로그와 `--validate` 가 경고한다.
 - `jar.path` 와 `update.source≠none` 을 함께 쓰면, 또는 업데이트를 쓰는데 `health.url` 이 없으면 그 앱은 `CONFIG_ERROR`.
@@ -722,6 +727,8 @@ Hook 은 업데이트 절차에 **앱별 추가 작업**을 끼우는 선택 기
 | `GET /apps/{id}/approve` | 승인할 내용 — jar 경로·크기·SHA-256·소유자, java·옵션·인자, 경고(§9.6). 관리자 토큰만 |
 | `POST /apps/{id}/approve` | 자동 등록 앱 승인 — 앱 설정의 `approved=false` 를 `true` 로 바꿔 쓰고 바로 반영(§9.6). 관리자 토큰만 |
 | `POST /register` | 앱 자동 등록·다시 알림. **토큰 없음** — 이 PC 또는 같은 서브넷에서 온 JSON 요청만, `register.enabled=true` 일 때(§9.6) |
+| `GET /apps/{id}/config` | 앱 설정 — 파일 원문, `etag`, 키마다 파일의 값·적용 값·출처, `restartNeeded`. 설정 오류 앱도. 관리자 토큰만(§9.7) |
+| `PUT /apps/{id}/config[?dryRun=true]` | 키 단위로 고치고 바로 반영 — `If-Match` 필수, 기동 때와 같은 검증, 줄 단위로 써서 주석·순서를 지킨다. 관리자 토큰만(§9.7) |
 
 > 구현: 수명주기 조작·적용은 기다리지 않고 `202` 를 돌려준다(결과는 `GET /apps/{id}` 로 본다). 즉시 확인은 앱마다 10초에 한 번(`429`)이고 결과가 저장될 때까지(최대 30초) 기다렸다 돌려준다. 적용은 선행 앱이 모두 `RUNNING` 이어야 한다(`409 dependency-not-running`).
 
@@ -1013,7 +1020,7 @@ update.verify.build-info=false       # 지금 jar 에 build-info.properties 가 
 - 업데이트를 쓰는 앱은 `health.url` 이 필수다(§4.3) — 스타터의 `{base-path}/health` 가 채운다.
 - 버전 배치로 만들 때는 실행 중인 jar 를 `versions/<버전>/<jar.name>` 으로 **복사**하고(이미 그 자리에서 실행 중이면 복사하지 않는다) `current.txt` 를 쓴다. 버전은 런처가 jar 에서 읽는다(§4.4 의 버전 표시 순서). 버전을 알 수 없으면 업데이트 없이(`jar.path`) 등록하고 `warnings` 에 `update-not-registered: version-unknown` 을 남긴다.
 - 파일은 임시 이름으로 쓰고, 기동 때와 같은 검증(§4.3)을 통과해야 이름을 바꿔 확정한다. 검증에 실패하면 파일을 남기지 않고 400 과 사유를 돌려준다.
-- **한 번 만든 파일은 런처가 다시 쓰지 않는다** — 다시 알림도 파일을 바꾸지 않는다. 예외는 승인(`approved` 한 줄)뿐이다. 그 뒤의 변경(업데이트 소스 추가, `env.*`, 자동 재시작으로 바꾸기)은 사람이 파일을 고치고 런처를 재시작한다(§4.3).
+- **한 번 만든 파일은 등록이 다시 쓰지 않는다** — 다시 알림도 파일을 바꾸지 않는다. 런처가 쓰는 것은 승인(`approved` 한 줄)과, 사람이 설정 API(웹 관리 화면, §9.7)로 요청한 변경뿐이다. 그 밖의 변경(업데이트 소스 추가, `env.*`, 자동 재시작으로 바꾸기)은 사람이 파일을 고치고 런처를 재시작한다(§4.3).
 - 지금까지 앱 목록은 런처 기동 때 한 번 만들고 고정이었다. 자동 등록은 **앱 추가만** 실행 중에 한다 — 2단계의 "설정 다시 읽기" 중 일부를 앞당긴다(§11). 선후 관계가 없는 새 앱이라 그래프 검증은 그 앱 하나로 끝난다.
 
 **승인** — 런처가 그 앱을 새로 띄우는 일은 관리자 승인 뒤에만
@@ -1122,6 +1129,351 @@ update.github.asset=md2docu-{version}.jar
 > - 연동 라이브러리는 연결 실패뿐 아니라 `429`·`5xx` 에도 `retry-interval` 뒤 다시 보낸다(런처가 잠시 받을 수 없는 경우). 상태 확인 엔드포인트(`{base-path}/health`)는 등록 전에도 답한다 — 런처가 등록 직후 묻는다.
 > - 등록 요청의 값이 설정 파일 한 줄로 옮겨지지 않으면(줄바꿈, `${`, 값 뒤 주석으로 읽힐 `" #"`, 큰따옴표가 든 인자) `400` 이다.
 
+### 9.7 웹 관리 화면 (`app-launcher-console`)
+
+> 상태: 설계 (2026-12-17). 구현 순서 1~5(런처 쪽 설정 API · 콘솔 뼈대 · 업데이트·승인 탭 · 설정 탭 · 배포)를 모두 구현했다.
+> 사용자가 정한 것: 서버 렌더링(Thymeleaf + Layout Dialect + HTMX, Bootstrap 5 + Bootstrap Icons, JS 프레임워크 없음) · 메인은 앱 목록과 상태·버전·업데이트 가능 여부 · 목록에서 앱을 눌러 그 앱의 설정 보기·고치기 · 내부망(같은 망)에서만 접속 · 로그인 없음 · 런처 밖의 별도 앱 · 실행 설정과 승인은 런처 PC 에서만(§12 결정된 사항 2026-12-17). 그 밖은 이 절의 제안이다.
+
+**목적**: 지금은 앱 상태를 보려면 런처 PC 에서 `--ctl status` 를, 설정을 바꾸려면 `apps/<id>.properties` 를 고치고 런처를 재시작해야 한다(§4.3). 웹 화면 하나에서 앱 목록·상태·버전·새 버전을 보고, 앱을 눌러 그 앱의 설정을 보고 고치게 한다. 화면은 **런처 PC 와 같은 망(서브넷)** 에서만 열린다.
+
+| 한다 | 하지 않는다 (지금은) |
+|---|---|
+| 앱 목록 — 상태, 버전(현재 → 최신), 업데이트 가능, 상태 확인 결과, 선후 관계, 승인 대기 · 원격 앱 표시 | 앱 추가·삭제 — 추가는 자동 등록(§9.6)·`--add-app`, 삭제는 2단계 "설정 다시 읽기" |
+| 앱 상세 — 개요, 업데이트(확인·적용·취소), 설정 보기·고치기, 출력 로그, 승인 | `launcher.properties` 고치기 — 보기만 |
+| 시작·중지·재시작, 모두 시작·중지 | 로그인 · 사용자 구분 — 같은 서브넷이면 누구나 쓴다(아래 ③ 이 실행 설정을 막는다) |
+| 설정 오류 앱(`CONFIG_ERROR`)의 설정 고치기 → 검증을 통과하면 바로 등록 | 앱 자체의 설정(앱의 `.env`·DB — §1.3 그대로) |
+| | 여러 런처를 한 화면에 · 실시간 푸시(SSE·WebSocket) — 몇 초 간격 폴링으로 충분하다 |
+
+**구조 — 런처 밖의 앱 하나**
+
+```
+ 브라우저 (런처 PC 와 같은 서브넷)
+    │ HTTP :7080                              ← LAN 에 열리는 것은 이것뿐
+    ▼
+ app-launcher-console   Spring Boot · Thymeleaf + Layout Dialect + HTMX · Bootstrap 5 + Bootstrap Icons
+    │  런처가 띄우고 감독·업데이트하는 앱 하나 (apps/console.properties)
+    │  ① 접근 범위 필터 ② 요청 위조 막기(Host · CSRF) ③ 실행 설정 · 승인은 런처 PC 에서만   (아래 "접근 제어")
+    │
+    │ HTTP 127.0.0.1:7070 · Authorization: Bearer <launcher.token>   ← 관리 API(§9.1), 루프백 그대로
+    ▼
+ app-launcher   의존성 0 그대로
+```
+
+- **런처에 넣지 않는다.** 런처는 라이브러리가 0개다(§2.2) — 모든 앱보다 오래 살고 가장 늦게 업데이트되므로 의존성 취약점 때문에 다시 배포하는 일을 줄이려는 것이다. Thymeleaf·Layout Dialect·Spring 과 그 전이 의존성을 넣으면 이 원칙이 깨진다. 콘솔을 런처가 감독하는 앱으로 두면 콘솔 의존성의 갱신은 **콘솔 릴리즈 → 런처의 보통 업데이트(§7, trial·롤백 포함)** 로 끝나고 런처는 재시작하지 않는다.
+- **LAN 에 열리는 것은 콘솔뿐**이다. 관리 API 는 루프백에 남는다(`register.remote=true` 로 LAN 에 묶은 경우는 지금 그대로, §9.6).
+- **콘솔은 관리 API 의 클라이언트일 뿐**이다. 콘솔이 읽는 파일은 런처 주소를 알기 위한 `launcher.properties` 와 `launcher.token` 둘이고, 앱 설정 파일은 런처가 쓴다(아래 "런처 쪽 — 설정 API") — 검증 코드가 하나이고, 자동 등록·승인과 같은 줄에 세워 쓴다(원칙 2 "파일은 런처만 만진다"와 같은 결).
+- 콘솔이 죽거나 멈춰도 런처와 앱은 그대로다. CLI(§9.2)도 그대로 남는다 — 콘솔을 다시 켜는 것은 `launcher --ctl start console`.
+
+버린 안:
+
+| 안 | 버린 이유 |
+|---|---|
+| 런처에 넣기 (Thymeleaf 를 JDK `HttpServer` 위에서 직접) | 런처 의존성 0 원칙이 깨진다. 세션·CSRF·폼 바인딩을 직접 만들어야 한다. 런처 프로세스가 LAN 에 열린다 |
+| 런처가 정적 HTML 을 주고 브라우저 JS 가 관리 API 를 부른다 (§2.3 의 처음 생각) | 정한 기술(서버 렌더링 + HTMX)이 아니다. 브라우저가 관리 토큰을 쥐어야 하고 관리 API 가 LAN 에 열려야 한다 |
+| 콘솔을 런처와 따로 OS 서비스로 | 서비스를 하나 더 등록해야 하고, 콘솔 업데이트 수단을 따로 만들어야 한다 |
+
+**배치·실행**
+
+- 저장소의 새 Maven 모듈 `console`(artifactId `app-launcher-console`, Java 21, 실행 jar 하나). Spring Boot 4.2(연동 라이브러리와 같은 줄, §9.5) — Spring MVC · Spring Security · Thymeleaf · `thymeleaf-layout-dialect` · 연동 라이브러리. Bootstrap · Bootstrap Icons · htmx 는 **jar 안에 넣는다**(WebJars, `/webjars/**`) — 폐쇄망(§7.8 folder 소스의 전제)에서도 화면이 깨지지 않게 CDN 을 쓰지 않는다. 버전은 pom 에 고정한다.
+- 연동 라이브러리를 넣으므로 콘솔은 상태 확인·정지 확인·정상 종료 엔드포인트를 갖춘 **보통의 앱**이다(§9.5) — Windows 에서도 정상 종료된다. 런처가 띄우므로 자동 등록은 하지 않는다(`LAUNCHER_APP_TOKEN` 이 있다).
+- 릴리즈에 `app-launcher-console-X.Y.Z.jar` 와 `.sha256` 을 더한다(`docs/RELEASE.md`) — 그래서 콘솔 앱 설정은 이 저장소의 GitHub 릴리즈를 업데이트 소스로 쓴다. 콘솔 빌드는 jar **루트**의 `META-INF/build-info.properties` 에 `build.version` 을 넣는다 — 런처의 검증(§7.2 verify)이 그 자리를 읽는다. spring-boot-maven-plugin 의 `build-info` 목표면 된다: 처음엔 `BOOT-INF/classes/` 아래로 들어갈 줄 알았으나, repackage 는 원래 jar 의 `META-INF/`(서비스 파일 등 몇 가지만 빼고)를 루트에 그대로 둔다(구현 때 확인). 릴리즈 스크립트가 루트의 값을 검증한다.
+- 설치 ZIP 에 콘솔 jar 를 **콘솔 home 의 버전 배치 그대로**(`console/versions/<v>/app-launcher-console-<v>.jar`, §3.2) 넣는다 — 푸는 곳이 런처 home 이므로 복사할 것이 없다. ZIP 은 런처와 콘솔을 함께 담으므로 런처 모듈이 아니라 둘에 의존하는 `dist` 모듈(코드 없음, pom 하나)이 만든다. `--install` 은 `console/current.txt`(없을 때만 — 가장 높은 버전)와 아래 초안 `apps/console.properties` 를 만든다(있는 파일은 둔다). 콘솔 jar 가 없으면(런처 jar 만 받은 설치) 둘 다 만들지 않는다 — jar 없는 앱 설정은 시작마다 실패만 남긴다.
+- 초안은 `CONSOLE_LISTEN` 을 주석으로 둔다 — **처음엔 런처 PC 에서만 열린다.** LAN 에 여는 것은 운영자가 주소를 적고 방화벽을 열 때다. `home=console`(런처 home 기준), `env.CONSOLE_LAUNCHER_HOME` 은 설치한 런처 home 의 절대 경로.
+
+```properties
+id=console
+home=C:/app-launcher/console
+jar.name=app-launcher-console-{version}.jar
+java.opts=-Xmx256m -Dfile.encoding=UTF-8
+env.CONSOLE_LAUNCHER_HOME=C:/app-launcher      # launcher.properties · launcher.token 을 읽을 곳
+env.CONSOLE_LISTEN=192.168.0.10                # 루프백 말고 더 열 주소 — 이 PC 의 LAN 주소. 비면 루프백만(이 PC 에서만 열림)
+env.SERVER_PORT=7080
+start.on-launcher-start=true
+health.url=http://127.0.0.1:7080/internal/launcher/health
+shutdown.url=http://127.0.0.1:7080/internal/launcher/shutdown
+update.source=github
+update.github.repo=skax-sh-min/app-launcher
+update.github.asset=app-launcher-console-{version}.jar
+update.apply=manual
+```
+
+콘솔 설정 (환경변수 또는 콘솔의 `application.properties`):
+
+| 키 (환경변수) | 기본 | 뜻 |
+|---|---|---|
+| `console.launcher-home` (`CONSOLE_LAUNCHER_HOME`) | (필수) | 런처 home. `launcher.properties` 의 `api.bind`·`api.port` 로 관리 API 주소를 정하고(`0.0.0.0` 이면 `127.0.0.1`), `launcher.token` 을 읽는다 |
+| `console.listen` (`CONSOLE_LISTEN`) | (없음) | 루프백(`127.0.0.1`) 말고 더 열 주소들. **루프백은 늘 연다** — 런처의 상태 확인·종료 요청이 루프백으로 오고(§4.3), 런처 PC 에서만 하는 일(아래 ③)도 루프백으로 판정한다. `0.0.0.0` 도 받지만 기동 때 경고한다 — VPN·다른 망의 인터페이스에도 열린다(①이 막지만 OS 방화벽으로도 막을 것) |
+| `server.port` (`SERVER_PORT`) | `7080` | |
+| `console.allow` (`CONSOLE_ALLOW`) | `subnet` | 접속을 받는 범위. `subnet` = 이 PC 의 켜진 인터페이스와 같은 서브넷(§9.6 의 판정과 같다 — 연동 라이브러리의 `Hosts`). 또는 CIDR 목록(`192.168.0.0/24,10.20.0.0/16`) — 둘을 섞어도 된다(`subnet,10.20.0.0/16`). 루프백은 늘 받는다 |
+| `console.hosts` (`CONSOLE_HOSTS`) | (없음) | `Host` 헤더로 받을 이름(IP 리터럴과 `localhost` 는 늘 받는다). 예: `launcher-pc,launcher-pc.corp.local` |
+| `console.local-edit` (`CONSOLE_LOCAL_EDIT`) | `true` | 런처 PC(루프백)에서 실행 키 고치기·승인·가린 값 보기를 할지. `false` 면 루프백도 LAN 과 같다(아래 ③) |
+
+**접근 제어 — 세 겹**
+
+로그인은 없다(결정 2026-12-17). 접속할 수 있는 범위 — 런처 PC 의 서브넷 — 가 곧 신뢰 범위이고, 그 안의 누구나 화면을 쓴다. 그래서 ① 이 범위를 지키고, ② 가 그 범위 안의 브라우저를 빌린 요청을 막고, ③ 이 런처 PC 에서 새로운 것을 실행하게 하는 일만 런처 PC 에 남긴다.
+
+① **망 — 같은 서브넷만** (요구 사항)
+- 모든 요청의 맨 앞(Spring Security 체인보다 앞, 정적 파일 포함)에서 **소켓의 원격 주소**를 `console.allow` 와 대조한다. 밖이면 `403`(짧은 텍스트, 로그는 같은 주소당 분에 한 번).
+- 프록시 헤더(`Forwarded`, `X-Forwarded-For`, `X-Real-IP`)가 있으면 `403` 이다 — 앞에 프록시를 두면 모든 요청이 프록시 주소(흔히 루프백)로 보여 범위 판정과 ③ 이 무의미해진다(§7.6 의 프록시 거절과 같은 결). Spring 의 `server.forward-headers-strategy` 는 `none`.
+② **요청 위조 막기** — 로그인이 없으므로 "범위 안에서 온 요청"이 곧 권한이다. 그래서 범위 안 사용자의 브라우저를 빌려 오는 요청(그 사용자가 연 외부 웹 페이지가 보내는 요청)을 막는 것이 이 겹의 일이다.
+- `Host` 헤더가 IP 리터럴·`localhost`·`console.hosts` 가 아니면 `403` — DNS 리바인딩을 막는다. 리바인딩되면 외부 페이지가 콘솔과 같은 출처가 되어 화면을 읽고 아래 CSRF 토큰까지 가져갈 수 있으므로, 로그인이 없는 이 화면에서는 이 확인이 CSRF 토큰의 전제다.
+- CSRF: Spring Security 기본(동기화 토큰). 다른 사이트의 폼 POST 는 토큰을 모르므로 거절된다. 레이아웃의 `<meta name="_csrf">`·`<meta name="_csrf_header">` 를 `app.js` 가 모든 htmx 요청 헤더에 싣는다(`htmx:configRequest`).
+- 쓰기 요청(POST)에 `Origin` 헤더가 있으면 콘솔 자신의 출처여야 한다 — CSRF 토큰과 겹치는 두 번째 확인.
+- 세션은 CSRF 토큰을 두는 데만 쓴다(사용자 정보는 없다). 쿠키는 `HttpOnly` · `SameSite=Strict`. 열어 둔 화면은 폴링이 세션을 살려 두므로 토큰이 끊기지 않는다. 콘솔이 재시작돼 토큰이 맞지 않으면 htmx 요청에 `HX-Refresh: true` 를 돌려 화면을 다시 읽게 한다(입력 중이던 설정 값은 잃는다 — 토스트로 알린다).
+
+③ **"무엇을 실행할지" 정하는 일은 런처 PC 에서만**
+- 왜: 로그인이 없으므로 이것이 없으면 같은 서브넷의 누구나 실행 설정(`java.opts`·`env.*`·`hook.*`·`update.github.repo` 등)을 바꿔 **런처 서비스 계정으로 임의 명령을 실행**할 수 있다(§4.3). §9.6 은 런처 PC 에서 무엇을 실행하는 일을 관리자 승인 뒤에 두었다 — 콘솔이 이 경계를 허물면 안 된다.
+- 원칙: **이미 정한 것을 켜고 끄는 일은 내부망에서, 런처 PC 에서 무엇을 실행할지 정하는 일은 런처 PC 에서만.** 지금 CLI 의 승인(`--ctl approve`)이 런처 PC 에서만 되는 것과 같은 경계다.
+- 런처 PC 에서만 하는 일: 실행 키(아래 "설정 화면" 표의 🔒) 고치기, 승인, 가린 값(`env.*`) 보기. 판정은 소켓의 원격 주소가 루프백인가이다(프록시 헤더는 ① 에서 이미 거절).
+- **판정은 서버가 한다** — 화면의 입력칸을 막는 것은 보이기일 뿐이고, LAN 에서 실행 키를 보내면 `403 launcher-pc-only`.
+- 런처 PC 의 **다른 사용자**도 루프백으로 들어온다. CLI 승인은 `launcher.token`(소유자만 읽는다)이 있어야 되지만 콘솔은 그것을 묻지 않으므로, 런처를 별도 서비스 계정이나 SYSTEM 으로 돌리고 다른 사람도 로그인하는 PC(공용 서버·원격 데스크톱)에서는 그 사람이 서비스 계정으로 명령을 실행할 수 있다. 그런 PC 는 `console.local-edit=false` 로 둔다 — 루프백도 LAN 과 똑같이 다뤄 실행 키·승인은 파일과 CLI 로만 하고, `env.*` 값은 늘 가린다.
+
+정리하면:
+
+| 어디서 | 할 수 있는 일 |
+|---|---|
+| 허용 범위 밖 | 없다 (`403`) |
+| LAN (같은 서브넷) | 보기 전부(`env.*` 값은 가림) · 시작·중지·재시작 · 업데이트 확인·적용·취소 · 감시·재시작·업데이트 정책 설정 |
+| 런처 PC (루프백) | 위 전부 + 실행 키 고치기 · 승인 · 가린 값 보기 (`console.local-edit=true` 일 때) |
+
+받아들인 위험: 같은 서브넷의 누구나 앱을 멈추고 켜고, 이미 정한 소스의 업데이트를 적용하고, 감시·재시작 규칙을 바꿀 수 있다. 누가 했는지는 접속 주소로만 남는다(아래 "보안 정리"의 로그). 런처 PC 에서 새로운 것을 실행하게 할 수는 없다.
+
+TLS 는 두지 않는다 — LAN 으로 비밀이 오가지 않는다(관리 토큰은 콘솔 안에만 있고, `env.*` 값은 LAN 응답에 싣지 않는다). 필요해지면 `server.ssl.*` 에 PEM 인증서를 주는 것으로 더할 수 있다.
+
+**화면**
+
+공통 레이아웃(`layout/base.html`, 각 화면은 `layout:decorate="~{layout/base}"`): 위쪽 막대에 런처 PC 이름·주소, 런처 버전, 런처 연결 상태(● 연결됨 / ● 연결 안 됨), 지금 접속이 어디서인지(`LAN` / `런처 PC` — 🔒 항목을 고칠 수 있는지 미리 알게). 토스트 자리(`#toasts`)와 모달 자리(`#modal`)를 둔다.
+
+대시보드 `/`:
+
+```
+┌ app-launcher · LAUNCHER-PC (192.168.0.10) ─────────────────── 런처 0.2.0 ● 연결됨 · 접속 LAN ┐
+│ [전체 6] [실행 중 3] [문제 2] [승인 대기 1] [업데이트 1]                [모두 시작] [모두 중지] │
+│ ⚠ 설정 오류 1 — legacy-tool: depends-on: unknown app 'chroma'                      [고치기]  │
+│ 검색 [________]  상태 [전체 ▾]                                                               │
+│  상태          앱             종류                 버전             상태 확인          선후 관계 │
+│  ● 실행 중     rag-agent      업데이트             0.5.6 → 0.5.7 ⬆  12ms · 3초 전     ← chroma  │
+│  ● 실행 중     chroma         실행 전용            1.0.2            8ms · 5초 전      → rag-agent│
+│  ◐ 시작 중     md2docu        자동 등록 · 승인 대기  1.2.3            —                           │
+│  ○ 오프라인    report         원격 192.168.0.20     2.0.0            무응답 3회                  │
+│  ✕ 실패        embedding      실행 전용            0.3.1            연결 거부                   │
+│                                                            5초마다 새로 고침 · 마지막 10:42:13 │
+└──────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- 행을 누르면 `/apps/{id}`. 행 끝의 ⋮ 메뉴로 시작·중지·재시작(행을 누르지 않고).
+- 요약 카드를 누르면 그 상태로 거른다(`?state=problem` — 주소에 남겨 새로 고침·공유해도 같다).
+- 정렬은 `--ctl status` 처럼 시작 순서(선후 관계, §5.6), 같은 순위는 id. 설정 오류 앱은 표 위의 경고로 따로 보인다.
+- 콘솔 자신의 행에는 "이 화면" 표시. 중지는 확인 모달에서 "콘솔이 멈추면 런처 PC 에서 `launcher --ctl start console` 로만 다시 켤 수 있습니다"를 보인다.
+
+상태 표시 — 색만으로 가르지 않고 아이콘과 글자를 함께 쓴다(Bootstrap 배지 + Bootstrap Icons):
+
+| 상태 (§5.1) | 글자 | 색 | 아이콘 |
+|---|---|---|---|
+| `running` | 실행 중 | success | `bi-check-circle-fill` |
+| `starting` · `waiting` · `restarting` | 시작 중 · 선행 앱 대기 · 재시작 대기 | info | `bi-hourglass-split` · `bi-arrow-repeat` |
+| `updating` | 업데이트 중 | primary | `bi-cloud-arrow-down` |
+| `unhealthy` | 응답 없음 | warning | `bi-exclamation-triangle-fill` |
+| `offline` | 오프라인(감시 중지) | secondary | `bi-plug` |
+| `stopped` | 중지 | light | `bi-stop-circle` |
+| `failed` | 실패 | danger | `bi-x-octagon-fill` |
+| `config-error` | 설정 오류 | danger | `bi-file-earmark-x` |
+
+덧붙임 배지: 승인 대기(`bi-shield-exclamation`), 원격 + 주소(`bi-pc-display`), 자동 등록, 업데이트 가능(`bi-arrow-up-circle-fill`), 재시작 필요(`bi-arrow-clockwise` — 실행 설정을 바꿨는데 돌고 있는 프로세스는 옛 설정이다).
+
+앱 상세 `/apps/{id}/{tab}` — 위쪽은 상태 머리(상태·지속 시간·pid·버전·배지·작업 버튼), 아래는 탭:
+
+```
+┌ ← 목록   rag-agent  ● 실행 중 3일 2시간 · pid 12345 · 0.5.6   ⟳ 재시작 필요    [재시작] [중지 ▾] ┐
+│  [개요]  [업데이트 ⬆]  [설정]  [로그]                                                        │
+```
+
+| 탭 | 내용 |
+|---|---|
+| 개요 `overview` | 상태와 사유, 상태 확인(URL·마지막 시각·응답 시간·연속 실패·오류), 크래시 창 안의 횟수, 다음 재시작 시각, 선후 관계(`dependsOn`·`requiredBy`·`waitingFor`, 앱 이름은 링크), `origin`·`approved`·원격 주소, 앱 home. 중지 메뉴의 "기대는 앱까지 중지"(`cascade`)는 모달에 멈출 앱 목록을 보인다 |
+| 업데이트 `update` | 소스, 현재 → 최신, 마지막 확인 시각·오류, 릴리즈 노트, 진행 중 작업의 단계(§7.9 의 stage 를 단계 표시줄로 — `waiting-stop` 이면 `waitReason`·한도 시각과 [취소]), 마지막 결과(`ok`·`rolled-back` + 사유·백업·복원). [지금 확인] · [적용 0.5.7…] — 적용 모달은 버전·노트·정지 확인 안내를 보이고, "정지 확인을 기다리지 않음"(`force`)은 경고와 함께 따로 체크해야 한다. `update.source=none` 이면 "업데이트를 쓰지 않는 앱"만 |
+| 설정 `config` | 아래 "설정 화면" |
+| 로그 `logs` | `GET /apps/{id}/logs` 의 끝 200줄(500·2000 고를 수 있다). [따라가기] 를 켜면 3초마다 다시 읽는다. 런처 밖에서 띄운 앱은 "런처가 띄운 뒤부터 보입니다"(§9.6 한계) |
+| 승인 `approve` | 승인 대기 앱만. `GET /apps/{id}/approve` 의 내용(jar 경로·크기·SHA-256·소유자, java·옵션·인자, 경고). 런처 PC 에서만 [승인] — 앱 id 를 입력해야 눌린다. LAN 에서는 "런처 PC 에서 이 화면을 열거나 `launcher --ctl approve <id>`" 안내 |
+
+런처 정보 `/launcher`: 런처 버전·기동 시각·home, 관리 API 주소, 자동 등록 설정(`register.*`), 감시 기본값(`monitor.*`), 시간대, 설정 오류 목록(앱마다 [고치기] → 그 앱의 설정 탭). 보기만.
+
+**HTMX 쓰는 법**
+
+- **같은 주소가 전체 페이지와 조각을 돌려준다.** 요청에 `HX-Request` 가 있으면 조각(`"app/config :: tab"`), 없으면 레이아웃을 입힌 전체 페이지. 탭은 `hx-get` + `hx-push-url` 이라 뒤로 가기·새로 고침·주소 공유가 된다. 응답에 `Vary: HX-Request`, 설정은 `historyRestoreAsHxRequest=false` — 브라우저가 조각을 전체 페이지 자리에 캐시하지 않게(htmx 문서의 권고). HTML 응답은 `Cache-Control: no-store`.
+- **폴링** — `hx-trigger="every Ns"` 로 조각만 다시 읽는다:
+  - 대시보드: 표 본문 5초. 한 번의 응답에 표 본문 + 요약 카드·설정 오류 경고·연결 상태를 `hx-swap-oob` 로 함께 실어 런처 호출 한 번으로 끝낸다.
+  - 상세 상태 머리: 바뀌는 중(`starting`·`waiting`·`restarting`·`updating`)이면 2초, 아니면 10초. 서버가 상태를 보고 다시 그리는 조각의 `hx-trigger` 값을 바꾼다(`outerHTML` 교체라 다음 주기가 바뀐다).
+  - 로그: [따라가기] 가 켜졌을 때만 3초.
+  - 탭이 안 보이면(`document.hidden`) 폴링 요청을 보내지 않는다 — `allowEval=false`(아래)라서 트리거 필터(`[!document.hidden]`)를 쓸 수 없으므로 `app.js` 가 `htmx:beforeRequest` 에서 `data-poll` 요소의 요청을 취소하고, 다시 보이면 바로 한 번 읽는다.
+  - 콘솔은 `GET /apps`(2초)·`GET /launcher`(10초) 응답을 모든 세션이 함께 쓰도록 짧게 캐시한다 — 브라우저 수만큼 런처 호출이 늘지 않게.
+- **작업 버튼** — `hx-post` + `hx-disabled-elt="this"`(두 번 누르기 방지) + 가벼운 것은 `hx-confirm`(브라우저 확인 창). 무거운 것(기대는 앱까지 중지, 업데이트 적용, `force`, 승인, 콘솔 자신의 중지)은 서버가 그린 확인 모달을 `#modal` 로 받아 그 안의 폼으로 보낸다. 런처는 수명주기 조작에 `202` 를 주므로(§9.1) 콘솔은 곧바로 상태 조각을 다시 그려 돌려주고, 결과는 폴링이 따라간다.
+- **알림** — 결과는 응답 헤더 `HX-Trigger: {"toast":{"level":"success|info|warning|danger","message":"…"}}` 로 싣고 `app.js` 가 Bootstrap 토스트로 보인다. 런처의 거절(`{"code","message"}`)은 code 마다 한국어 문장으로 바꾼다(`messages_ko.properties` — 예: `not-approved` → "승인 전에는 시작할 수 없습니다. 런처 PC 에서 승인하세요", `dependency-not-running`, `remote-app`, `updating`, `already-running`). 모르는 code 는 런처의 `message` 그대로. 콘솔이 처리한 거절은 `200` + 바뀌지 않은 조각 + 토스트다 — htmx 는 4xx·5xx 를 기본으로 교체하지 않으므로 상태 코드로 화면을 바꾸지 않는다.
+- **런처에 연결할 수 없을 때** — 조각은 마지막으로 받은 내용 위에 "런처에 연결할 수 없음 — 마지막 정보 10:42:13" 띠를 `hx-swap-oob` 로 얹고 폴링은 계속한다. 작업 버튼은 막는다.
+- **CSRF 토큰이 맞지 않을 때**(콘솔 재시작으로 세션이 사라졌다) — htmx 요청에는 `HX-Refresh: true` 를 돌려 페이지를 다시 읽게 한다(htmx 는 이 헤더를 상태 코드보다 먼저 처리한다). 그렇지 않으면 403 이 조용히 무시돼 버튼이 아무 일도 하지 않는 것처럼 보인다.
+- **htmx 설정** (레이아웃의 `<meta name="htmx-config">`): `allowEval=false` · `includeIndicatorStyles=false` · `historyCacheSize=0` · `historyRestoreAsHxRequest=false` · `selfRequestsOnly=true`. 이유는 아래 "보안 정리".
+- **`app.js` 가 하는 일은 넷뿐이다** (프레임워크 없음, 100줄 안쪽): CSRF 헤더 싣기 · `toast` 이벤트 → Bootstrap 토스트 · `#modal` 에 들어온 모달 열고 닫기 · 숨은 탭의 폴링 멈추기. 그 밖의 동작은 모두 서버가 그린 HTML 과 `hx-*` 속성으로 한다.
+
+**설정 화면** (`/apps/{id}/config`)
+
+키를 무리로 나눠 아코디언으로 보인다. 칸마다: 입력(기간은 `30s` 꼴 글자, 정수, 고르기 — `health.on-failure` 등 정해진 값, 켜고 끄기, 글자), 지금 적용 중인 값과 출처(파일 / 런처 기본 `monitor.*` / 기본값), [기본값으로](파일에서 그 줄을 지운다), 반영 시점 표시. 키 이름·설명·무리·입력 종류는 콘솔의 표(`KeyCatalog`, 화면용)에 있고, **기본값·지금 값·검증은 런처가 준다** — 기본값을 두 곳에 적어 어긋나지 않게.
+
+| 무리 | 키 | 고치는 곳 | 반영 |
+|---|---|---|---|
+| 기본 | `enabled`, `start.on-launcher-start` | LAN | 즉시. `enabled=false` 는 돌고 있는 앱을 멈추지 않는다 — 다음 시작부터 거절 |
+| 선후 관계 | `depends-on`, `depends-on.timeout`, `depends-on.on-failure` | LAN | 즉시 — 그래프를 다시 검증해 바꿔 끼운다. `WAITING` 이면 새 목록으로 기다린다 |
+| 상태 확인 | `health.*` | LAN | 즉시 — 다음 확인부터 |
+| 종료 | `shutdown.url`, `shutdown.timeout` | LAN | 즉시 — 다음 종료부터 |
+| 재시작·장애 | `restart.*`, `on-down` | LAN | 즉시 |
+| 정지 확인 | `stop-check.*` | LAN | 다음 업데이트부터 |
+| 업데이트 정책 | `update.check`, `update.apply`, `update.keep-versions`, `update.max-size-mb` | LAN | 즉시 — `update.check` 는 다음 확인 시각을 다시 센다 |
+| 앱용 API | `app-api.*` | LAN | 토큰 범위 판정은 즉시. 앱에 넘기는 환경변수(`LAUNCHER_API_URL` 등, §5.2)는 다음 시작부터 |
+| 실행 🔒 | `java.bin`, `java.opts`, `args`, `jar.name`, `jar.path`, `env.*`, `env-file` | 런처 PC | 다음 시작부터 — 돌고 있으면 "재시작 필요" |
+| 업데이트 소스 🔒 | `update.source`, `update.github.*`, `update.folder.*`, `update.signature.public-key`, `update.verify.build-info` | 런처 PC | 즉시 — 마지막 확인 결과를 지우고 다시 확인. 배치가 바뀌면(`jar.path` ↔ 버전 배치, §4.4) 다음 시작부터 |
+| 데이터 백업 🔒 | `backup.*` | 런처 PC | 다음 업데이트부터 |
+| hook 🔒 | `hook.*` | 런처 PC | 다음 업데이트부터 |
+| 바꾸지 않음 | `id`, `home`, `origin`, `approved`, `run.type`, `remote.*` | — | 보이기만. `approved` 는 승인으로만. `home` 을 옮기려면 파일을 고치고 런처 재시작(잠금·상태 파일이 따라가야 한다) |
+| 기타 | 런처가 모르는 키 | — | 보이기만(경고 표시). 파일에 그대로 남는다 |
+
+원격 앱(`run.type=remote`)은 원격 앱에 쓸 수 있는 키만 보인다(§9.6 — 실행 키를 적으면 `CONFIG_ERROR`).
+
+- **즉시 검사**: 칸을 바꾸면(`hx-trigger="change delay:300ms"`) 폼 전체를 검사 요청(`dryRun`)으로 보내고, 키마다 오류를 `hx-swap-oob` 로 그 칸 밑에 그린다. 아래 막대에 "바뀐 항목 n개 · [되돌리기] [저장…]".
+- **저장**: [저장…] → 바꿀 내용을 보이는 모달(키 · 지금 값 · 새 값 · 반영 시점) → [저장] → 런처가 쓴다. 성공하면 탭을 다시 그리고 "저장했습니다 — java.opts 는 다음 시작부터 적용됩니다 [지금 재시작]" 띠를 보인다.
+- **충돌**: 화면을 연 뒤에 누가 파일을 직접 고쳤으면(`409 config-changed`) 저장하지 않고 "그 사이 파일이 바뀌었습니다 — [새로 읽기]"를 보인다. 입력한 값을 남의 변경 위에 덮어쓰지 않는다.
+- **원문 보기**: 파일 원문을 그대로(읽기 전용, 주석 포함). LAN 에서는 `env.*` 값을 가린 원문이다.
+- **설정 오류 앱**: 같은 화면으로 고친다. 검증 오류가 칸마다 보이고, 통과하면 런처가 바로 등록한다(아래). 고칠 것이 없는데 다른 앱 탓에 오류였으면(선행 앱이 고쳐졌다) [다시 검사] — 바꾼 것 없이 저장한다.
+
+**런처 쪽 — 설정 API 와 앱 하나 다시 읽기**
+
+2단계 "설정 다시 읽기"(§11) 중 **변경**을 앞당긴다(추가는 §9.6 이 앞당겼다, 제거는 여전히 2단계). 관리자 토큰만.
+
+| 메서드 · 경로 | 내용 |
+|---|---|
+| `GET /apps/{id}/config` | 파일 원문(`text`), `etag`, 키마다 파일의 값 · 적용 값 · 출처 · 반영 시점(`applies`) · 바꿀 수 없는 키(`readOnly`), 런처가 모르는 키(`unknown`), 파일의 검증 오류(`errors` — 설정 오류 앱이면 그 사유), 경고, `applied`(아래), `restartNeeded` |
+| `PUT /apps/{id}/config` | 키 단위로 고친다. `If-Match: <etag>` 필수(없으면 `428`). `?dryRun=true` 면 검사와 바뀔 내용만 돌려주고 아무것도 바꾸지 않는다. `set`·`remove` 가 둘 다 비어도 된다 — 바꾼 것 없이 다시 검사(설정 오류 앱의 [다시 검사]) |
+
+```json
+GET /apps/rag-agent/config
+{
+  "appId": "rag-agent",
+  "file": "C:/app-launcher/apps/rag-agent.properties",
+  "etag": "\"sha256:9f2c…\"",
+  "text": "# …파일 원문…",
+  "state": "loaded",
+  "applied": true,
+  "errors": [],
+  "warnings": ["unknown key 'x-note' (ignored)"],
+  "keys": [
+    { "key": "java.opts",       "value": "-Xmx2g", "effective": "-Xmx2g", "from": "file",    "applies": "next-start", "readOnly": false },
+    { "key": "health.interval", "value": null,     "effective": "10s",    "from": "default", "applies": "now",        "readOnly": false },
+    { "key": "x-note",          "value": "1",      "effective": null,     "from": "file", "unknown": true }
+  ],
+  "restartNeeded": []
+}
+
+PUT /apps/rag-agent/config
+If-Match: "sha256:9f2c…"
+{ "set": { "health.interval": "30s", "java.opts": "-Xmx3g" }, "remove": ["restart.delay"] }
+
+200
+{ "etag": "\"sha256:41ab…\"",
+  "changed": [ { "key": "health.interval", "from": null,     "to": "30s",    "applies": "now" },
+               { "key": "java.opts",       "from": "-Xmx2g", "to": "-Xmx3g", "applies": "next-start" },
+               { "key": "restart.delay",   "from": "5s",     "to": null,     "applies": "now" } ],
+  "warnings": [],
+  "restartNeeded": ["java.opts"] }
+```
+
+`from` 은 `file` · `monitor`(§4.1 의 `monitor.*`) · `default`, `applies` 는 `now` · `next-start` · `next-update`. `effective` 는 파일 내용으로 계산한 값이다 — 기본값과 `monitor.*` 를 런처가 한 곳(파서)에서 준다. `applied` 는 런처가 지금 쓰는 설정이 이 파일 내용인가이다: 파일을 직접 고치고 런처를 재시작하지 않았으면 `false` 이고, 그 상태로 저장하면 직접 고친 것도 함께 반영된다(저장은 파일 전체를 다시 검증해 바꿔 끼운다). 설정 오류 앱이면 `null`.
+
+거절: `400 invalid-config`(+ `errors: [{key, message}]` — `key` 는 알 수 있을 때만) · `400 read-only-key` · `400 unknown-key`(런처가 모르는 키를 `set` 에 — 오타. `remove` 로 지우는 것은 된다) · `400 bad-value`(+ `key`) · `400 bad-request`(본문 모양, 같은 키가 `set`·`remove` 둘에) · `404 unknown-app` · `404 no-file` · `409 config-changed`(+ 지금 `etag`) · `409 updating` · `409 locked`(다른 런처가 잡은 앱) · `503 busy`(앱의 감독 루프가 30초 안에 받지 못했다 — 정상 종료 대기 등. 아무것도 바꾸지 않았다) · `403 browser`(`Origin` 이 있는 요청) · `415` · `413`(64KB) · `428 etag-required`.
+
+`PUT` 의 처리 — 앱 목록 단위로 한 줄로 세운다(자동 등록·승인과 같은 잠금, §9.6):
+1. 앱이 등록돼 있거나 설정 오류 목록에 있는가(없으면 `404`). 업데이트 중이면 `409 updating` — 진행 중인 업데이트가 쓰는 설정(백업 경로 등)을 바꾸지 않는다.
+2. 파일을 다시 읽어 `etag`(바이트의 SHA-256)를 맞춘다. 다르면 `409 config-changed`.
+3. 키 검사: 런처가 아는 키 또는 `env.<변수 이름>` 만(`400 unknown-key`). `id`·`home`·`origin`·`approved`·`run.type`·`remote.*` 는 `400 read-only-key`. 값은 앞뒤 공백을 지우고, 줄바꿈이나 값 뒤 주석으로 읽힐 `" #"` 가 있으면 `400 bad-value`. `${home}` 같은 치환(§4.3)은 쓸 수 있다.
+4. **줄 단위로 고친다** — 사람이 쓴 파일의 순서·주석·빈 줄·모르는 키를 그대로 둔다. 있는 키는 그 줄의 값만 바꾸고 값 뒤 주석은 남긴다. 같은 키가 여러 줄이면(뒤의 것이 이긴다, `ConfFile`) 마지막 줄을 바꾸고 앞의 줄들은 지운다. 없는 키는 파일 끝에 붙인다. 지우는 키는 그 줄을 지운다.
+5. 고친 내용을 **기동 때와 같은 검증**(`AppConfigParser` + 선후 관계 그래프 `AppSet`)에 넣는다. 이 앱이 `CONFIG_ERROR` 가 되거나, 지금 등록된 다른 앱 하나라도 그래프 때문에 `CONFIG_ERROR` 가 되면 파일을 바꾸지 않고 `400 invalid-config`. `dryRun` 은 여기서 돌려준다.
+6. 고치기 전 파일을 `{런처 home}/history/apps/<id>/<yyyyMMddHHmmss>.properties` 로 복사한다(앱마다 최근 20개, `apps/` 와 같은 권한). `apps/` 안에 두지 않는다 — 기동 때 설정으로 읽히지 않게. 그다음 임시 파일 → 원자적 이동(`ConfFile.moveReplacing`).
+7. 반영: 등록된 앱이면 supervisor 에 새 `AppConfig` 를 넘긴다(승인 반영과 같은 길 — supervisor 루프 안에서 바꾼다). 업데이트는 루프에서 시작하므로 "업데이트 중이 아님 확인 → 파일 쓰기 → 바꿔 끼우기" 를 루프 안에서 한 번에 한다. 앱 묶음(선후 관계 그래프 · 시작 순서)도 이때 통째로 바꿔 끼운다. 반영 시점은 위 "설정 화면" 표. 설정 오류 앱이었으면 자동 등록과 같은 길로 앱을 더한다(잠금·앱 토큰·supervisor, §9.6 구현 — 앱 묶음을 통째로 바꿔 끼운다). `start.on-launcher-start` 와 관계없이 띄우지 않는다(`STOPPED`).
+8. 런처 로그에 한 줄: `config changed via the admin API (127.0.0.1): health.interval -> 30s; java.opts -Xmx2g -> -Xmx3g; -restart.delay`. 괄호 안은 콘솔이 싣는 `X-Launcher-Actor` 헤더 그대로다(제어 문자를 빼고 100자까지, 없으면 괄호도 없다) — 콘솔에 접속한 브라우저의 주소(관리자 토큰을 쥔 쪽의 말을 적을 뿐, 인증이 아니다). `env.*` 값은 로그에 적지 않는다(`env.DB_PASSWORD (changed)`).
+
+"재시작 필요"(`restartNeeded`):
+- 런처가 프로세스를 띄울 때 실행 키(`java.bin`·`java.opts`·`args`·실제 jar·`env.*` 전체·`env-file` 경로)의 값마다 SHA-256 을 `state.properties` 에 적는다(`launch.java.opts=…`). 값 그대로 적지 않는다 — `env.*` 에 비밀이 있을 수 있다.
+- 지금 설정의 값과 해시가 다른 키를 `restartNeeded` 로 돌려준다 — 키 이름은 `java.bin` · `java.opts` · `args` · `jar`(실제 jar 경로 — `jar.name`·`jar.path` 를 바꾸면 이것) · `env.*`(한 덩어리) · `env-file`. 다시 붙은 프로세스(§5.4)도 상태 파일의 해시로 비교한다. 런처가 띄우지 않은 프로세스(자동 등록으로 붙은 것)는 해시가 없으므로 비운다. 멈춘 앱도 비운다 — 다음 시작이 새 설정이다.
+- `env-file` 의 **내용**이 바뀐 것은 알지 못한다(경로만 본다).
+
+그 밖에 더하는 것 — 필드 추가만(§9.5 호환 규칙):
+- `GET /apps`: `latestVersion`(대시보드의 "현재 → 최신"), `restartNeeded`(참·거짓).
+- `GET /apps/{id}`: `restartNeeded`(키 목록).
+- `GET /launcher`: `home`, `api`(`bind`·`port`), `register`(`enabled`·`remote`), `monitor`(`interval`·`failureThreshold`·`updateCheck`), `timeZone`, `features`(예: `["config-api"]`). 콘솔은 버전 비교 대신 `features` 를 본다 — 설정 API 가 없는 런처면 설정 탭을 보기 전용으로 두고 "런처를 올리면 고칠 수 있습니다"를 보인다.
+
+**콘솔 내부 구조**
+
+```
+console/src/main/java/com/applauncher/console/
+  ConsoleApplication.java
+  launcher/   LauncherApi        관리 API 클라이언트 — JDK HttpClient, 연결·읽기 3초(확인 35초, 적용 40초 — §9.5 LauncherClient 와 같은 값),
+                                 토큰은 launcher.token 에서 읽고 401 이면 한 번 다시 읽는다, GET /apps · /launcher 짧은 캐시
+              LauncherError      {code, message} → 메시지 키
+              model/*            AppSummary · AppDetail · UpdateStatus · ConfigView … (record, Jackson — 모르는 필드는 무시)
+  security/   NetworkGate        ① 허용 범위 · 프록시 헤더 · Host (서블릿 필터, 맨 앞)
+              SecurityConfig     ② CSRF · Origin 확인 · 인증 없음(모든 요청 허용 — 거르는 것은 NetworkGate) · 응답 헤더(CSP 등) ·
+                                 토큰이 맞지 않는 htmx 요청의 HX-Refresh
+              Locality           ③ 요청이 런처 PC(루프백)에서 왔는가 · console.local-edit
+  web/        DashboardController · AppController(탭) · ActionController(수명주기·업데이트·승인) ·
+              ConfigController(폼·검사·미리보기·저장) · LauncherController · HtmxSupport(HX-Request · Vary · HX-Trigger 토스트)
+  config/     KeyCatalog         키 → 무리 · 입력 종류 · 🔒 여부 (화면용 — 기본값·검증은 런처)
+console/src/main/resources/
+  templates/layout/base.html
+  templates/dashboard.html · app/{overview,update,config,logs,approve}.html · launcher.html · error.html
+  templates/fragments/{app-rows,summary,status-header,toast,modal-confirm,modal-config-diff}.html
+  static/js/app.js · static/css/app.css
+  messages_ko.properties         상태 이름 · 키 설명 · 런처 오류 코드 문장
+```
+
+- 탭 화면 파일 하나가 전체 페이지(레이아웃 decorate)와 탭 조각(`th:fragment="tab"`)을 함께 갖는다 — 같은 마크업을 두 번 쓰지 않는다.
+- 탭 이름은 enum 으로 받고 뷰 이름은 코드의 상수뿐이다(아래 "보안 정리").
+
+**보안 정리** (접근 제어 세 겹 말고)
+
+- **출력은 모두 이스케이프한다.** 런처·앱·GitHub 에서 온 글자(상태 사유, `waitReason`, 릴리즈 노트, 로그, 상태 확인 오류, 설정 값)는 `th:text` 로만 넣는다. 템플릿에 `th:utext` 를 쓰지 않는다(시험이 템플릿을 훑어 확인한다). 릴리즈 노트는 마크다운을 해석하지 않고 글자 그대로(`white-space: pre-wrap`).
+- **뷰 이름에 요청 값을 섞지 않는다.** Thymeleaf 는 뷰 이름 안의 전처리 식(`__${…}__`)을 실행하므로, 요청 값(탭 이름 등)으로 뷰 이름을 만들면 서버에서 식이 실행될 수 있다. 탭은 enum, 뷰 이름은 상수.
+- **CSP**: `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`(`img-src data:` 는 Bootstrap 의 CSS 안 SVG 때문). 인라인 `<script>`·`style=`·`hx-on` 을 쓰지 않는다. 그래서 htmx 는 `allowEval=false`(트리거 필터·`hx-on`·`js:` 값을 끈다), `includeIndicatorStyles=false`(htmx 가 넣는 인라인 스타일 대신 표시기 CSS 를 `app.css` 에).
+- **브라우저에 남기지 않는다**: htmx `historyCacheSize=0`(설정 값이 든 화면을 localStorage 에 두지 않는다), HTML 은 `Cache-Control: no-store`.
+- **관리 토큰은 콘솔 서버 메모리에만** 둔다 — 템플릿·응답·로그에 싣지 않고, 브라우저는 런처를 직접 부르지 않는다(§10.1.1 의 앱 토큰 규칙과 같다).
+- 상태를 바꾸는 요청은 POST + CSRF 만. GET 은 아무것도 바꾸지 않는다.
+- `env.*` 값은 LAN 응답에 **싣지 않는다**(`●●●●` 로 바꿔 보낸다 — CSS 로 가리는 것이 아니다). 원문 보기도 같다.
+- 응답 헤더: `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`.
+- 콘솔 로그: 모든 쓰기 작업(어느 주소 · 무엇)과 ①·② 에서 거절한 요청. 로그인이 없으므로 "누가"는 접속 주소뿐이다. 런처에는 `X-Launcher-Actor` 로 넘겨 런처 로그에도 남는다.
+
+**한계**
+
+- 로그인이 없다 — 같은 서브넷의 누구나 앱을 멈추고 켜고 업데이트를 적용할 수 있고, 누가 했는지는 접속 주소로만 안다(③ 의 "받아들인 위험").
+- 런처 PC 에 다른 사람도 로그인하는 경우 그 사람도 실행 키를 고칠 수 있다 — `console.local-edit=false` 로 막는다(③).
+- 콘솔은 런처 하나만 본다. 콘솔이 멈추면 화면이 없다 — 런처 PC 의 CLI 로 다시 켠다.
+- 설정 API 로 바꾼 것만 바로 반영된다. 파일을 직접 고치면 지금처럼 런처를 재시작해야 한다(§4.3).
+- 원격 앱의 로그는 볼 수 없다(런처가 그 PC 의 파일을 읽지 못한다).
+
+**구현 순서**
+
+1. 런처: 설정 API(`GET`·`PUT`·`dryRun`) · 앱 하나 다시 읽기 · `restartNeeded` · `GET /apps`·`/launcher` 필드. — **구현 (2026-12-17)**
+2. 콘솔 뼈대: 모듈 · 접근 제어 세 겹 · 레이아웃 · `LauncherApi` · 대시보드 · 상세 개요·로그 · 수명주기 작업. — **구현 (2026-12-17)**
+   - 아직 없는 것: 대시보드의 검색 칸, 런처 정보 화면 `/launcher`, 실행 설정·승인의 런처 PC 판정을 쓰는 화면(③ 의 `Locality` 는 있고, 쓰는 곳은 승인·설정 탭).
+   - 구현에서 정한 것: `HX-Trigger` 의 한국어는 JSON 유니코드 이스케이프로 싣는다(HTTP 헤더는 ISO-8859-1). 템플릿의 `th:hx-*` 는 Thymeleaf 3.1 의 제한 모드로 계산되어 빈 참조(`@fmt`)와 `param` 이라는 이름을 쓸 수 없다 — 폴링 주기 같은 값은 컨트롤러가 모델로 준다. 표 안의 ⋮ 메뉴는 표의 가로 스크롤에 잘리지 않게 Popper `fixed` 로 띄우고, 메뉴·모달이 열려 있으면 폴링 요청과 교체를 멈춘다. 모달을 여는 버튼은 `hx-swap="innerHTML"` 을 적는다(폴링 영역의 `outerHTML` 이 물려 내려오므로).
+3. 콘솔: 업데이트 탭 · 승인 탭. — **구현 (2026-12-17)**
+   - 승인 탭은 승인 대기 앱에만 보인다(주소로 열면 "승인됨"·"원격 앱" 을 보인다). LAN 의 승인 요청은 런처에 보내지 않고 `403` + 응답 헤더 `X-Console-Code: launcher-pc-only` + 토스트(htmx 는 `HX-Trigger` 를 상태 코드보다 먼저 처리한다).
+   - 폴링 영역 안의 버튼이 요청 중이면(업데이트 확인은 35초까지) 폴링 요청과 교체를 미룬다 — 바꾸면 그 버튼이 사라져 결과 알림이 문서에 닿지 않는다. 미룬 폴링은 요청이 끝나면 바로 한 번 한다. 요청 표시기는 바로 안쪽만 켠다(폴링 영역 전체의 `htmx-request` 가 안의 표시기를 켜지 않게).
+4. 콘솔: 설정 탭. — **구현 (2026-12-17)**
+   - 모든 칸은 "비우면 기본값"이다 — 켜고 끄기·정해진 값도 고르기 칸에 "기본값"이 있다(파일에 없는 키와 기본값과 같은 값을 적은 키를 구분해 보인다). 폼에 칸이 없으면(막힌 칸은 브라우저가 보내지 않는다) 그대로, 비었으면 그 줄을 지운다, 파일의 값과 다르면 그 값.
+   - 환경변수는 따로 무리(🔒)로 보이고 런처 PC 에서 새 변수를 더할 수 있다. 런처가 모르는 키는 "기타" 무리에서 보이기만 하고 [파일에서 지우기]만 된다(LAN 에서도 — 실행과 관계없다).
+   - 저장 모달은 검사를 통과한 변경을 숨은 칸으로 실어 보낸다 — 저장은 그 변경을 그대로 쓰고, 그 사이 파일이 바뀌었으면 런처가 `409 config-changed`.
+   - LAN 에서 🔒 키를 보내 오면 검사(dryRun)든 저장이든 런처에 보내지 않는다 — 검사는 그 칸에 "런처 PC 에서만", 저장은 `403 launcher-pc-only`.
+   - 모달이 열려 있는 동안 멈췄던 폴링은 모달이 닫히면 바로 한 번 한다(저장 뒤 상태 머리의 "재시작 필요"가 곧바로 바뀐다).
+5. 배포: 릴리즈에 콘솔 jar · `--install` 의 `apps/console.properties` 초안 · `docs/INSTALLATION.md` 에 콘솔 절. — **구현 (2026-12-17)**
+   - 콘솔 jar 루트의 build-info(위 "배치·실행"), 설치 ZIP 은 새 `dist` 모듈이 만들고(`dist/target/app-launcher-<v>-install.zip`), 릴리즈는 콘솔 jar 와 `.sha256` 을 더해 일곱 파일이다. 릴리즈 스크립트는 콘솔 jar 의 `Implementation-Version`·루트 `build.version`·`Start-Class` 와, ZIP 안의 콘솔 jar 가 릴리즈 파일과 같은지 검증한다. pom 은 다섯(`dist/pom.xml` 의 parent 추가).
+   - 확인: 릴리즈 빌드의 ZIP 을 빈 폴더에 풀어 `--install` → `--validate` → `--run` 하면 콘솔이 0.2.0 으로 뜨고, 같은 방식으로 만든 0.2.1 의 콘솔 jar + `.sha256` 으로 폴더 소스 업데이트(체크섬·build-info 검증 포함)가 된다.
+
 ---
 
 ## 10. 기존 앱의 전환
@@ -1199,7 +1551,8 @@ update.github.asset=md2docu-{version}.jar
 |---|---|
 | **1단계 (MVP)** | §4~§9 전부: 여러 앱 감독, 다시 붙기, liveness, **선후 관계(depends-on)**, **업데이트 없는 실행 전용 앱**, github/folder 업데이트, 정지 확인, 데이터 백업·복원, trial/롤백, `cmd:` hook, 관리 API/CLI, **앱용 API(앱 범위 토큰)**, OS 서비스 예제 · RAG-Agent 의 업데이트 카드를 런처 API 로 전환 |
 | **1단계 추가** (2026-12-16) | 앱 자동 등록 · 승인 · `on-down=pause` 감시(`OFFLINE`) · 런처 전체 감시 설정 `monitor.*` · 같은 서브넷 다른 PC 의 원격 앱(`run.type=remote`, 감시·종료 요청만) (§9.6). 2단계 "설정 다시 읽기" 중 **앱 추가**만 앞당긴다 |
-| 2단계 | 설정 다시 읽기(앱 추가·제거·변경을 런처 재시작 없이) · 알림(webhook/메일: 크래시 한도, 업데이트 결과) · 업데이트 시간대 제한 · 외부 대기 조건(런처 밖 서비스의 URL/포트가 열릴 때까지 기다리기) · 간단한 웹 관리 화면(API 위에) |
+| **1단계 추가** (설계 2026-12-17 · 런처 쪽 설정 API 구현) | 웹 관리 화면(`console` 모듈 — 앱 목록·상태·업데이트, 앱마다 설정 보기·고치기, 같은 서브넷만) · 설정 API · 앱 하나의 설정 다시 읽기 (§9.7). 2단계 "설정 다시 읽기" 중 **변경**을 앞당긴다 |
+| 2단계 | 설정 다시 읽기(앱 **제거**, 파일을 직접 고친 변경을 런처 재시작 없이) · 알림(webhook/메일: 크래시 한도, 업데이트 결과) · 업데이트 시간대 제한 · 외부 대기 조건(런처 밖 서비스의 URL/포트가 열릴 때까지 기다리기) · 웹 화면에서 앱 추가·삭제 · 설정 변경 기록 보기·되돌리기 |
 | 3단계 | `run.type=command`(Java 가 아닌 앱: 실행 파일, Python, llama-server 등) · zip 배포물(jar 하나가 아닌 앱) · 런처 자신의 업데이트 |
 
 확장 지점은 처음부터 인터페이스로 둔다: `RunStrategy`(java-jar → command), `UpdateSource`(github, folder → 사내 저장소), `Notifier`(2단계).
@@ -1243,6 +1596,17 @@ update.github.asset=md2docu-{version}.jar
 | 원격 앱의 토큰 | 준다, 조회 전용(`GET /apps/{id}/update`) — 앱 화면의 새 버전 알림용. TLS 없이 내부망을 지나는 것은 받아들인 위험 | §9.3, §9.6 |
 | 런처 주소의 범위 (연동 라이브러리) | "루프백만" → "루프백, 이 PC 의 IP, 또는 같은 서브넷의 IP" — 런처를 LAN 주소에 묶은 PC 와 다른 PC 의 런처를 위해 | §9.5, §9.6 |
 
+### 결정된 사항 (2026-12-17)
+
+| 항목 | 결정 | 반영 위치 |
+|---|---|---|
+| 웹 관리 화면의 기술 | 서버 렌더링 — Thymeleaf + Layout Dialect + HTMX, Bootstrap 5 + Bootstrap Icons. JS 프레임워크 없음 | §2.1, §2.3, §9.7 |
+| 웹 관리 화면의 내용 | 메인은 등록된 앱 목록과 상태·버전·업데이트 가능 여부. 목록에서 앱을 눌러 그 앱의 설정 보기·고치기 | §9.7 |
+| 웹 관리 화면의 접속 범위 | 내부망(런처 PC 와 같은 망)에서만 | §9.7 ① |
+| 웹 관리 화면의 자리 | 런처에 넣지 않고 런처가 감독·업데이트하는 별도 앱(`console` 모듈, Spring Boot). 런처의 의존성 0 을 지키고, LAN 에는 콘솔만 열린다 | §2.1, §2.3, §9.7 |
+| 웹 관리 화면의 로그인 | 두지 않는다. 접속 범위(런처 PC 의 서브넷)가 곧 신뢰 범위다. 대신 Host 확인·CSRF 로 범위 안 브라우저를 빌린 요청을 막는다 | §9.7 ② |
+| 실행 설정·승인 | 런처 PC(루프백)의 브라우저에서만 — 내부망에서는 켜고 끄기·업데이트·감시 정책까지. 로그인이 없으므로 같은 서브넷이 런처 서비스 계정으로 명령을 실행하지 못하게 하는 장치다. 다른 사람도 로그인하는 런처 PC 는 `console.local-edit=false` 로 루프백에서도 막는다 | §9.7 ③ |
+
 ---
 
 ## 13. 테스트 전략
@@ -1269,6 +1633,8 @@ RAG-Agent 런처의 방식을 이어 간다.
   - 다른 PC(원격 앱): 같은 서브넷 주소에서 온 등록 → `run.type=remote` 파일·URL 호스트를 원격 주소로 / 서브넷 밖·`register.remote=false`(기본) → 403 / 무응답 3회 → `OFFLINE`, 다시 알림으로 재개(상태와 관계없이, `remote.host` 가 다르면 409) / `stop` 은 종료 요청만(실패면 502, 상태 그대로) / `start`·`restart`·적용 409 / 토큰은 `GET /update` 만 / 실행용 키를 적은 원격 앱 설정은 `CONFIG_ERROR` / 앱 쪽 guard 가 등록한 런처 주소의 요청을 받음
 - **설정 검증 단위**: 순환·없는 id·자기 참조가 관련 앱만 `CONFIG_ERROR` 로 만드는지, `jar.path` + `update.source≠none` 거절, 업데이트 사용인데 `health.url` 없음 거절, `backup.paths` 의 금지 위치·서로 포함 거절, `cmd:` 아닌 hook 거절, `${env.X}` 치환
   - 앱 범위 토큰: 자기 `/update`·`/restart` 만 통과, 자기 앱의 수명주기 조작은 403, 다른 앱 경로는 401, `allow-apply=false` 면 적용 403, 앱이 요청한 적용이 202 뒤 그 앱을 멈추고 교체
+- **설정 API·다시 읽기** (§9.7, 런처): 줄 단위 쓰기가 순서·주석·값 뒤 주석·모르는 키를 지킨다 / 같은 키 여러 줄 → 마지막 줄만 남는다 / `etag` 불일치 409·없음 428, 파일 그대로 / 바꿀 수 없는 키·줄바꿈·`" #"` 값 400 / 검증 실패(순환 `depends-on`, `jar.path`+`update.source`, 다른 앱을 `CONFIG_ERROR` 로 만드는 변경) → 파일·상태 그대로 / `dryRun` 은 아무것도 바꾸지 않는다 / 업데이트 중 409 / 반영 시점 — `health.interval` 은 다음 확인부터, `java.opts` 는 돌고 있으면 `restartNeeded` 에 남고 재시작 뒤 빠진다, 다시 붙은 프로세스도 상태 파일의 해시로 판정 / 설정 오류 앱을 고치면 등록되고 `STOPPED` / 변경 전 파일이 `history/` 에 남고 20개만 / 로그에 `env.*` 값이 없다
+- **웹 관리 화면** (§9.7, 콘솔 — 관리 API 를 흉내 낸 가짜 런처로 MVC 시험): 허용 범위 밖·프록시 헤더·모르는 `Host` → 403(정적 파일 포함) / CSRF 없는 POST·다른 출처의 `Origin` 거절, 토큰이 맞지 않는 htmx 요청은 `HX-Refresh` / `HX-Request` 면 조각, 아니면 전체 페이지, 둘 다 `Vary: HX-Request` / LAN 에서 실행 키 저장·승인 거절(입력칸이 아니라 서버가), 루프백이면 됨, `console.local-edit=false` 면 루프백도 거절 / LAN 응답에 `env.*` 값이 없다 / 런처의 거절 code 가 한국어 토스트로 / 런처 연결 실패 띠 / 상태 사유·릴리즈 노트·로그의 `<script>` 가 이스케이프된다 / 템플릿에 `th:utext` 가 없다(템플릿을 훑는 시험)
 - **직접 구현 부품**: JSON 파서(정상·깨진 입력 표, 깊이·크기 상한), cron 식(경계 시각 표) — 라이브러리 대신 직접 만든 만큼 표 기반 테스트를 두껍게 둔다.
 - 소스 테스트: github 는 로컬 HTTP 서버로 API·다운로드를 흉내 낸다. folder 는 임시 폴더.
 - 시나리오 테스트는 느리므로 태그로 나눠 평소 빌드에서 빼고 릴리즈 빌드에서 돌린다(RAG-Agent 의 `long-running` 관례).

@@ -4,10 +4,12 @@
 앱과 런처는 별개의 프로세스다 — 런처가 재시작돼도 앱은 계속 돌고, 다시 뜬 런처가 그 앱에 다시 붙는다.
 
 - Java 21, **런타임 의존성 없음**(JDK 만 — HTTP 서버·JSON·cron 까지 직접 구현, 테스트에만 JUnit)
+- 웹 관리 화면(`console`, Spring Boot)은 런처 밖의 별도 앱이다 — 설치 ZIP 에 들어 있고 런처가 띄우는 앱 하나로 돌며, 같은 서브넷의
+  브라우저에서 앱 상태·업데이트·승인·설정을 다룬다. 콘솔 자신도 보통의 앱 업데이트로 새 릴리즈를 받는다([INSTALLATION.md §10](docs/INSTALLATION.md))
 
 | 문서 | 누구에게 · 무엇 |
 |---|---|
-| [docs/INSTALLATION.md](docs/INSTALLATION.md) | 운영자 — 설치, 런처·앱 설정, 수동 실행, OS 서비스 등록(systemd · WinSW), 업그레이드 |
+| [docs/INSTALLATION.md](docs/INSTALLATION.md) | 운영자 — 설치, 런처·앱 설정, 수동 실행, OS 서비스 등록(systemd · WinSW), 업그레이드, 웹 관리 화면 |
 | [docs/RELEASE.md](docs/RELEASE.md) | 관리자 — 릴리즈 만들기·게시(`scripts/release`), 릴리즈 전 로컬 실행(`scripts/run_by_jar`) |
 | [docs/TARGET-APP-API.md](docs/TARGET-APP-API.md) | 앱 개발자 — 앱이 구현할 HTTP 계약과 앱이 부르는 런처 API |
 | [docs/JAVA-APP-INTEGRATION.md](docs/JAVA-APP-INTEGRATION.md) | Java 앱 개발자 — 연동 라이브러리 추가와 앱 코드 연동 |
@@ -18,7 +20,7 @@
 자세한 절차는 [INSTALLATION.md](docs/INSTALLATION.md).
 
 1. Java 21 을 준비하고, GitHub 릴리즈의 `app-launcher-<버전>-install.zip` 을 설치 폴더(예: `C:\services\app-launcher`, `/opt/app-launcher`)에 푼다.
-2. `.\launcher.cmd --install`(Linux/macOS: `./launcher.sh --install`) — `launcher.properties`, `apps/`, `logs/` 를 만든다. 있는 파일은 덮어쓰지 않는다.
+2. `.\launcher.cmd --install`(Linux/macOS: `./launcher.sh --install`) — `launcher.properties`, `apps/`, `logs/` 와 웹 관리 화면 설정(`apps/console.properties`, 처음엔 이 PC 에서만 열림)을 만든다. 있는 파일은 덮어쓰지 않는다.
 3. 앱마다 `apps/<id>.properties` 를 쓴다 — 직접 쓰거나 `--add-app` 으로 초안을 만든다([앱 등록](#앱-등록--최소-설정)).
 4. `--validate` 로 설정을 검사하고 `--run` 으로 포그라운드에서 띄워 본다.
 5. OS 서비스로 등록한다 — Linux 는 systemd, Windows 는 WinSW([examples/](examples/)).
@@ -35,10 +37,10 @@ scripts\release.cmd [X.Y.Z] [옵션]      # Windows (Git for Windows 의 bash �
 sh scripts/release.sh [X.Y.Z] [옵션]    # Linux · macOS · Git Bash
 ```
 
-- 버전을 생략하면 pom 버전에서 `-SNAPSHOT` 을 뗀 값으로 릴리즈하고, 끝나면 세 pom(`pom.xml`, `launcher/pom.xml` 의 parent,
-  `integration/pom.xml`)을 다음 `-SNAPSHOT` 으로 올린다.
-- 빌드·테스트 → 릴리즈 파일 검증 → 커밋·태그 `vX.Y.Z` → 푸시 → `gh` 로 게시. 게시 파일은 다섯 개다: 설치 ZIP, 런처 jar,
-  연동 라이브러리 jar·pom, `SHA256SUMS`. 파일은 `target/release/` 에 남는다.
+- 버전을 생략하면 pom 버전에서 `-SNAPSHOT` 을 뗀 값으로 릴리즈하고, 끝나면 다섯 pom(`pom.xml`, `launcher/pom.xml`·`console/pom.xml`·
+  `dist/pom.xml` 의 parent, `integration/pom.xml`)을 다음 `-SNAPSHOT` 으로 올린다.
+- 빌드·테스트 → 릴리즈 파일 검증 → 커밋·태그 `vX.Y.Z` → 푸시 → `gh` 로 게시. 게시 파일은 일곱 개다: 설치 ZIP, 런처 jar,
+  콘솔 jar 와 그 `.sha256`(설치된 콘솔의 업데이트 소스), 연동 라이브러리 jar·pom, `SHA256SUMS`. 파일은 `target/release/` 에 남는다.
 - **`main` 브랜치에서, 커밋되지 않은 것이 없을 때만** 돈다 — 시작하자마자 확인하고 어긋나면 아무것도 하지 않고 멈춘다
   (수정·스테이징·새 파일, 진행 중인 merge·rebase 등. `--build-only` 도 마찬가지).
 - 주요 옵션: `--build-only`(빌드·검증만, git 불변), `--no-publish`(로컬 커밋·태그까지), `--pr`(`main` 이 PR 만 받을 때),
@@ -60,11 +62,12 @@ git push origin vX.Y.Z
 
 ## 빌드
 
-Maven 다중 모듈이다 — 런처 본체(`launcher`)와 앱에 넣는 연동 라이브러리 하나(`integration`, [DESIGN §9.5](docs/DESIGN.md)).
+Maven 다중 모듈이다 — 런처 본체(`launcher`), 앱에 넣는 연동 라이브러리 하나(`integration`, [DESIGN §9.5](docs/DESIGN.md)),
+웹 관리 화면(`console`, [DESIGN §9.7](docs/DESIGN.md)), 둘을 묶는 설치 ZIP(`dist`, 코드 없음).
 Maven 은 따로 설치하지 않아도 된다 — 프로젝트의 Maven Wrapper(`mvnw`, `mvnw.cmd`)가 고정된 버전을 받아 쓴다.
 
 ```
-.\mvnw.cmd package                 # 두 모듈 모두, 테스트 포함(런처 시나리오 1~2분)
+.\mvnw.cmd package                 # 모든 모듈, 테스트 포함(런처 시나리오 1~2분)
 .\mvnw.cmd package -DskipTests
 .\mvnw.cmd install -DskipTests     # 라이브러리를 로컬 Maven 저장소(~/.m2)에 넣는다 — 앱이 의존성으로 쓰려면
 .\mvnw.cmd package -pl launcher    # 런처만
@@ -75,7 +78,8 @@ Linux/macOS 와 Git Bash 에서는 `.\mvnw.cmd` 대신 `sh ./mvnw` 를 쓴다(`m
 | 산출물 | 무엇 |
 |---|---|
 | `launcher/target/app-launcher-<버전>.jar` | 런처 — 실행 jar |
-| `launcher/target/app-launcher-<버전>-install.zip` | 설치 묶음 — `launcher.cmd`, `launcher.sh`, 런처 jar만 포함 |
+| `console/target/app-launcher-console-<버전>.jar` | 웹 관리 화면 — 런처가 띄우는 앱([INSTALLATION.md §10](docs/INSTALLATION.md)). jar 루트의 `META-INF/build-info.properties` 에 버전이 있다(런처의 업데이트 검증) |
+| `dist/target/app-launcher-<버전>-install.zip` | 설치 묶음 — `launcher.cmd`, `launcher.sh`, 런처 jar, `console/versions/<버전>/` 의 콘솔 jar |
 | `integration/target/app-launcher-integration-<버전>.jar` | 앱용 라이브러리(jar 하나, 실행 의존성 없음): 런처 앱용 API 클라이언트·런처 요청 확인·정지 확인(JDK 만) + Spring Boot 자동 설정(정지 확인·정상 종료 엔드포인트와 보안 체인). 앱에 동봉할 때는 이 jar 와 `integration/pom.xml`(→ `app-launcher-integration-<버전>.pom`) 두 파일만 옮기면 된다 — 부모 pom 이 없다. 릴리즈에는 둘 다 붙는다([RELEASE.md](docs/RELEASE.md)) |
 
 ## 앱에서 쓰기 (Spring Boot)
@@ -84,7 +88,7 @@ Linux/macOS 와 Git Bash 에서는 `.\mvnw.cmd` 대신 `sh ./mvnw` 를 쓴다(`m
 <dependency>
     <groupId>com.applauncher</groupId>
     <artifactId>app-launcher-integration</artifactId>
-    <version>0.1.1</version>
+    <version>0.2.0</version>
 </dependency>
 ```
 
@@ -112,6 +116,7 @@ class IndexingStopGuard implements StopGuard {          // 끊으면 안 되는 
   apps/<id>.properties      앱 하나당 파일 하나
   launcher.token            관리 API 토큰 (첫 기동 때 생성)
   logs/launcher-<날짜>.log
+  history/apps/<id>/        설정 API(웹 관리 화면)로 고치기 전 설정 파일 — 앱마다 최근 20개
 
 <앱 home>/                  앱마다 (설정의 home)
   versions/<버전>/<jar>     업데이트하는 앱

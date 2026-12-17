@@ -201,6 +201,34 @@ public final class AppSet {
         return new AppSet(a, new LinkedHashMap<>(errors), w);
     }
 
+    /**
+     * 앱 하나의 설정을 바꾼(설정 오류였던 앱이면 더한) 새 묶음 — 설정 API(DESIGN §9.7). 기동 때와 같은 그래프 규칙: 같은 home, 없는 선행 앱,
+     * 설정 오류인 선행 앱, 순환이면 {@link ConfigException}. 다른 앱은 그대로다 — 이 앱 탓에 설정 오류였던 앱은 각자 다시 검사해야 등록된다.
+     * 원래 묶음은 그대로다.
+     */
+    public AppSet replace(AppConfig c, List<String> appWarnings) {
+        List<String> problems = new ArrayList<>();
+        for (AppConfig o : apps.values()) {
+            if (!o.id().equals(c.id()) && o.home().equals(c.home())) problems.add("home " + c.home() + " is shared with " + o.id());
+        }
+        for (String d : c.deps().dependsOn()) {
+            if (errors.containsKey(d) && !d.equals(c.id())) problems.add("depends on '" + d + "' which has a configuration error");
+            else if (!apps.containsKey(d)) problems.add("depends-on: no app named '" + d + "'");
+        }
+        Map<String, AppConfig> a = new LinkedHashMap<>(apps);
+        a.put(c.id(), c);
+        for (List<String> cycle : cycles(a)) {
+            if (cycle.contains(c.id())) problems.add("depends-on cycle: " + String.join(" -> ", cycle) + " -> " + cycle.get(0));
+        }
+        if (!problems.isEmpty()) throw new ConfigException(problems);
+        Map<String, String> e = new LinkedHashMap<>(errors);
+        e.remove(c.id());
+        Map<String, List<String>> w = new LinkedHashMap<>(warnings);
+        w.remove(c.id());
+        if (!appWarnings.isEmpty()) w.put(c.id(), List.copyOf(appWarnings));
+        return new AppSet(topoSort(a), e, w);
+    }
+
     // ── 조회 ──
 
     /** 정상 등록된 앱 — 시작 순서. */

@@ -6,7 +6,7 @@
 
     <groupId>com.applauncher</groupId>
     <artifactId>app-launcher-parent</artifactId>
-    <version>0.1.1-SNAPSHOT</version>
+    <version>0.2.0-SNAPSHOT</version>
     <packaging>pom</packaging>
 
     <name>app-launcher (parent)</name>
@@ -17,6 +17,10 @@
         <module>launcher</module>
         <!-- 앱에 넣는 연동 라이브러리. 부모를 상속하지 않는다(앱이 이 pom 하나만 받으면 되게) — 묶어서 빌드할 뿐이다 -->
         <module>integration</module>
+        <!-- 웹 관리 화면 — Spring Boot 앱. 런처가 감독하는 앱 하나로 배포한다(DESIGN §9.7) -->
+        <module>console</module>
+        <!-- 설치 ZIP — 런처 + 콘솔. 코드 없이 위 둘을 묶기만 한다 -->
+        <module>dist</module>
     </modules>
 
     <properties>

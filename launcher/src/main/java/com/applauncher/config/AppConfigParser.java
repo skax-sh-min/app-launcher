@@ -48,21 +48,6 @@ public final class AppConfigParser {
     /** 호스트 이름 또는 {@code *.도메인} — 와일드카드는 맨 앞 한 단계만. */
     private static final Pattern DOWNLOAD_HOST = Pattern.compile("(\\*\\.)?[a-z0-9-]+(\\.[a-z0-9-]+)+");
 
-    private static final Set<String> KNOWN = Set.of(
-            "id", "enabled", "home", "origin", "approved", "on-down", "remote.host", "remote.home",
-            "run.type", "java.bin", "java.opts", "args", "jar.name", "jar.path", "env-file", "start.on-launcher-start",
-            "depends-on", "depends-on.timeout", "depends-on.on-failure",
-            "health.url", "health.ready-delay", "health.startup-timeout", "health.interval", "health.timeout",
-            "health.failure-threshold", "health.on-failure",
-            "shutdown.url", "shutdown.timeout",
-            "restart.delay", "restart.crash-limit", "restart.crash-window", "restart.on-clean-exit",
-            "update.source", "update.github.repo", "update.github.asset", "update.github.token-env", "update.github.api-base",
-            "update.folder.path", "update.folder.asset", "update.check", "update.apply", "update.keep-versions",
-            "update.verify.build-info", "update.max-size-mb", "update.github.download-hosts", "update.signature.public-key",
-            "app-api.enabled", "app-api.allow-check", "app-api.allow-apply", "app-api.allow-restart",
-            "stop-check.url", "stop-check.interval", "stop-check.timeout",
-            "backup.paths", "backup.keep", "backup.dir",
-            "hook.pre-update", "hook.post-update", "hook.rollback", "hook.timeout");
     private static final Pattern ENV_REF = Pattern.compile("\\$\\{env\\.([^}]*)}");
     /** 원격 앱(run.type=remote)에 쓸 수 없는 키 — 런처가 그 PC 에서 앱을 띄우거나 파일을 만지지 않으므로 쓸 곳이 없다(DESIGN §9.6). */
     private static final Set<String> NOT_FOR_REMOTE = Set.of("java.bin", "java.opts", "args", "jar.name", "jar.path", "env-file",
@@ -79,6 +64,7 @@ public final class AppConfigParser {
     private String id = "";
     private Path h;
     private final Map<String, String> env = new LinkedHashMap<>();
+    private final Map<String, Effective> effective = new LinkedHashMap<>();
 
     private AppConfigParser(Map<String, String> raw, String fileId, Path launcherHome, MonitorDefaults monitor) {
         this.raw = raw;
@@ -87,8 +73,23 @@ public final class AppConfigParser {
         this.monitor = monitor;
     }
 
-    public record Parsed(AppConfig config, List<String> warnings) {
+    /**
+     * @param effective 키마다 쓴 값과 출처 — 런처가 아는 키 전부와 파일의 {@code env.*}(설정 API 의 {@code GET /apps/{id}/config}, DESIGN §9.7)
+     */
+    public record Parsed(AppConfig config, List<String> warnings, Map<String, Effective> effective) {
     }
+
+    /**
+     * 키 하나에 쓴 값.
+     *
+     * @param value 쓴 값(파일의 값, 아니면 기본값). 기본값이 "없음" 이면 null
+     * @param from  {@code file} · {@code default} · {@code monitor}(자동 등록 앱의 감시 기본값, {@code launcher.properties} 의 {@code monitor.*})
+     */
+    public record Effective(String value, String from) {
+    }
+
+    /** 자동 등록 앱이면 기본값을 {@code monitor.*} 에서 가져오는 키. */
+    private static final Set<String> FROM_MONITOR = Set.of("health.interval", "health.failure-threshold", "update.check");
 
     /**
      * @param fileId      파일 이름에서 {@code .properties} 를 뗀 값 — {@code id} 와 같아야 한다
@@ -103,14 +104,62 @@ public final class AppConfigParser {
         AppConfigParser p = new AppConfigParser(raw, fileId, launcherHome, monitor);
         AppConfig c = p.build();
         if (!p.errors.isEmpty()) throw new ConfigException(p.errors);
-        return new Parsed(c, List.copyOf(p.warnings));
+        return new Parsed(c, List.copyOf(p.warnings), p.effective());
+    }
+
+    /**
+     * 검증하되 던지지 않는다 — 설정 화면이 오류가 있는 파일의 키마다 값·기본값을 보이도록(DESIGN §9.7).
+     *
+     * @return 오류가 없으면 {@code config} 가 있고 {@code errors} 가 비어 있다
+     */
+    public static Checked check(Map<String, String> raw, String fileId, Path launcherHome, MonitorDefaults monitor) {
+        AppConfigParser p = new AppConfigParser(raw, fileId, launcherHome, monitor);
+        AppConfig c;
+        try {
+            c = p.build();
+        } catch (java.nio.file.InvalidPathException e) {
+            // 경로로 읽히지 않는 값(Windows 의 금지 문자 등) — 설정 API 에서는 500 이 아니라 검증 오류로
+            p.errors.add("invalid path: " + e.getMessage());
+            c = null;
+        }
+        return new Checked(p.errors.isEmpty() ? c : null, List.copyOf(p.errors), List.copyOf(p.warnings), p.effective());
+    }
+
+    public record Checked(AppConfig config, List<String> errors, List<String> warnings, Map<String, Effective> effective) {
+    }
+
+    /** 키마다 쓴 값 — 조건에 따라 읽지 않은 키(예: {@code update.source=none} 의 {@code update.github.*})는 파일의 값이나 기본값 없음. */
+    private Map<String, Effective> effective() {
+        Map<String, Effective> out = new LinkedHashMap<>();
+        boolean registered = "registered".equalsIgnoreCase(raw.getOrDefault("origin", "").strip());
+        for (String k : ConfigKeys.KNOWN_ORDER) {
+            Effective e = effective.get(k);
+            if (e == null) {
+                String v = raw.get(k);
+                e = v == null || v.isBlank() ? new Effective(null, "default") : new Effective(v.strip(), "file");
+            }
+            if (registered && FROM_MONITOR.contains(k) && e.from().equals("default")) e = new Effective(e.value(), "monitor");
+            out.put(k, e);
+        }
+        raw.forEach((k, v) -> {
+            if (k.startsWith("env.")) out.put(k, new Effective(v.strip(), "file"));
+        });
+        return out;
+    }
+
+    private void note(String key, String def) {
+        String v = raw.get(key);
+        if (v != null && !v.isBlank()) effective.put(key, new Effective(v.strip(), "file"));
+        else effective.put(key, new Effective(def == null || def.isEmpty() ? null : def, "default"));
     }
 
     private AppConfig build() {
         for (String k : raw.keySet()) {
-            if (!KNOWN.contains(k) && !k.startsWith("env.")) warnings.add("unknown key '" + k + "' (ignored)");
+            if (!ConfigKeys.KNOWN.contains(k) && !k.startsWith("env.")) warnings.add("unknown key '" + k + "' (ignored)");
         }
         id = raw.getOrDefault("id", "").strip();
+        note("id", null);
+        note("home", null);
         if (!ID.matcher(id).matches()) errors.add("id must match [a-z0-9][a-z0-9-]{0,39}: '" + id + "'");
         else if (!id.equals(fileId)) errors.add("id '" + id + "' must equal the file name '" + fileId + ".properties'");
 
@@ -319,11 +368,13 @@ public final class AppConfigParser {
     // ── 값 읽기 ──
 
     private String str(String key, String def) {
+        note(key, def);
         String v = raw.get(key);
         return v == null || v.isBlank() ? def : v.strip();
     }
 
     private boolean bool(String key, boolean def) {
+        note(key, String.valueOf(def));
         String v = raw.get(key);
         if (v == null || v.isBlank()) return def;
         return switch (v.strip().toLowerCase(Locale.ROOT)) {
@@ -355,6 +406,7 @@ public final class AppConfigParser {
     }
 
     private int intIn(String key, int def, int min, int max) {
+        note(key, String.valueOf(def));
         String v = raw.get(key);
         if (v == null || v.isBlank()) return def;
         try {
@@ -510,6 +562,7 @@ public final class AppConfigParser {
     }
 
     private HookSpec hook(String key) {
+        note(key, null);
         try {
             String v = raw.get(key);
             return HookSpec.parse(v == null ? null : s(v));

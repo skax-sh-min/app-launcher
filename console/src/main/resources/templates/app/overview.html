@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<body>
+<!-- 개요 탭 — 10초마다 다시 읽는다 -->
+<div id="tab-content" th:fragment="tab" data-poll
+     th:hx-get="@{/apps/{id}/overview(id=${app.id})}" hx-trigger="every 10s, apps-changed from:body, visible-again from:body"
+     hx-swap="outerHTML">
+    <ul th:replace="~{app/detail :: tabs}"></ul>
+
+    <div th:if="${app.state == 'config-error'}" class="alert alert-danger">
+        <i class="bi bi-file-earmark-x"></i> 설정 오류로 등록되지 않았습니다. 설정 파일을 고치고 런처를 재시작하세요.
+    </div>
+
+    <div class="row g-3" th:unless="${app.state == 'config-error'}">
+        <div class="col-lg-6">
+            <div class="card h-100">
+                <div class="card-header">상태 확인</div>
+                <div class="card-body">
+                    <dl class="row small mb-0" th:if="${app.health != null}">
+                        <dt class="col-sm-4">주소</dt>
+                        <dd class="col-sm-8 text-break" th:text="${app.health.url ?: '없음 — 프로세스가 살아 있는지만 본다'}">http://127.0.0.1:8080/health</dd>
+                        <dt class="col-sm-4">마지막</dt>
+                        <dd class="col-sm-8">
+                            <span th:if="${app.health.lastAt == null}">아직 안 함</span>
+                            <span th:if="${app.health.lastAt != null}">
+                                <span th:text="${@fmt.stamp(app.health.lastAt)}"></span>
+                                (<span th:text="${@fmt.ago(app.health.lastAt)}"></span>)
+                                <span th:if="${app.health.lastOk}" class="text-success"><i class="bi bi-check-lg"></i>
+                                    <span th:text="${app.health.lastMillis}"></span>ms</span>
+                                <span th:if="${app.health.lastOk == false}" class="text-danger"><i class="bi bi-x-lg"></i> 실패</span>
+                            </span>
+                        </dd>
+                        <dt class="col-sm-4">연속 실패</dt>
+                        <dd class="col-sm-8" th:text="${app.health.consecutiveFailures ?: 0}">0</dd>
+                        <th:block th:if="${app.health.lastError != null}">
+                            <dt class="col-sm-4">오류</dt>
+                            <dd class="col-sm-8 text-break" th:text="${app.health.lastError}"></dd>
+                        </th:block>
+                    </dl>
+                    <p class="small text-body-secondary mb-0" th:if="${app.health == null}">정보 없음</p>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-lg-6">
+            <div class="card h-100">
+                <div class="card-header">재시작 · 선후 관계</div>
+                <div class="card-body">
+                    <dl class="row small mb-0">
+                        <dt class="col-sm-4">크래시 (창 안)</dt>
+                        <dd class="col-sm-8" th:text="${app.crashesInWindow ?: 0}">0</dd>
+                        <th:block th:if="${app.restartAt != null}">
+                            <dt class="col-sm-4">다음 재시작</dt>
+                            <dd class="col-sm-8" th:text="${@fmt.until(app.restartAt)}"></dd>
+                        </th:block>
+                        <dt class="col-sm-4">선행 앱</dt>
+                        <dd class="col-sm-8">
+                            <span th:if="${#lists.isEmpty(app.dependsOn)}" class="text-body-secondary">없음</span>
+                            <a th:each="d, s : ${app.dependsOn}" th:href="@{/apps/{id}/overview(id=${d})}" class="me-2" th:text="${d}">chroma</a>
+                        </dd>
+                        <dt class="col-sm-4">기대는 앱</dt>
+                        <dd class="col-sm-8">
+                            <span th:if="${#lists.isEmpty(app.requiredBy)}" class="text-body-secondary">없음</span>
+                            <a th:each="d : ${app.requiredBy}" th:href="@{/apps/{id}/overview(id=${d})}" class="me-2" th:text="${d}">rag-agent</a>
+                        </dd>
+                        <th:block th:unless="${#lists.isEmpty(app.waitingFor)}">
+                            <dt class="col-sm-4">기다리는 앱</dt>
+                            <dd class="col-sm-8" th:text="${@fmt.list(app.waitingFor)}"></dd>
+                        </th:block>
+                    </dl>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-lg-6">
+            <div class="card h-100">
+                <div class="card-header">버전 · 업데이트</div>
+                <div class="card-body">
+                    <dl class="row small mb-0">
+                        <dt class="col-sm-4">지금 버전</dt>
+                        <dd class="col-sm-8" th:text="${app.version ?: '—'}">0.5.6</dd>
+                        <dt class="col-sm-4">업데이트 소스</dt>
+                        <dd class="col-sm-8" th:text="${app.updateSource == null or app.updateSource == 'none' ? '쓰지 않음 (실행·중지만)' : app.updateSource}">github</dd>
+                        <th:block th:if="${app.update != null and app.updateSource != 'none'}">
+                            <dt class="col-sm-4">최신</dt>
+                            <dd class="col-sm-8">
+                                <span th:text="${app.update.latest ?: '모름'}">0.5.7</span>
+                                <span th:if="${app.update.checkedAt != null}" class="text-body-secondary">
+                                    (확인 <span th:text="${@fmt.ago(app.update.checkedAt)}"></span>)</span>
+                            </dd>
+                            <th:block th:if="${app.update.checkError != null}">
+                                <dt class="col-sm-4">확인 오류</dt>
+                                <dd class="col-sm-8 text-danger text-break" th:text="${app.update.checkError}"></dd>
+                            </th:block>
+                        </th:block>
+                        <th:block th:unless="${#lists.isEmpty(app.restartNeeded)}">
+                            <dt class="col-sm-4">재시작 필요</dt>
+                            <dd class="col-sm-8">바뀐 실행 설정: <span th:text="${@fmt.list(app.restartNeeded)}">java.opts</span></dd>
+                        </th:block>
+                    </dl>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-lg-6">
+            <div class="card h-100">
+                <div class="card-header">등록</div>
+                <div class="card-body">
+                    <dl class="row small mb-0">
+                        <dt class="col-sm-4">출처</dt>
+                        <dd class="col-sm-8" th:text="${app.origin == 'registered' ? '자동 등록' : (app.origin == null ? '—' : '설정 파일')}">설정 파일</dd>
+                        <dt class="col-sm-4">승인</dt>
+                        <dd class="col-sm-8">
+                            <span th:if="${app.remoteHost != null}">해당 없음 (원격 앱)</span>
+                            <span th:if="${app.remoteHost == null and app.approved == true}">승인됨</span>
+                            <span th:if="${app.remoteHost == null and app.approved == false}" class="text-warning-emphasis">
+                                승인 전 — <a th:href="@{/apps/{id}/approve(id=${app.id})}">승인 탭</a>(런처 PC) 또는
+                                <code th:text="|launcher --ctl approve ${app.id}|"></code></span>
+                        </dd>
+                        <th:block th:if="${app.remoteHost != null}">
+                            <dt class="col-sm-4">원격 주소</dt>
+                            <dd class="col-sm-8" th:text="${app.remoteHost}"></dd>
+                        </th:block>
+                        <dt class="col-sm-4">앱 home</dt>
+                        <dd class="col-sm-8 text-break" th:text="${app.home ?: '—'}">C:/app-launcher/rag-agent</dd>
+                        <dt class="col-sm-4">사용</dt>
+                        <dd class="col-sm-8" th:text="${app.enabled == false ? '사용 안 함 (enabled=false)' : '사용'}">사용</dd>
+                    </dl>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+</body>
+</html>
