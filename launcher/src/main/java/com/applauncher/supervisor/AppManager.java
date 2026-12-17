@@ -4,6 +4,7 @@ import com.applauncher.app.AppLayout;
 import com.applauncher.config.AppConfig;
 import com.applauncher.config.AppSet;
 import com.applauncher.config.LauncherSettings;
+import com.applauncher.process.ProcessControl;
 import com.applauncher.update.Release;
 import com.applauncher.util.Log;
 import com.applauncher.util.Tokens;
@@ -38,8 +39,11 @@ public final class AppManager implements Peers {
     static final Duration APP_RESTART_DELAY = Duration.ofSeconds(5);
 
     private final LauncherSettings settings;
-    private final AppSet set;
-    private final Map<String, Supervisor> sups = new LinkedHashMap<>();
+    /** 앱 묶음과 supervisor 들 — 자동 등록이 실행 중에 앱을 더하므로 통째로 바꿔 끼운다(읽는 쪽은 받은 사본을 그대로 쓴다). */
+    private volatile AppSet set;
+    private volatile Map<String, Supervisor> sups = new LinkedHashMap<>();
+    private final Object addLock = new Object();
+    private final Registrar registrar;
     private final List<FileLock> locks = new ArrayList<>();
     private final List<FileChannel> channels = new ArrayList<>();
     private final Map<String, String> appTokens = new ConcurrentHashMap<>();   // API 스레드가 읽고 rotate 가 쓴다
@@ -53,6 +57,7 @@ public final class AppManager implements Peers {
         this.set = set;
         this.inheritedEnvToDrop = Set.copyOf(set.apps().values().stream().map(c -> c.update().githubTokenEnv())
                 .filter(n -> n != null && !n.isBlank()).toList());
+        this.registrar = new Registrar(this, settings);
     }
 
     // ═════════════════════════ 기동 · 종료 ═════════════════════════
@@ -60,6 +65,15 @@ public final class AppManager implements Peers {
     /** 앱마다 잠금을 잡고 토큰을 준비하고 supervisor 를 만든다. 잠금을 못 잡은 앱은 FAILED 로만 남는다. */
     public void open() {
         for (AppConfig cfg : set.apps().values()) {
+            sups.put(cfg.id(), prepare(cfg));
+        }
+        set.errors().forEach((id, why) -> Log.error(id, "not registered - " + why));
+        set.warnings().forEach((id, ws) -> ws.forEach(w -> Log.warn(id, w)));
+    }
+
+    /** 잠금 · 앱 토큰 · supervisor — 기동 때와 자동 등록 때. */
+    private Supervisor prepare(AppConfig cfg) {
+        {
             AppLayout layout = new AppLayout(cfg);
             String token = null;
             String lockProblem = null;
@@ -90,10 +104,138 @@ public final class AppManager implements Peers {
                 Log.error(cfg.id(), lockProblem);
             }
             if (token != null) appTokens.put(cfg.id(), token);
-            sups.put(cfg.id(), s);
+            return s;
         }
-        set.errors().forEach((id, why) -> Log.error(id, "not registered - " + why));
-        set.warnings().forEach((id, ws) -> ws.forEach(w -> Log.warn(id, w)));
+    }
+
+    // ═════════════════════════ 자동 등록 (DESIGN §9.6) ═════════════════════════
+
+    /** {@code POST /register} — 판정과 파일 만들기는 {@link Registrar}. */
+    public OpResult register(Map<String, Object> body, java.net.InetAddress from, String apiUrlSeen) {
+        return registrar.register(body, from, apiUrlSeen);
+    }
+
+    /** 설정 파일을 만든 새 앱을 실행 중에 더한다 — 잠금·토큰·supervisor 를 만들고 루프를 시작한다. */
+    Supervisor addRegistered(AppConfig cfg, List<String> warnings) {
+        synchronized (addLock) {
+            Supervisor s = prepare(cfg);
+            Map<String, Supervisor> next = new LinkedHashMap<>(sups);
+            next.put(cfg.id(), s);
+            set = set.plus(cfg, warnings);
+            sups = next;
+            warnings.forEach(w -> Log.warn(cfg.id(), w));
+            s.startLoop();
+            return s;
+        }
+    }
+
+    Supervisor supervisor(String id) {
+        return sups.get(id);
+    }
+
+    Iterable<Supervisor> supervisors() {
+        return sups.values();
+    }
+
+    boolean hasConfigError(String id) {
+        return set.errors().containsKey(id);
+    }
+
+    LauncherSettings settings() {
+        return settings;
+    }
+
+    /**
+     * 등록·다시 알림 — 앱 토큰을 새로 만들고(프로세스마다 새 토큰) 요청한 프로세스(원격 앱이면 새 감시 회차)에 붙는다.
+     *
+     * @return 새 토큰, 붙지 못했으면 {@link IllegalStateException}(사유)
+     */
+    String announce(Supervisor s, long pid, String version) throws IOException {
+        String token = Tokens.create(s.layout.appTokenFile());
+        String bad;
+        try {
+            bad = s.call(() -> s.announce(pid, version, token)).get(30, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            bad = e.toString();
+        }
+        // 실패해도 파일은 이미 새 값이다 — 비교 값도 맞춘다(다음 기동에 그 값을 넘긴다)
+        appTokens.put(s.cfg.id(), token);
+        if (bad == null) return token;
+        s.rotateAppToken(token);
+        throw new IllegalStateException(bad);
+    }
+
+    /** {@code GET /apps/{id}/approve} — 무엇을 승인하는지(DESIGN §9.6): 실행할 jar 와 명령, 다른 사용자가 바꿀 수 있는지. */
+    public OpResult approvalInfo(String id) {
+        Supervisor s = sups.get(id);
+        if (s == null) return OpResult.error(404, "unknown-app", "no app named " + id);
+        AppConfig c = s.cfg;
+        if (c.remote()) return OpResult.error(409, "remote-app", id + " runs on another PC - there is nothing to approve");
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", id);
+        m.put("approved", c.registration().approved());
+        m.put("home", c.home().toString());
+        List<String> warnings = new ArrayList<>();
+        try {
+            Optional<java.nio.file.Path> jar = s.layout.runJar();
+            m.put("jar", jar.map(Object::toString).orElse(null));
+            if (jar.isPresent() && Files.isRegularFile(jar.get())) {
+                m.put("jarBytes", Files.size(jar.get()));
+                m.put("jarSha256", com.applauncher.util.Jars.sha256(jar.get()));
+                m.put("jarOwner", Files.getOwner(jar.get()).getName());
+                List<String> who = com.applauncher.util.FilePermissions.othersWhoCanWrite(jar.get());
+                if (!who.isEmpty()) warnings.add(jar.get() + " can be changed by " + String.join(", ", who));
+            }
+        } catch (IOException e) {
+            warnings.add("cannot read the jar: " + e.getMessage());
+        }
+        List<String> homeWho = com.applauncher.util.FilePermissions.othersWhoCanWrite(c.home());
+        if (!homeWho.isEmpty()) warnings.add(c.home() + " can be changed by " + String.join(", ", homeWho));
+        m.put("javaBin", c.run().javaBin() == null ? "(the launcher's java)" : c.run().javaBin().toString());
+        m.put("javaOpts", c.run().javaOpts());
+        m.put("args", c.run().args());
+        m.put("warnings", warnings);
+        return OpResult.ok("approving lets the launcher start this jar as its own service account").with("app", m);
+    }
+
+    /**
+     * 승인 — 앱 설정의 {@code approved} 한 줄을 {@code true} 로 바꿔 쓰고(임시 파일 → 원자적 이동) 바로 반영한다. 다른 줄은 건드리지 않는다.
+     */
+    public OpResult approve(String id) {
+        Supervisor s = sups.get(id);
+        if (s == null) return OpResult.error(404, "unknown-app", "no app named " + id);
+        if (s.cfg.remote()) return OpResult.error(409, "remote-app", id + " runs on another PC - there is nothing to approve");
+        if (s.cfg.registration().approved()) return OpResult.ok(id + " is already approved");
+        java.nio.file.Path file = settings.appsDir().resolve(id + ".properties");
+        try {
+            List<String> lines = new ArrayList<>(Files.readAllLines(file, java.nio.charset.StandardCharsets.UTF_8));
+            boolean found = false;
+            for (int i = 0; i < lines.size(); i++) {
+                if (lines.get(i).strip().matches("approved\\s*=.*")) {
+                    lines.set(i, "approved=true");
+                    found = true;
+                }
+            }
+            if (!found) lines.add("approved=true");
+            // 등록 때 적은 "승인 전" 안내 주석은 이제 틀린 말이다
+            lines.removeIf(l -> l.startsWith("# not approved yet"));
+            java.nio.file.Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+            Files.writeString(tmp, String.join("\n", lines) + "\n", java.nio.charset.StandardCharsets.UTF_8);
+            com.applauncher.util.ConfFile.moveReplacing(tmp, file);
+        } catch (IOException e) {
+            return OpResult.error(500, "io", "cannot update " + file + ": " + e.getMessage());
+        }
+        AppConfig approved = s.cfg.withApproved(true);
+        try {
+            s.call(() -> {
+                s.approve(approved);
+                return null;
+            }).get(30, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            return OpResult.error(500, "internal", "approved in the file but not applied: " + e);
+        }
+        Log.info(id, "approved - the launcher may start it from now on");
+        return OpResult.ok("approved " + id + " - the launcher may now start, restart and update it");
     }
 
     public void setApiUrl(String url) {
@@ -106,7 +248,8 @@ public final class AppManager implements Peers {
         if (!onLauncherStart) return;
         for (Supervisor s : sups.values()) {
             AppConfig c = s.cfg;
-            if (c.enabled() && c.run().startOnLauncherStart() && !s.desiredStopped() && !s.locked() && s.state() == AppState.STOPPED) {
+            if (c.enabled() && c.launchable() && c.run().startOnLauncherStart() && !s.desiredStopped() && !s.locked()
+                    && (s.state() == AppState.STOPPED || s.state() == AppState.OFFLINE)) {
                 start(c.id());
             }
         }
@@ -141,10 +284,17 @@ public final class AppManager implements Peers {
         if (bad != null) return bad;
         Supervisor s = sups.get(id);
         if (!s.cfg.enabled()) return OpResult.error(409, "disabled", id + " is disabled (enabled=false)");
+        if (!s.cfg.launchable()) {
+            // 원격 앱 · 승인 전 앱은 새로 띄울 수 없다 — OFFLINE 에서 감시를 다시 시작하는 것만 된다(DESIGN §9.6)
+            boolean resume = s.state() == AppState.OFFLINE && (s.cfg.remote() || s.hasProcess());
+            if (!resume) return notLaunchable(s);
+            s.submit(s::doStart);
+            return OpResult.accepted("monitoring " + id + " again");
+        }
         List<String> alsoStarted = new ArrayList<>();
         for (String d : set.allDependencies(id)) {
             Supervisor ds = sups.get(d);
-            if (ds.locked() || !ds.cfg.enabled()) continue;
+            if (ds.locked() || !ds.cfg.enabled() || !ds.cfg.launchable()) continue;
             AppState st = ds.state();
             if (st == AppState.STOPPED || st == AppState.RESTARTING) {
                 ds.submit(ds::doStart);
@@ -158,6 +308,17 @@ public final class AppManager implements Peers {
     public OpResult stop(String id, boolean cascade) {
         OpResult bad = check(id);
         if (bad != null) return bad;
+        Supervisor rs = sups.get(id);
+        if (rs.cfg.remote()) {
+            // 원격 앱 — 정상 종료 요청만, 결과를 바로 돌려준다(강제 종료 수단이 없다)
+            try {
+                String why = rs.call(rs::doStopRemote).get(ProcessControl.SHUTDOWN_REQUEST_LIMIT.plusSeconds(10).toMillis(), TimeUnit.MILLISECONDS);
+                if (why != null) return OpResult.error(502, "shutdown-failed", id + ": " + why);
+                return OpResult.ok("asked " + id + " on " + rs.cfg.registration().remoteHost() + " to shut down");
+            } catch (Exception e) {
+                return OpResult.error(502, "shutdown-failed", id + ": " + e);
+            }
+        }
         List<String> running = set.allDependents(id).stream().filter(d -> !sups.get(d).locked() && sups.get(d).state().active()).toList();
         if (!running.isEmpty() && !cascade) {
             return OpResult.error(409, "has-running-dependents", id + " is required by running apps " + running
@@ -179,6 +340,7 @@ public final class AppManager implements Peers {
         OpResult bad = check(id);
         if (bad != null) return bad;
         Supervisor s = sups.get(id);
+        if (!s.cfg.launchable()) return notLaunchable(s);
         s.submit(s::doRestart);
         return OpResult.accepted("restarting " + id);
     }
@@ -191,6 +353,7 @@ public final class AppManager implements Peers {
         OpResult bad = check(id);
         if (bad != null) return bad;
         Supervisor s = sups.get(id);
+        if (!s.cfg.launchable()) return notLaunchable(s);
         synchronized (lastAppRestart) {
             Instant last = lastAppRestart.get(id);
             if (last != null && Duration.between(last, Instant.now()).compareTo(APP_RESTART_GAP) < 0) {
@@ -214,7 +377,7 @@ public final class AppManager implements Peers {
     public OpResult startAllApps() {
         List<String> started = new ArrayList<>();
         for (Supervisor s : sups.values()) {
-            if (!s.locked() && s.cfg.enabled() && !s.busy()) {
+            if (!s.locked() && s.cfg.enabled() && s.cfg.launchable() && !s.busy()) {
                 s.submit(s::doStart);
                 started.add(s.cfg.id());
             }
@@ -233,7 +396,8 @@ public final class AppManager implements Peers {
         while (Instant.now().isBefore(deadline)) {
             List<String> wave = new ArrayList<>();
             for (Supervisor s : sups.values()) {
-                if (s.locked() || !(s.state().active() || s.hasProcess())) continue;
+                // 원격 앱은 런처가 띄운 것이 아니다 — "모두 중지" 와 런처 종료(on-shutdown=stop-apps)는 그 PC 의 앱을 건드리지 않는다
+                if (s.locked() || s.cfg.remote() || !(s.state().active() || s.hasProcess())) continue;
                 boolean dependentsDown = set.allDependents(s.cfg.id()).stream()
                         .noneMatch(d -> !sups.get(d).locked() && (sups.get(d).state().active() || sups.get(d).hasProcess()));
                 if (dependentsDown) wave.add(s.cfg.id());
@@ -275,6 +439,17 @@ public final class AppManager implements Peers {
         }
     }
 
+    /** 런처가 띄울 수 없는 앱에 시작·재시작·적용을 요청했다. */
+    private static OpResult notLaunchable(Supervisor s) {
+        AppConfig c = s.cfg;
+        if (c.remote()) {
+            return OpResult.error(409, "remote-app", c.id() + " runs on another PC (" + c.registration().remoteHost()
+                    + ") - the launcher can only watch it and ask it to shut down");
+        }
+        return OpResult.error(409, "not-approved", c.id() + " registered itself and is not approved yet - the launcher does not start it "
+                + "until an admin runs: launcher --ctl approve " + c.id());
+    }
+
     private OpResult check(String id) {
         if (set.errors().containsKey(id)) return OpResult.error(409, "config-error", set.errors().get(id));
         Supervisor s = sups.get(id);
@@ -313,6 +488,7 @@ public final class AppManager implements Peers {
         if (bad != null) return bad;
         Supervisor s = sups.get(id);
         if (!s.cfg.updatable()) return OpResult.error(409, "no-update-source", id + " has update.source=none");
+        if (!s.cfg.launchable()) return notLaunchable(s);
         Optional<Version> want = Version.parse(version);
         if (want.isEmpty()) return OpResult.error(400, "bad-version", "version is required: ?version=X.Y.Z");
         if (!s.depsRunning()) {
@@ -390,9 +566,11 @@ public final class AppManager implements Peers {
     public Optional<Map<String, Object>> updateStatus(String id) {
         Supervisor s = sups.get(id);
         if (s == null) return Optional.empty();
-        boolean upd = s.cfg.updatable();
-        Map<String, Object> m = s.updateStatus(upd && s.cfg.appApi().allowCheck(), upd && s.cfg.appApi().allowApply());
-        m.put("canRestart", s.cfg.appApiOn() && s.cfg.appApi().allowRestart());
+        AppConfig c = s.cfg;
+        boolean upd = c.updatable();
+        // 원격 앱의 토큰은 조회 전용이다(DESIGN §9.6) · 승인 전 앱은 적용·재시작이 409 다
+        Map<String, Object> m = s.updateStatus(upd && !c.remote() && c.appApi().allowCheck(), upd && c.launchable() && c.appApi().allowApply());
+        m.put("canRestart", c.appApiOn() && c.launchable() && c.appApi().allowRestart());
         return Optional.of(m);
     }
 

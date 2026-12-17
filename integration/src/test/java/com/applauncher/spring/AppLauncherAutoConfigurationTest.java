@@ -8,7 +8,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.applauncher.client.LauncherClient;
+import com.applauncher.client.LauncherRegistration;
 import com.applauncher.client.LauncherSettings;
+import com.applauncher.client.RegistrationSettings;
 import com.applauncher.client.StopGuard;
 import java.util.ArrayList;
 import java.util.List;
@@ -156,6 +158,43 @@ class AppLauncherAutoConfigurationTest {
                     .doesNotHaveBean(AppLauncherAutoConfiguration.SECURITY_CHAIN_BEAN);
         });
         runner.withPropertyValues("app-launcher.enabled=false").run(ctx -> assertThat(ctx).doesNotHaveBean(LauncherClient.class));
+    }
+
+    @Test
+    void healthAnswersTheLauncherWithoutATokenThroughTheAppsChain() {
+        runner.run(ctx -> {
+            MockMvc mvc = mvc(ctx);
+            mvc.perform(get("/internal/launcher/health")).andExpect(status().isOk()).andExpect(content().json("{\"status\":\"UP\"}"));
+            mvc.perform(get("/internal/launcher/health").with(rq -> {
+                rq.setRemoteAddr("10.0.0.5");
+                return rq;
+            })).andExpect(status().isForbidden());
+            mvc.perform(get("/internal/launcher/health").header("X-Forwarded-For", "203.0.113.9")).andExpect(status().isForbidden());
+        });
+    }
+
+    @Test
+    void aRegistrationOpensTheEndpointsForTheTokenItGot() {
+        new WebApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(AppLauncherAutoConfiguration.class))
+                .withUserConfiguration(AppConfig.class)
+                .withPropertyValues("spring.application.name=Demo App", "app-launcher.register.host=127.0.0.1",
+                        "app-launcher.register.port=7171", "app-launcher.register.github-repo=owner/demo")
+                .run(ctx -> {
+                    RegistrationSettings rs = ctx.getBean(RegistrationSettings.class);
+                    assertThat(rs.appId()).isEqualTo("demo-app");
+                    assertThat(rs.port()).isEqualTo(7171);
+                    assertThat(rs.githubRepo()).isEqualTo("owner/demo");
+                    MockMvc mvc = mvc(ctx);
+                    // 런처로 실행되지 않았다 — 토큰이 없으면 정지 확인은 404, 상태 확인은 답한다
+                    mvc.perform(get("/internal/launcher/stop-check").header("X-Launcher-Token", TOKEN)).andExpect(status().isNotFound());
+                    mvc.perform(get("/internal/launcher/health")).andExpect(status().isOk());
+                    ctx.getBean(LauncherAutoRegistration.class).accept(new LauncherRegistration.Result(201, "registered", "registered", null,
+                            "demo-app", TOKEN, null, false, false, List.of()));
+                    mvc.perform(get("/internal/launcher/stop-check").header("X-Launcher-Token", TOKEN)).andExpect(status().isOk());
+                    mvc.perform(get("/internal/launcher/stop-check").header("X-Launcher-Token", "b".repeat(64))).andExpect(status().isForbidden());
+                    assertThat(ctx.getBean(LauncherClient.class).managed()).isFalse(); // apiUrl 이 없었다 — 앱용 API 없음
+                });
     }
 
     @Test

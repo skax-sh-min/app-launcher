@@ -33,6 +33,8 @@ public final class ProcessControl {
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
     /** 정상 종료 요청 하나(응답 전체)의 제한 — 프로세스가 끝나기를 기다리는 {@code shutdown.timeout} 과는 따로다. */
     static final Duration SHUTDOWN_REQUEST = Duration.ofSeconds(5);
+    /** 바깥에서 정상 종료 요청 하나를 기다릴 때의 한도 — {@link #SHUTDOWN_REQUEST} 와 같다. */
+    public static final Duration SHUTDOWN_REQUEST_LIMIT = SHUTDOWN_REQUEST;
 
     private ProcessControl() {
     }
@@ -107,6 +109,29 @@ public final class ProcessControl {
     }
 
     /**
+     * 런처가 띄우지 않은 프로세스에 붙는다 — 자동 등록(DESIGN §9.6)이 등록 요청의 pid 로. 시작 시각은 지금 읽은 값을 기록해 두고, 다음
+     * 런처 기동부터는 {@link #adopt} 가 그 값으로 pid 재사용을 가린다. 없거나 끝난 프로세스면 비어 있다.
+     */
+    public static Optional<AppProcess> adoptPid(long pid) {
+        if (pid <= 0) return Optional.empty();
+        Optional<ProcessHandle> h = ProcessHandle.of(pid);
+        if (h.isEmpty() || !h.get().isAlive()) return Optional.empty();
+        Optional<Instant> started = h.get().info().startInstant();
+        if (started.isEmpty()) return Optional.empty();       // 시작 시각을 모르면 다음 기동에 다시 붙을 수 없다
+        return Optional.of(new AppProcess(h.get(), null, started.get(), null));
+    }
+
+    /**
+     * 다른 PC 의 원격 앱에 정상 종료를 요청한다 — 런처가 그 프로세스를 볼 수 없으므로 요청이 받아들여졌는지(2xx)만 안다(DESIGN §9.6).
+     *
+     * @return 2xx 면 null, 아니면 사유
+     */
+    public static String requestRemoteShutdown(AppConfig cfg, String appToken) {
+        if (cfg.shutdown().url() == null) return "no shutdown.url";
+        return requestShutdown(cfg.shutdown().url(), appToken, cfg.id(), "") ? null : "shutdown.url did not accept the request (see the launcher log)";
+    }
+
+    /**
      * 정상 종료를 요청하고 {@code shutdown.timeout} 을 기다린 뒤, 남아 있으면 <b>자손부터</b> 강제 종료한다.
      * Windows 에서 {@code destroy()} 는 사실상 강제 종료라 {@code shutdown.url} 이 정상 종료의 유일한 수단이다(DESIGN §5.3).
      *
@@ -116,7 +141,9 @@ public final class ProcessControl {
         if (p == null || !p.alive()) return true;
         List<ProcessHandle> descendants = p.handle().descendants().toList();
         boolean requested = false;
-        if (cfg.shutdown().url() != null) requested = requestShutdown(cfg.shutdown().url(), appToken, cfg.id());
+        if (cfg.shutdown().url() != null) {
+            requested = requestShutdown(cfg.shutdown().url(), appToken, cfg.id(), " - falling back to terminating the process");
+        }
         if (!requested) {
             if (WINDOWS) Log.warn(cfg.id(), "no graceful shutdown on Windows without shutdown.url - the process is terminated");
             p.handle().destroy();
@@ -142,7 +169,7 @@ public final class ProcessControl {
         waitExit(p.handle(), Duration.ofSeconds(10));
     }
 
-    private static boolean requestShutdown(URI url, String appToken, String app) {
+    private static boolean requestShutdown(URI url, String appToken, String app, String fallback) {
         try {
             HttpRequest.Builder b = HttpRequest.newBuilder(url).timeout(SHUTDOWN_REQUEST)
                     .POST(HttpRequest.BodyPublishers.noBody()).header("User-Agent", "app-launcher");
@@ -150,9 +177,9 @@ public final class ProcessControl {
             // 응답 전체를 제한한다 — 헤더만 보내고 멈춘 앱이 정지를(그리고 감독 루프를) 붙잡지 않게
             int status = HttpCalls.send(HTTP, b.build(), HttpResponse.BodyHandlers.discarding(), SHUTDOWN_REQUEST).statusCode();
             if (status / 100 == 2) return true;
-            Log.warn(app, "shutdown.url answered " + status + " - falling back to terminating the process");
+            Log.warn(app, "shutdown.url answered " + status + fallback);
         } catch (IOException | RuntimeException e) {
-            Log.warn(app, "shutdown.url failed (" + e + ") - falling back to terminating the process");
+            Log.warn(app, "shutdown.url failed (" + e + ")" + fallback);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

@@ -24,6 +24,7 @@ import org.springframework.web.bind.annotation.RestController;
  * <ul>
  *   <li>{@code GET {base-path}/stop-check} — 업데이트 전 "지금 멈춰도 되는가". 앱의 {@link StopGuard} 빈을 모두 묻는다. 상태를 바꾸지 않는다.</li>
  *   <li>{@code POST {base-path}/shutdown} — 202 를 먼저 돌려주고 정상 종료({@link LauncherShutdown}).</li>
+ *   <li>{@code GET {base-path}/health} — 자동 등록한 앱의 상태 확인(DESIGN §9.6). 토큰 없이, 런처일 수 있는 주소에서 온 요청에 200.</li>
  * </ul>
  * 확인은 {@link LauncherRequestGuard}(루프백 · 프록시 거절 · 토큰). 응답 JSON 은 직접 쓴다 — 앱의 Jackson 버전에 기대지 않게.
  */
@@ -56,6 +57,16 @@ public class LauncherEndpoints {
         List<StopGuard> guards = stopGuards.orderedStream().toList();
         StopCheck.Answer a = StopCheck.evaluate(guards);
         return ResponseEntity.ok().contentType(JSON).body(a.json());
+    }
+
+    @GetMapping("/health")
+    public ResponseEntity<String> health(HttpServletRequest req) {
+        Decision d = guard.checkHealth(req.getRemoteAddr(), req.getHeader("X-Forwarded-For"));
+        return switch (d) {
+            case ALLOW -> ResponseEntity.ok().contentType(JSON).body("{\"status\":\"UP\"}");
+            case NOT_FOUND -> ResponseEntity.status(HttpStatus.NOT_FOUND).contentType(TEXT).body("not found\n");
+            case FORBIDDEN -> ResponseEntity.status(HttpStatus.FORBIDDEN).contentType(TEXT).body("forbidden\n");
+        };
     }
 
     @PostMapping("/shutdown")

@@ -15,6 +15,7 @@ import java.nio.file.attribute.AclEntryType;
 import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.file.attribute.UserPrincipal;
+import java.nio.file.attribute.UserPrincipalLookupService;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
@@ -109,6 +110,22 @@ class FilePermissionsTest {
         }
         assertEquals("a".repeat(64), Tokens.readOrCreate(file));
         assertEquals(List.of(), FilePermissions.othersWhoCanWrite(file));
+    }
+
+    /** 관리자 권한으로 만든 폴더(소유자 Administrators)에 서비스 계정을 따로 허용한 경우 — docs/INSTALLATION.md 의 icacls. */
+    @Test
+    void theAccountTheLauncherRunsAsIsNotReportedWhenAdministratorsOwnTheFile() throws Exception {
+        Path f = Files.writeString(tmp.resolve("app.properties"), "id=x\n");
+        assumeTrue(!posix(f), "Windows ACLs only");
+        UserPrincipalLookupService lookup = f.getFileSystem().getUserPrincipalLookupService();
+        UserPrincipal self = lookup.lookupPrincipalByName(ProcessHandle.current().info().user().orElseThrow());
+        grant(f, self, EnumSet.of(AclEntryPermission.WRITE_DATA, AclEntryPermission.READ_DATA));
+        try {
+            Files.setOwner(f, lookup.lookupPrincipalByGroupName("BUILTIN\\Administrators"));
+        } catch (Exception e) {
+            assumeTrue(false, "only an elevated process can hand the file to Administrators: " + e);
+        }
+        assertEquals(List.of(), FilePermissions.othersWhoCanWrite(f));
     }
 
     @Test

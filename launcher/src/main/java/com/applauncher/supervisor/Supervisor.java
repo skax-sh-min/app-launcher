@@ -3,6 +3,7 @@ package com.applauncher.supervisor;
 import com.applauncher.app.AppLayout;
 import com.applauncher.config.AppConfig;
 import com.applauncher.config.AppConfig.OnDependencyFailure;
+import com.applauncher.config.AppConfig.OnDown;
 import com.applauncher.config.AppConfig.OnHealthFailure;
 import com.applauncher.process.AppProcess;
 import com.applauncher.process.HealthChecker;
@@ -57,7 +58,8 @@ public final class Supervisor {
     private static final DateTimeFormatter JOB_TIME = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
     private static final Duration WAIT_SLICE = Duration.ofMillis(200);
 
-    final AppConfig cfg;
+    /** 바뀌는 것은 승인({@code approved}) 하나뿐이다 — {@link #approve}. */
+    volatile AppConfig cfg;
     final AppLayout layout;
     private final Peers peers;
     private final Duration tick;
@@ -88,8 +90,15 @@ public final class Supervisor {
     private volatile boolean desiredStopped;
     private volatile String lockProblem;
     private Instant nextHealthAt = Instant.EPOCH;
-    /** health 를 묻는 중인 프로세스 — 결과가 돌아오기 전에 또 묻지 않게. */
-    private AppProcess healthFor;
+    /** health 를 묻는 중인 대상(프로세스, 원격 앱이면 감시 회차) — 결과가 돌아오기 전에 또 묻지 않게. */
+    private Object healthFor;
+    /**
+     * 원격 앱(run.type=remote)의 감시 회차 — 프로세스를 볼 수 없으므로 등록·다시 알림·감시 재개마다 새로 만들어, 그전 회차의 health 결과를
+     * 버린다. 감시하지 않을 때(OFFLINE · STOPPED)는 null.
+     */
+    private volatile Object remoteSession;
+    /** 원격 앱이 등록·다시 알림 때 알려 준 버전 — 그 PC 의 jar 를 읽을 수 없다. 모르면 빈 값. */
+    private volatile String reportedVersion = "";
     private Instant nextCheckAt;
     private volatile boolean exitLoop;
     private volatile boolean shuttingDown;
@@ -251,6 +260,10 @@ public final class Supervisor {
             Log.warn(cfg.id(), "cannot read state: " + e.getMessage());
         }
         desiredStopped = "stopped".equals(st.get("desired"));
+        if (cfg.remote()) {
+            initRemote(st);
+            return;
+        }
         long pid = parseLong(st.get("pid"));
         Path log = st.containsKey("log") && !st.get("log").isBlank() ? Path.of(st.get("log")) : null;
         Optional<AppProcess> adopted = ProcessControl.adopt(pid, st.get("startInstant"), log);
@@ -264,11 +277,44 @@ public final class Supervisor {
         } else if (pid > 0) {
             Log.info(cfg.id(), "process " + pid + " from the last run is gone");
         }
+        if (adopted.isEmpty() && pauses() && !desiredStopped) {
+            // 자동 등록 앱은 런처 밖에서 뜬다 — 띄우지 않고 앱이 다시 알려 오기를 기다린다(DESIGN §9.6)
+            state = AppState.OFFLINE;
+            reason = "not running - waiting for the app to announce itself";
+        }
         recoverJob();
         if (cfg.updatable() && !"manual".equals(cfg.update().check().kind())) {
             nextCheckAt = Instant.now().plusSeconds(10);              // 기동 직후 한 번
         }
         writeState();
+    }
+
+    /**
+     * 원격 앱 — 붙을 프로세스가 없다. 마지막 상태가 멈춤·OFFLINE 이 아니면 바로 상태 확인을 해서 답하면 RUNNING, 시작 대기 시간 안에 답이 없으면
+     * OFFLINE 이 된다(DESIGN §9.6).
+     */
+    private void initRemote(Map<String, String> st) {
+        reportedVersion = st.getOrDefault("version", "");
+        if (desiredStopped) {
+            state = AppState.STOPPED;
+            reason = "stopped by request";
+        } else if ("offline".equals(st.get("state"))) {
+            state = AppState.OFFLINE;
+            reason = "not answering - waiting for the app to announce itself";
+        } else {
+            watchRemote("checking the app after the launcher started");
+        }
+        if (cfg.updatable() && !"manual".equals(cfg.update().check().kind())) nextCheckAt = Instant.now().plusSeconds(10);
+        writeState();
+    }
+
+    /** 원격 앱의 새 감시 회차를 시작한다 — STARTING 에서 곧바로 상태 확인. */
+    private void watchRemote(String why) {
+        remoteSession = new Object();
+        startedAt = Instant.now();
+        nextHealthAt = Instant.now();
+        consecutiveFailures = 0;
+        setState(AppState.STARTING, why);
     }
 
     /** DESIGN §7.9 — 진행 중이던 업데이트를 단계에 따라 이어서 하거나 버린다. */
@@ -331,6 +377,13 @@ public final class Supervisor {
             setState(AppState.STOPPED, "disabled (enabled=false)");
             return;
         }
+        if (state == AppState.OFFLINE && (cfg.remote() || proc != null && proc.alive())) {
+            // 원격 앱 또는 답하지 않던(살아 있는) 프로세스 — 새로 띄우지 않고 감시만 다시 시작한다(DESIGN §9.6)
+            desiredStopped = false;
+            resumeWatching("monitoring resumed by request");
+            writeState();
+            return;
+        }
         desiredStopped = false;
         if (state == AppState.FAILED || state == AppState.STOPPED) crashes.clear();
         dependencyHold = false;
@@ -346,9 +399,42 @@ public final class Supervisor {
         }
     }
 
+    /** 감시를 다시 시작한다 — 프로세스는 그대로(원격 앱이면 새 회차). */
+    private void resumeWatching(String why) {
+        if (cfg.remote()) {
+            watchRemote(why);
+            return;
+        }
+        startedAt = Instant.now();
+        nextHealthAt = Instant.now();
+        consecutiveFailures = 0;
+        setState(AppState.STARTING, why);
+    }
+
+    /**
+     * 원격 앱의 중지 — 정상 종료 요청만 할 수 있다. 받아들여지면(2xx) STOPPED, 아니면 상태를 그대로 두고 사유를 돌려준다(DESIGN §9.6).
+     *
+     * @return 받아들여졌으면 null, 아니면 사유
+     */
+    String doStopRemote() {
+        if (state == AppState.STOPPED) return null;
+        String bad = ProcessControl.requestRemoteShutdown(cfg, runningToken);
+        if (bad != null) return bad;
+        desiredStopped = true;
+        remoteSession = null;
+        setState(AppState.STOPPED, "shutdown requested");
+        writeState();
+        return null;
+    }
+
     /** 중지 — 정상 종료 → 시간 초과면 강제 종료. */
     void doStop(String why) {
         if (busy) return;
+        if (cfg.remote()) {
+            String bad = doStopRemote();
+            if (bad != null) Log.warn(cfg.id(), "could not stop: " + bad);
+            return;
+        }
         desiredStopped = true;
         dependencyHold = false;
         bouncedDeps.clear();
@@ -425,10 +511,19 @@ public final class Supervisor {
             case RESTARTING -> {
                 if (restartAt != null && !now.isBefore(restartAt)) proceedStart();
             }
+            case OFFLINE -> {
+                // 감시는 멈췄다 — 남겨 둔(답하지 않던) 프로세스가 끝나면 놓기만 한다
+                AppProcess p = proc;
+                if (p != null && !p.alive()) {
+                    proc = null;
+                    Log.info(cfg.id(), "the unresponsive process " + p.pid() + " has exited");
+                    writeState();
+                }
+            }
             default -> {
             }
         }
-        if (cfg.updatable() && !busy && !checking && nextCheckAt != null && !now.isBefore(nextCheckAt)) {
+        if (cfg.updatable() && state != AppState.OFFLINE && !busy && !checking && nextCheckAt != null && !now.isBefore(nextCheckAt)) {
             startCheck();
         }
     }
@@ -452,7 +547,7 @@ public final class Supervisor {
     }
 
     private void tickStarting(Instant now) {
-        if (!proc.alive()) {
+        if (!cfg.remote() && !proc.alive()) {
             processExited();
             return;
         }
@@ -464,6 +559,10 @@ public final class Supervisor {
         }
         if (Duration.between(startedAt, now).compareTo(cfg.health().startupTimeout()) > 0) {
             Log.warn(cfg.id(), "not healthy within health.startup-timeout (" + Durations.format(cfg.health().startupTimeout()) + ")");
+            if (pauses()) {
+                goOffline("not healthy within health.startup-timeout");   // 런처 밖에서 뜬 프로세스일 수 있다 — 죽이지 않는다
+                return;
+            }
             ProcessControl.kill(proc);
             proc = null;
             crash("startup-timeout");
@@ -477,7 +576,7 @@ public final class Supervisor {
     }
 
     private void tickRunning(Instant now) {
-        if (!proc.alive()) {
+        if (!cfg.remote() && !proc.alive()) {
             processExited();
             return;
         }
@@ -490,7 +589,7 @@ public final class Supervisor {
      * 않게. 결과는 루프로 돌아와 {@link #onHealth} 가 처리한다. 지금 프로세스에 대해 이미 묻는 중이면 또 묻지 않는다.
      */
     private void startHealthCheck() {
-        AppProcess p = proc;
+        Object p = healthTarget();
         if (p == null || healthFor == p) return;
         healthFor = p;
         Thread.ofVirtual().name("health-" + cfg.id()).start(() -> {
@@ -503,9 +602,10 @@ public final class Supervisor {
      * health 결과(루프에서). 그 사이 프로세스가 바뀌었거나(중지·재시작) 죽었으면 버린다. 업데이트를 준비하는 동안(받기·검증·정지 확인 대기 —
      * 앱은 그대로 돈다)에도 평소처럼 처리한다: 결과를 버리면 다음 확인 시각이 그대로라 tick 마다 다시 묻게 되고, 대기 중에 멈춘 앱도 알아채지 못한다.
      */
-    private void onHealth(AppProcess p, HealthChecker.Result r) {
+    private void onHealth(Object p, HealthChecker.Result r) {
         if (healthFor == p) healthFor = null;
-        if (p != proc || !p.alive()) return;   // 죽은 프로세스는 다음 tick 이 크래시로 다룬다
+        if (p != healthTarget()) return;
+        if (p instanceof AppProcess ap && !ap.alive()) return;   // 죽은 프로세스는 다음 tick 이 크래시로 다룬다
         switch (state) {
             case STARTING -> {
                 lastHealth = r;
@@ -532,6 +632,10 @@ public final class Supervisor {
         consecutiveFailures++;
         if (consecutiveFailures < cfg.health().failureThreshold()) return;
         String why = "health failed " + consecutiveFailures + " times (" + r.error() + ")";
+        if (pauses()) {
+            goOffline(why);
+            return;
+        }
         if (cfg.health().onFailure() == OnHealthFailure.RESTART) {
             Log.warn(cfg.id(), why + " - restarting");
             ProcessControl.stop(cfg, proc, runningToken);
@@ -552,7 +656,38 @@ public final class Supervisor {
             writeState();
             return;
         }
-        crash(code.isPresent() ? "exited with code " + code.getAsInt() : "exited (exit code unknown - adopted process)");
+        String why = code.isPresent() ? "exited with code " + code.getAsInt() : "exited (exit code unknown - adopted process)";
+        if (pauses()) {
+            goOffline(why);
+            return;
+        }
+        crash(why);
+    }
+
+    /**
+     * 죽었을 때 다시 띄우지 않고 감시를 멈추는가 — {@code on-down=pause}(자동 등록 앱의 기본), 또는 런처가 띄울 수 없는 앱(원격 · 승인 전).
+     */
+    private boolean pauses() {
+        return cfg.registration().onDown() == OnDown.PAUSE || !cfg.launchable();
+    }
+
+    /**
+     * OFFLINE — 상태 확인과 업데이트 확인을 멈추고 다시 띄우지 않는다. 답하지 않을 뿐 살아 있는 프로세스는 죽이지 않고 종료만 지켜본다. 앱이 다시
+     * 알려 오거나(등록 요청) 관리자가 start 하면 풀린다(DESIGN §9.6).
+     */
+    private void goOffline(String why) {
+        consecutiveFailures = 0;
+        restartAt = null;
+        remoteSession = null;
+        AppProcess p = proc;
+        String left = p != null && p.alive() ? " - process " + p.pid() + " left running" : "";
+        setState(AppState.OFFLINE, why + left + " - monitoring paused until the app announces itself");
+        writeState();
+    }
+
+    /** 원격 앱이면 감시 회차, 아니면 지금 프로세스. */
+    private Object healthTarget() {
+        return cfg.remote() ? remoteSession : proc;
     }
 
     private void crash(String why) {
@@ -575,6 +710,12 @@ public final class Supervisor {
 
     private void spawn() {
         if (shuttingDown) return;
+        if (!cfg.launchable()) {
+            // 원격 앱이거나 승인 전 — 런처가 띄우지 않는다(요청이면 AppManager 가 409 로 먼저 거른다)
+            goOffline(cfg.remote() ? "cannot start an app on another PC" : "not approved - the launcher does not start it (launcher --ctl approve "
+                    + cfg.id() + ")");
+            return;
+        }
         try {
             Optional<Path> jar = ensureJar();
             if (jar.isEmpty()) return;
@@ -697,7 +838,7 @@ public final class Supervisor {
         else if (available()) Log.info(cfg.id(), "update available: " + found.version() + " (running " + currentVersionText() + ")");
         checkWaiters.forEach(w -> w.complete(null));
         checkWaiters.clear();
-        if (error == null && cfg.update().autoApply() && available() && !busy && depsRunning()) {
+        if (error == null && cfg.update().autoApply() && cfg.launchable() && available() && !busy && depsRunning()) {
             Log.info(cfg.id(), "update.apply=auto - applying " + found.version());
             startUpdate(found, false);
         }
@@ -716,11 +857,13 @@ public final class Supervisor {
     boolean available() {
         Release r = latest;
         if (r == null) return false;
+        if (cfg.remote() && Version.parse(reportedVersion).isEmpty()) return false;   // 그 PC 의 버전을 모르면 판정하지 않는다
         Optional<Version> cur = Version.parse(currentVersionText());
         return cur.isEmpty() || r.version().compareTo(cur.get()) > 0;
     }
 
     private String currentVersionText() {
+        if (cfg.remote()) return reportedVersion;
         try {
             return layout.current().orElse("");
         } catch (IOException e) {
@@ -1174,7 +1317,7 @@ public final class Supervisor {
         s.put("desired", desiredStopped ? "stopped" : "running");
         s.put("state", state.lower());
         try {
-            s.put("version", layout.runVersion());
+            s.put("version", displayVersion());
             layout.writeState(s);
         } catch (IOException e) {
             Log.warn(cfg.id(), "cannot write state: " + e.getMessage());
@@ -1194,12 +1337,15 @@ public final class Supervisor {
         m.put("pid", p == null ? null : p.pid());
         String version;
         try {
-            version = layout.runVersion();
+            version = displayVersion();
         } catch (IOException e) {
             version = "unknown";
         }
         m.put("version", version);
         m.put("enabled", cfg.enabled());
+        m.put("origin", cfg.registration().origin().name().toLowerCase());
+        m.put("approved", cfg.registration().approved());
+        m.put("remoteHost", cfg.registration().remoteHost());
         HealthChecker.Result h = lastHealth;
         Map<String, Object> health = new LinkedHashMap<>();
         health.put("url", cfg.health().url() == null ? null : cfg.health().url().toString());
@@ -1232,7 +1378,7 @@ public final class Supervisor {
         String cur = cfg.updatable() ? currentVersionText() : null;
         if (!cfg.updatable()) {
             try {
-                cur = layout.runVersion();
+                cur = displayVersion();
             } catch (IOException e) {
                 cur = "unknown";
             }
@@ -1279,6 +1425,54 @@ public final class Supervisor {
         } catch (IOException e) {
             return null;
         }
+    }
+
+    /** 표시용 버전 — 원격 앱은 알려 준 값, 아니면 jar 나 포인터에서. */
+    private String displayVersion() throws IOException {
+        if (cfg.remote()) return reportedVersion.isEmpty() ? "unknown" : reportedVersion;
+        return layout.runVersion();
+    }
+
+    // ═════════════════════════ 자동 등록 (DESIGN §9.6) ═════════════════════════
+
+    /**
+     * 등록·다시 알림 — 요청한 앱에 붙고 감시를 (다시) 시작한다. 같은 PC 의 앱이면 그 pid 에, 원격 앱이면 새 감시 회차로. 새 토큰을 이 프로세스와
+     * 말할 토큰으로 쓴다(앱은 응답으로 받는다). 루프에서.
+     *
+     * @return 붙었으면 null, 아니면 사유
+     */
+    String announce(long pid, String version, String token) {
+        if (busy) return "updating";
+        if (cfg.remote()) {
+            appToken = token;
+            runningToken = token;
+            reportedVersion = version == null ? "" : version;
+            desiredStopped = false;
+            watchRemote("the app announced itself" + (reportedVersion.isEmpty() ? "" : " (version " + reportedVersion + ")"));
+            writeState();
+            return null;
+        }
+        if (proc != null && proc.alive()) return "already running (pid " + proc.pid() + ")";
+        Optional<AppProcess> p = ProcessControl.adoptPid(pid);
+        if (p.isEmpty()) return "process " + pid + " is not running (or its start time cannot be read)";
+        appToken = token;
+        runningToken = token;
+        proc = p.get();
+        desiredStopped = false;
+        crashes.clear();
+        restartAt = null;
+        startedAt = Instant.now();
+        nextHealthAt = Instant.now();
+        consecutiveFailures = 0;
+        setState(AppState.STARTING, "the app announced itself (pid " + pid + ")");
+        writeState();
+        return null;
+    }
+
+    /** 승인 — 설정의 {@code approved} 만 바꾼다(파일은 AppManager 가 쓴다). 루프에서. */
+    void approve(AppConfig approved) {
+        this.cfg = approved;
+        if (state == AppState.OFFLINE && reason.startsWith("not approved")) reason = "approved - start it or wait for the app to announce itself";
     }
 
     // ═════════════════════════ 작은 도우미 ═════════════════════════

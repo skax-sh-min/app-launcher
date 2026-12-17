@@ -4,6 +4,8 @@
 > 이 문서는 **무엇을 왜 그렇게 하는가**를 적는다. 구현이 이 문서와 달라지면 해당 절에 「구현:」 표시를 남긴다.
 >
 > **개정 (2026-12-09)**: 업데이트 절차를 다시 정의했다 — 데이터 백업·복원을 런처가 한다(`backup.paths`), 정지 전에 앱에 묻는다(`stop-check`), hook 은 `cmd:` 만 남긴다(§7, §8). 앱 쪽 연동은 이 저장소의 라이브러리로 제공한다(§9.5).
+>
+> **개정 (2026-12-16)**: 앱 자동 등록을 설계하고 구현했다 — 연동 라이브러리를 넣은 앱이 실행될 때 같은 PC(또는 같은 서브넷의 PC)의 런처를 찾아 스스로 등록하고, 런처는 설정 파일을 만들어 그 앱을 감시한다. 다른 PC 의 앱은 감시와 정상 종료 요청만 한다. 런처가 그 앱을 새로 띄우는 일은 관리자 승인 뒤에만 하고, 앱이 죽으면 감시를 멈추고 앱이 다시 알려 오기를 기다린다(§9.6).
 
 ---
 
@@ -31,6 +33,7 @@
 | 로컬 관리 API + CLI, 앱이 자기 업데이트 정보를 묻는 앱용 API | 원격 접속 관리 |
 | 앱 사이 선후 관계 (시작·중지 순서, §5.6) | 여러 서버에 걸친 의존 관계 |
 | 업데이트 없이 실행·중지만 하는 앱 (§4.4) | |
+| 앱 자동 등록 — 연동 라이브러리를 넣은 앱이 실행될 때 같은 PC 의 런처에 등록, 승인 전에는 감시·종료만. 같은 서브넷의 다른 PC 앱은 감시·종료 요청만 (§9.6) | 다른 PC 앱의 실행·재시작·업데이트 적용 · 서브넷 밖의 등록 · 등록 해제 API |
 
 ### 1.4 설계 원칙
 
@@ -63,6 +66,7 @@
                 │      └─────── ProcessControl ── start / stop / kill tree / adopt  │
                 │                                                                  │
                 │   ControlApi (127.0.0.1, 토큰) ◄── CLI `launcher --ctl ...`      │
+                │   RegisterApi (토큰 없음) ◄── 앱의 연동 라이브러리 (§9.6)        │
                 └──────────────────────────────────────────────────────────────────┘
                           │ 자식 프로세스 (stdout/stderr 는 파일로 직접)
                           ▼
@@ -83,13 +87,13 @@
 | 패키지 | 책임 |
 |---|---|
 | `config` | `launcher.properties`, `apps/*.properties` 읽기·검증(`AppConfigParser`, 선후 관계 그래프 `AppSet`). 잘못된 앱 설정은 그 앱만 등록하지 않고 사유를 남긴다(다른 앱은 뜬다) |
-| `supervisor` | 앱마다 하나인 상태기계(`Supervisor`, §5)와 앱 전체·선후 관계 규칙(`AppManager`). 실행·재시작·업데이트 요청을 **한 줄로 세워** 처리한다 — 같은 앱에 두 동작이 겹치지 않는다. 업데이트 절차(§7)와 상태 파일 기록도 여기서 한다 |
+| `supervisor` | 앱마다 하나인 상태기계(`Supervisor`, §5)와 앱 전체·선후 관계 규칙(`AppManager`), 자동 등록의 판정(`Registrar`, §9.6). 실행·재시작·업데이트 요청을 **한 줄로 세워** 처리한다 — 같은 앱에 두 동작이 겹치지 않는다. 업데이트 절차(§7)와 상태 파일 기록도 여기서 한다 |
 | `process` | 프로세스 시작(명령 조립, 환경변수, 출력 리다이렉트), 정상 종료 → 강제 종료, 프로세스 트리 정리, 기존 프로세스 다시 붙기(`ProcessControl`). liveness 확인(`HealthChecker`)과 정지 확인(`StopChecker`) |
 | `update` | 업데이트 소스(github · folder), 받은 jar 검증(`Verifier`), 데이터 백업·복원·보존 정리(`DataBackup`), `cmd:` hook 실행(`HookRunner`) |
 | `app` | 앱 home 의 배치 — `versions/`, `current.txt`, `.launcher/`, 오래된 버전 정리(`AppLayout`) |
-| `api` | 로컬 관리 HTTP API (JDK `com.sun.net.httpserver`, `ApiServer`) |
+| `api` | 로컬 관리 HTTP API (JDK `com.sun.net.httpserver`, `ApiServer`) — 토큰 없는 자동 등록 `POST /register` 포함(§9.6) |
 | `cli` | `--ctl ...`(API 호출), `--install`·`--add-app`. 서비스 본체 `--run` 은 `LauncherService` |
-| `util` | 직접 구현한 부품 — JSON, cron, 기간, 버전, 줄 단위 설정 파일, 로그, 토큰, HTTP 전체 제한(`HttpCalls`), 파일 권한 |
+| `util` | 직접 구현한 부품 — JSON, cron, 기간, 버전, 줄 단위 설정 파일, 로그, 토큰, HTTP 전체 제한(`HttpCalls`), 파일 권한, 이 PC · 서브넷 판정(`Networks`) |
 
 ### 2.2 기술 선택
 
@@ -134,7 +138,7 @@ launcher-home/
   launcher.token             # 관리 API 토큰 — 첫 기동 때 생성, 소유자만 읽고 쓰게 권한을 좁힌다
   apps/
     rag-agent.properties     # 앱 하나 = 파일 하나 (§4.2)
-    md2docu.properties
+    md2docu.properties       # 자동 등록(§9.6)이 만든 파일도 같은 자리 — origin=registered
   logs/
     launcher-2026-12-09.log
 ```
@@ -183,6 +187,13 @@ log.keep-days=30
 on-shutdown=leave-running    # 런처 서비스가 멈출 때: leave-running(기본) | stop-apps (§5.3)
 time-zone=                   # 비면 시스템 시간대. cron 식(update.check)과 로그 시각의 시간대. 예: Asia/Seoul
 tick=500ms                   # 감독 루프 주기(10ms 이상). 보통 바꾸지 않는다 — 시험이 줄여 쓴다
+
+# ── 앱 자동 등록 (§9.6) ──
+register.enabled=true        # 앱의 자동 등록 요청(POST /register)을 받는다. false 면 403
+register.remote=false        # true 면 런처 PC 와 같은 서브넷의 다른 PC 에서 온 등록도 받는다(원격 앱 — 감시·종료 요청만). api.bind 도 LAN 주소여야 닿는다
+monitor.interval=10m         # 자동 등록 앱(origin=registered)의 상태 확인 주기. 앱 설정에 health.interval 을 적으면 그 값
+monitor.failure-threshold=3  # 자동 등록 앱의 연속 무응답 한도 → on-down. 앱 설정에 health.failure-threshold 를 적으면 그 값
+monitor.update-check=interval:1h   # 자동 등록 앱의 업데이트 확인(update.source 가 있을 때). 앱 설정에 update.check 를 적으면 그 값
 ```
 
 ### 4.2 앱 설정 `apps/<id>.properties`
@@ -192,9 +203,12 @@ tick=500ms                   # 감독 루프 주기(10ms 이상). 보통 바꾸�
 id=rag-agent                         # 파일 이름과 같아야 한다. [a-z0-9][a-z0-9-]{0,39} (하이픈으로 시작할 수 없다)
 enabled=true                         # false 면 등록만 하고 띄우지 않는다
 home=C:/apps/rag-agent
+origin=config                        # config(기본 — 사람이 쓴 설정) | registered(자동 등록이 만든 설정, §9.6)
+approved=true                        # false 면 런처가 이 앱의 프로세스를 새로 띄우지 않는다 — 감시·종료는 한다(§9.6). 자동 등록은 false 로 만든다
 
 # ── 실행 ──
-run.type=java-jar                    # 1단계는 java-jar 하나. 확장: command (§11)
+run.type=java-jar                    # 1단계는 java-jar 하나. 확장: command (§11). remote 는 다른 PC 의 자동 등록 앱 — 띄우지 않고 감시·종료 요청만(§9.6)
+remote.host=                         # run.type=remote 일 때: 그 앱의 PC 주소(런처 PC 와 같은 서브넷). remote.home 은 그 PC 의 작업 폴더(정보용)
 java.bin=                            # 비면 런처를 띄운 JVM 의 java
 java.opts=-Xmx2g -Dfile.encoding=UTF-8
 args=
@@ -228,6 +242,7 @@ restart.delay=5s
 restart.crash-limit=5
 restart.crash-window=300s            # 이 안에 crash-limit 번 죽으면 FAILED (수동 시작 필요)
 restart.on-clean-exit=false          # 종료 코드 0 이면 다시 띄우지 않는다
+on-down=restart                      # 앱이 죽었을 때(예상하지 않은 종료, 연속 실패): restart(기본 — 위 규칙, §5.1) | pause(OFFLINE — 감시를 멈추고 앱이 다시 알려 오기를 기다린다, §9.6). pause 면 health.on-failure 는 쓰지 않는다
 
 # ── 업데이트 ──
 update.source=github                 # none(기본) | github | folder — none 이면 아래 update.* · hook.* 는 무시
@@ -273,11 +288,11 @@ hook.timeout=120s
 - 기간은 `ms`/`s`/`m`/`h` 접미사. 접미사가 없으면 거절한다(단위 실수 방지).
 - `${home}`, `${id}`, `${version}`, `${env.<키>}`(같은 파일의 `env.<키>` 값 — 데이터 위치를 한 번만 적기 위해) 치환만 지원한다. `${env.X}` 는 `env-file` 값을 읽지 않는다(출처를 런처 설정 파일 하나로 두려고).
 - **검증 실패는 그 앱만 등록하지 않는다.** 런처 로그와 `GET /apps` 에 `config-error` 상태와 사유로 보인다.
-- 설정을 바꾸면 1단계에서는 **런처를 재시작**해야 반영된다. 앱은 멈추지 않으므로(§5.4) 부담이 작다. 실행 중 다시 읽기는 2단계.
+- 설정을 바꾸면 1단계에서는 **런처를 재시작**해야 반영된다. 앱은 멈추지 않으므로(§5.4) 부담이 작다. 실행 중 다시 읽기는 2단계. 예외는 둘이다 — 자동 등록이 만든 새 앱과 승인(`approved`)은 런처가 파일을 쓰면서 바로 반영한다(§9.6).
 - 같은 `home` 을 두 앱이 쓰면 둘 다 거절한다.
 - 설정 파일은 임의 명령(`cmd:` hook, `java.opts`)을 실행할 수 있으므로 **런처 서비스 계정만 쓸 수 있는 권한**으로 둔다. 운영 문서에 적는다. 구현: 런처 home · `launcher.properties` · `apps/` 를 다른 사용자가 바꿀 수 있으면 기동 로그와 `--validate` 가 경고한다.
 - `jar.path` 와 `update.source≠none` 을 함께 쓰면, 또는 업데이트를 쓰는데 `health.url` 이 없으면 그 앱은 `CONFIG_ERROR`.
-- `stop-check.url`·`shutdown.url` 이 이 PC(루프백: `127.0.0.1`·`[::1]`·`localhost`)가 아니면 `CONFIG_ERROR` — 앱 토큰을 평문 HTTP 로 싣기 때문이다. 이름은 DNS 로 풀지 않으므로 루프백으로 풀리는 다른 이름도 거절한다. `health.url` 은 토큰을 싣지 않아 다른 기계도 된다.
+- `stop-check.url`·`shutdown.url` 이 이 PC(루프백: `127.0.0.1`·`[::1]`·`localhost`)가 아니면 `CONFIG_ERROR` — 앱 토큰을 평문 HTTP 로 싣기 때문이다. 이름은 DNS 로 풀지 않으므로 루프백으로 풀리는 다른 이름도 거절한다. `health.url` 은 토큰을 싣지 않아 다른 기계도 된다. 예외는 원격 앱(`run.type=remote`, §9.6)의 `shutdown.url` — 호스트가 `remote.host`(런처 PC 와 같은 서브넷)여야 한다.
 - `backup.paths` 가 `versions/`·`.launcher/`·`logs/`·`backup.dir` 과 겹치거나 두 경로가 서로를 포함하면, `hook.*` 이 `cmd:` 로 시작하지 않으면 `CONFIG_ERROR`(§7.4, §8). 경로가 지금 없는 것은 오류가 아니다(백업 때 "없었음"으로 기록).
 - `depends-on` 에 없는 앱 id, 자기 자신, 순환이 있으면 **순환에 걸린 앱들과 그 앱에 기대는 앱들**만 `CONFIG_ERROR` 로 등록하지 않는다(§5.6).
 
@@ -327,6 +342,7 @@ health.url=http://127.0.0.1:28091/health          # 없으면 health.ready-delay
     │               FAILED ◄── crash-limit 초과
     │
  UPDATING ── 업데이트 진행 중 (§7). 끝나면 RUNNING 또는 (롤백 뒤) RUNNING / FAILED
+ OFFLINE  ── on-down=pause 인 앱이 죽었다 — 감시 중지 (§9.6). 앱의 다시 알림 또는 start 로 STARTING, stop 으로 STOPPED
 ```
 
 | 상태 | 뜻 |
@@ -339,10 +355,12 @@ health.url=http://127.0.0.1:28091/health          # 없으면 health.ready-delay
 | `RESTARTING` | 다시 띄우기 전 대기 |
 | `FAILED` | 재시작 한도를 넘었거나 실행할 수 없다. 사람이 `start` 해야 한다 |
 | `UPDATING` | 업데이트 중. 이 동안 health 판정은 업데이트 절차가 직접 한다 |
+| `OFFLINE` | `on-down=pause` 인 앱(자동 등록 앱의 기본)이 죽었거나 연속 무응답이라 **감시를 멈췄다**. 다시 띄우지 않는다. 앱이 다시 실행되며 등록 요청을 보내거나 관리자가 `start` 하면 풀린다(§9.6) |
 | `CONFIG_ERROR` | 설정이 잘못돼 등록되지 않았다 |
 
 - 크래시 횟수에는 **비정상 종료 + 운영 중 health 실패로 인한 재시작**이 모두 들어간다.
-- `STARTING` 에서 `startup-timeout` 을 넘기면 강제로 멈추고 크래시 한 번으로 센다.
+- `STARTING` 에서 `startup-timeout` 을 넘기면 강제로 멈추고 크래시 한 번으로 센다. `on-down=pause` 인 앱은 예외다 — 죽이지 않고 `OFFLINE` 으로 둔다(런처 밖에서 띄운 프로세스일 수 있다, §9.6).
+- `approved=false` 인 앱(§9.6)은 위 그림에서 **프로세스를 새로 띄우는 화살표**(시작, `RESTARTING` 뒤의 재시작, 업데이트)를 타지 않는다 — 요청이면 `409 not-approved`, 런처가 스스로 하려던 재시작이면 띄우지 않고 `OFFLINE` 으로 둔다. 이미 떠 있는 프로세스의 감시와 `stop` 은 된다.
 
 ### 5.2 시작
 
@@ -377,6 +395,7 @@ health.url=http://127.0.0.1:28091/health          # 없으면 health.ready-delay
 - 붙은 프로세스는 자식이 아니라서 **종료 코드를 알 수 없다.** `ProcessHandle.onExit()` 로 종료만 감지하고, 중지 요청이 없었으면 크래시로 센다.
 - 이 방식이 가능하려면 앱 출력이 런처와 파이프로 연결돼 있으면 안 된다. 파이프였다면 런처가 죽는 순간 앱이 쓰기에서 막히거나 함께 죽는다 → §5.2 의 파일 리다이렉트가 전제다.
 - 기존 RAG-Agent 의 `LauncherWatchdog`(런처가 사라지면 앱이 스스로 종료)는 이 원칙과 반대라 **새 런처에서는 쓰지 않는다**(§10).
+- 자동 등록(§9.6)은 **런처가 띄우지 않은 프로세스**에도 같은 방식으로 붙는다 — 등록 요청이 준 pid 의 시작 시각을 런처가 읽어 `state.properties` 에 적는다. 그 뒤로는 런처가 재시작될 때도 위 1·2 그대로다(자동 등록 앱은 `start.on-launcher-start=false` 라서 2 에서는 띄우지 않고 `OFFLINE`).
 
 > 구현: 붙은 프로세스의 종료는 `onExit()` 대신 감독 루프의 주기(`tick`)마다 `isAlive()` 로 본다(자식과 같은 경로). 상태 파일에는 `desired=stopped|running` 도 남긴다 — 사용자가 멈춘 앱은 런처가 재시작돼도 `start.on-launcher-start` 와 무관하게 멈춘 채로 둔다(그렇지 않으면 OS 재부팅이 일부러 끈 앱을 되살린다).
 
@@ -436,6 +455,7 @@ health.url=http://127.0.0.1:28091/health          # 없으면 health.ready-delay
 - 요청은 감독 루프 밖(가상 스레드)에서 보내고 결과만 루프로 돌아온다 — 느린 앱이 그 앱의 중지·재시작·업데이트 명령을 `health.timeout` 만큼 붙잡지 않는다. 한 프로세스에 대해 한 번에 하나만 묻고, 결과가 오기 전에 프로세스가 바뀌었으면(중지·재시작) 그 결과는 버린다. 업데이트 시험(trial, §7.5)의 확인은 업데이트 절차가 직접 한다.
 - 마지막 확인 시각·결과·응답 시간과 최근 연속 실패 수를 상태로 들고 있고 API 로 보인다.
 - 1단계는 상태 코드만 본다. 응답 본문 해석(예: `{"status":"DOWN"}`)은 필요해지면 `health.expect-body` 같은 선택 항목으로 넣는다.
+- 자동 등록 앱(`origin=registered`)은 주기·연속 실패 한도를 런처 전체 설정 `monitor.interval`(기본 10분)·`monitor.failure-threshold`(3)에서 가져온다 — 앱 설정에 `health.*` 를 적으면 그 값. 한도를 넘으면 `on-down` 을 따르고, `pause` 면 `OFFLINE` 이 되어 다시 알려 올 때까지 묻지 않는다(§9.6).
 
 ---
 
@@ -650,6 +670,7 @@ backup=C:/apps/rag-agent/.launcher/backups/0.5.7-20261209090000      # backup.pa
 
 - `update.apply=manual`(기본): 확인 결과는 `AVAILABLE` 로 보이기만 하고, API/CLI 로 적용한다. 적용 요청에는 **버전을 명시**해야 한다(`apply?version=0.5.7`) — 확인 이후 더 새 버전이 나와 엉뚱한 버전이 적용되는 것을 막는다.
 - `update.apply=auto`: 확인 직후 적용한다. stop-check 시간 초과로 거절되면 다음 확인 주기에 다시 시도한다. 운영 시간대 제한(maintenance window)은 2단계.
+- `approved=false` 인 앱(§9.6)은 적용하지 않는다 — 수동 적용은 `409 not-approved`, 자동 적용은 `AVAILABLE` 로 두었다가 승인 뒤 다음 확인에서 적용한다. 확인은 승인 전에도 한다(새 버전이 있다는 것만 보인다).
 
 ---
 
@@ -681,13 +702,13 @@ Hook 은 업데이트 절차에 **앱별 추가 작업**을 끼우는 선택 기
 
 ### 9.1 API
 
-- `api.bind`(기본 `127.0.0.1`), `api.port`. 모든 요청에 `Authorization: Bearer <launcher.token>` 이 필요하다. 토큰은 첫 기동 때 32바이트 난수로 만들고 소유자만 읽고 쓰게 한다(POSIX `rw-------`, Windows 는 소유자 · SYSTEM · Administrators 만 남긴 ACL — 앱 토큰도 같다). 비교는 상수 시간.
+- `api.bind`(기본 `127.0.0.1`), `api.port`. 모든 요청에 `Authorization: Bearer <launcher.token>` 이 필요하다(앱 토큰은 §9.3, 예외는 토큰이 없는 앱의 자동 등록 `POST /register` 하나 — §9.6). 토큰은 첫 기동 때 32바이트 난수로 만들고 소유자만 읽고 쓰게 한다(POSIX `rw-------`, Windows 는 소유자 · SYSTEM · Administrators 만 남긴 ACL — 앱 토큰도 같다). 비교는 상수 시간.
 - `0.0.0.0` 등 루프백이 아닌 주소에 바인딩하면 기동 때 경고한다(1단계에서는 TLS 없음).
 - 응답은 JSON. 시각은 ISO-8601 UTC.
 
 | 메서드 · 경로 | 내용 |
 |---|---|
-| `GET /apps` | 앱 목록과 요약 상태 (상태, 버전, pid, 마지막 health, 업데이트 가능 여부) |
+| `GET /apps` | 앱 목록과 요약 상태 (상태, 버전, pid, 마지막 health, 업데이트 가능 여부, `origin`·`approved`) |
 | `GET /apps/{id}` | 상세: 요약 상태에 더해 앱 home, 크래시 창 안의 횟수(`crashesInWindow`), 다음 재시작 시각, 출력 파일(`logFile`), 업데이트 상태(§9.3 본문 — 마지막 결과 포함), `requiredBy` |
 | `POST /apps/{id}/start` · `/stop` · `/restart` | 수명주기 조작. `FAILED` 는 `start` 로 풀린다. `start` 는 멈춘 선행 앱을 함께 시작한다. `stop` 은 기대는 앱이 돌고 있으면 409, `?cascade=true` 면 그 앱들을 먼저 멈춘다(§5.6) |
 | `POST /apps/start-all` · `/apps/stop-all` | 선후 관계 순서(중지는 역순)로 전체 시작·중지 |
@@ -698,6 +719,9 @@ Hook 은 업데이트 절차에 **앱별 추가 작업**을 끼우는 선택 기
 | `GET /launcher` | 런처 버전, 기동 시각, 설정 오류 목록 |
 | `GET /apps/{id}/update` | 업데이트 상태(§9.3 과 같은 본문) |
 | `POST /apps/{id}/rotate-app-token` | 앱 토큰 새로 만들기 |
+| `GET /apps/{id}/approve` | 승인할 내용 — jar 경로·크기·SHA-256·소유자, java·옵션·인자, 경고(§9.6). 관리자 토큰만 |
+| `POST /apps/{id}/approve` | 자동 등록 앱 승인 — 앱 설정의 `approved=false` 를 `true` 로 바꿔 쓰고 바로 반영(§9.6). 관리자 토큰만 |
+| `POST /register` | 앱 자동 등록·다시 알림. **토큰 없음** — 이 PC 또는 같은 서브넷에서 온 JSON 요청만, `register.enabled=true` 일 때(§9.6) |
 
 > 구현: 수명주기 조작·적용은 기다리지 않고 `202` 를 돌려준다(결과는 `GET /apps/{id}` 로 본다). 즉시 확인은 앱마다 10초에 한 번(`429`)이고 결과가 저장될 때까지(최대 30초) 기다렸다 돌려준다. 적용은 선행 앱이 모두 `RUNNING` 이어야 한다(`409 dependency-not-running`).
 
@@ -714,6 +738,7 @@ java -jar app-launcher.jar --ctl update cancel <id>
 java -jar app-launcher.jar --ctl update status <id>
 java -jar app-launcher.jar --ctl logs <id> [--tail N]
 java -jar app-launcher.jar --ctl rotate-app-token <id>
+java -jar app-launcher.jar --ctl approve <id> [--yes]   # 자동 등록 앱 승인(§9.6). 승인할 내용을 보이고 확인을 받는다
 java -jar app-launcher.jar --validate                 # 설정만 검사하고 끝냄
 java -jar app-launcher.jar --install                  # home 기본 구조(launcher.properties · apps/ · logs/). 있는 파일은 두고
 java -jar app-launcher.jar --add-app                  # 대화형으로 앱 설정 초안 만들기
@@ -730,10 +755,10 @@ java -jar app-launcher.jar --version
 
 **인증 — 앱 범위 토큰**
 - 앱마다 별도 토큰을 만들어 `<앱 home>/.launcher/app.token` 에 둔다(첫 등록 때 생성, 런처가 재시작돼도 유지 — 다시 붙은 앱이 계속 쓸 수 있게).
-- 앱을 띄울 때 `LAUNCHER_API_URL`, `LAUNCHER_APP_TOKEN` 환경변수로 넘긴다(§5.2).
+- 앱을 띄울 때 `LAUNCHER_API_URL`, `LAUNCHER_APP_TOKEN` 환경변수로 넘긴다(§5.2). 런처 밖에서 실행돼 스스로 등록한 앱은 등록 응답으로 받는다(§9.6).
 
 > 구현: 토큰 교체(`rotate-app-token`)는 즉시 파일과 런처의 비교 값을 바꾼다. 실행 중인 앱은 옛 토큰을 쥐고 있으므로 **다음 기동까지 401** 이다 — 교체 뒤 앱을 재시작할 것. 그 재시작(정상 종료)과 정지 확인은 앱이 쥔 옛 토큰으로 보내고, 다시 띄우는 앱에 새 토큰을 넘긴다. 다른 런처가 잡은 앱의 토큰은 바꾸지 않는다(409). 앱에는 `LAUNCHER_APP_VERSION`(실행 중인 버전)도 넘어간다.
-- 이 토큰으로는 **자기 앱의 `/update` 경로와 `POST /apps/{id}/restart`** 만 부를 수 있다. 자기 앱의 다른 경로(start/stop 등)는 403, 다른 앱의 경로는 그 앱의 토큰이 아니므로 401 이다. 관리자 토큰(`launcher.token`)과 섞이지 않는다.
+- 이 토큰으로는 **자기 앱의 `/update` 경로와 `POST /apps/{id}/restart`** 만 부를 수 있다(다른 PC 의 원격 앱 토큰은 `GET /apps/{id}/update` 만, §9.6). 자기 앱의 다른 경로(start/stop 등)는 403, 다른 앱의 경로는 그 앱의 토큰이 아니므로 401 이다. 관리자 토큰(`launcher.token`)과 섞이지 않는다.
 - 토큰을 바꾸려면 `launcher --ctl rotate-app-token <id>` → 다음 앱 기동부터 새 값.
 
 **엔드포인트** (앱 토큰 또는 관리자 토큰)
@@ -808,6 +833,9 @@ jar 하나(`com.applauncher:app-launcher-integration`, Java 17 — Spring Boot 3
 | `LauncherRequestGuard` | 런처가 보낸 요청인가 — 원격 주소가 루프백, `X-Forwarded-For` 없음, `X-Launcher-Token` 상수 시간 비교. 결과는 `ALLOW` / `NOT_FOUND`(앱 토큰이 없다 — 런처로 실행되지 않음) / `FORBIDDEN` |
 | `StopGuard` | 앱이 구현하는 한 가지 — "지금 멈추면 안 되면 사유, 괜찮으면 빈 값". 여러 개를 둘 수 있다 |
 | `StopCheck` | `StopGuard` 들을 물어 `{"ready":…,"reason":…}` 를 만든다. 첫 "바쁨" 의 사유를 쓴다. guard 가 예외를 던지면 **바쁨**으로 본다(판정할 수 없으면 멈추지 않는다, §7.3) |
+| `LauncherRegistration` · `RegistrationSettings` · `Hosts` | 자동 등록(§9.6) — 런처 밖에서 실행된 앱이 같은 PC(또는 같은 서브넷의 PC)의 런처에 등록 요청을 보내고, 런처를 못 찾으면 간격을 두고 다시 한다. 받은 앱 토큰과 런처 주소를 위 `LauncherSettings` 대신 쓰게 넘긴다(메모리에만). Spring 이 없는 앱은 이것을 직접 부른다 |
+
+> 구현(§9.6): 런처 주소의 "루프백만" 규칙은 **루프백, 이 PC 의 IP, 또는 이 PC 와 같은 서브넷의 IP 리터럴**로 넓힌다 — 런처를 LAN 주소(`api.bind`)에 묶은 PC 와, 같은 서브넷의 다른 PC 에 있는 런처를 위해. 다른 PC 의 런처로는 토큰이 내부망을 평문으로 지나므로 그 토큰은 조회 전용이다. `LauncherRequestGuard` 도 루프백 말고 등록한 런처의 주소에서 온 요청을 받는다(원격 앱일 때).
 
 **자동 설정** (`com.applauncher.spring` — Spring Boot 3·4, Spring MVC. 이하 "스타터")
 
@@ -816,6 +844,7 @@ jar 하나(`com.applauncher:app-launcher-integration`, Java 17 — Spring Boot 3
   - `GET {base-path}/stop-check` · `POST {base-path}/shutdown` (기본 `base-path=/internal/launcher`). 보호는 `LauncherRequestGuard`. 정지 확인은 앱의 모든 `StopGuard` 빈을 묻는다. 종료는 202 를 먼저 돌려주고 잠시 뒤 `SpringApplication.exit` → `System.exit`. 다시 와도 202 를 돌려주고 종료는 한 번만 시작한다.
   - Spring Security 가 있으면 그 **두 경로만** 맡는 `SecurityFilterChain`(CSRF·세션 없음, 확인은 위 보호가 한다). `{base-path}` 아래에 앱이 둔 다른 경로는 이 체인에 들지 않고 앱의 보안 규칙을 따른다. 앱의 체인보다 먼저 잡도록 순서가 높다(`app-launcher.security-order`, 기본 `Ordered.HIGHEST_PRECEDENCE + 100`). 앱이 같은 이름의 빈을 만들면 물러난다.
   - 이벤트 `LauncherShutdownRequestedEvent`(종료 요청을 받았다) — 앱이 감사 기록 등에 쓴다.
+  - 자동 등록(§9.6, `LauncherAutoRegistration`) — 앱이 준비되면(`ApplicationReadyEvent`) 런처 밖에서 실행된 경우에만 등록 요청을 보낸다. 런처가 쓸 상태 확인 `GET {base-path}/health`(토큰 없음, 루프백만, 200) 도 등록하고 보안 체인에 넣는다. 설정은 `app-launcher.register.*`(§9.6 표).
 - 설정 (`app-launcher.*`):
 
   ```properties
@@ -838,6 +867,262 @@ jar 하나(`com.applauncher:app-launcher-integration`, Java 17 — Spring Boot 3
 - 개발 중에는 `./mvnw install` 로 `~/.m2` 에 넣어 앱에서 시험해도 된다.
 
 **호환**: 런처와 라이브러리의 약속은 §7.6·§9.3 의 HTTP 계약이다. 라이브러리 버전과 런처 버전은 따로 올라가도 되도록 계약은 **필드 추가만** 한다(모르는 필드는 양쪽 모두 무시한다).
+
+### 9.6 앱 자동 등록
+
+> 상태: 구현 (2026-12-16). 설계와 달라진 것·더한 것은 이 절 끝의 「구현:」에 있다. 운영 절차와 제약은 `docs/INSTALLATION.md` 7절.
+
+**목적**: 지금은 앱 하나를 런처에 올리려면 사람이 `apps/<id>.properties` 를 쓴다(§4.2, `--add-app`). 연동 라이브러리(§9.5)를 넣은 앱은 **실행되는 순간 같은 PC 의 런처를 찾아 스스로 등록**하게 해서, 설정 파일을 쓰지 않아도 런처 목록에 나타나고 런처로 시작·종료·재시작할 수 있게 한다. 업데이트 설정은 만들지 않는다 — 사용자가 나중에 앱 설정에 더한다. 공개 GitHub 저장소를 환경변수로 알려 준 앱만 첫 등록 때 업데이트 설정까지 만든다.
+
+런처 PC 와 **같은 서브넷의 다른 PC** 에서 온 등록도 받는다. 런처는 다른 PC 의 프로세스를 띄우거나 붙을 수 없으므로, 그런 앱은 **감시와 정상 종료 요청만** 하는 원격 앱(`run.type=remote`)으로 등록한다(아래 "다른 PC 의 앱").
+
+```
+ 앱 (런처 밖에서 java -jar 로 실행)                  app-launcher (같은 PC 또는 같은 서브넷, APP_LAUNCHER_HOST:PORT)
+   │
+   │ ① 준비 완료. LAUNCHER_APP_TOKEN 이 있으면 런처가 띄운 앱이므로 여기서 끝
+   │
+   │ ② POST /register ───────────────────────────►  연결 안 됨 → 런처 없음. 1분 뒤 ② 다시
+   │                                                처음 보는 id → 설정 파일 생성, 이 프로세스에 붙기 (201)
+   │                                                아는 자동 등록 앱 · 프로세스 없음 → 다시 붙기 (200)
+   │ ③ ◄─────────────────────── 앱 토큰 · 런처 주소
+   │    정지 확인·종료 요청 확인과 앱용 API 에 쓴다
+   │                                                ④ 감시: 상태 10분 · 업데이트 확인 1시간 (monitor.*)
+   │                                                   죽음(종료 · 연속 3회 무응답) → OFFLINE, 감시 중지
+   ▼                                                   → 앱이 다시 실행되어 ② 를 보낼 때까지 기다린다
+```
+
+**앱 쪽 — 감지와 등록 요청** (연동 라이브러리)
+
+- 감지를 따로 하지 않는다 — **등록 요청 자체가 감지다.** 연결이 안 되면(거절·3초 초과) 이 PC 에 런처가 없는 것이다.
+- 언제: 앱이 요청을 받을 준비가 된 뒤 한 번(Spring: `ApplicationReadyEvent`). 그전에 등록하면 런처의 첫 상태 확인이 실패한다.
+- 하지 않는 경우 (로그 한 줄만 남긴다):
+  - 런처가 띄운 앱 — `LAUNCHER_APP_TOKEN` 이 있다. 이미 등록돼 있다.
+  - 자동 등록을 껐다(아래 `enabled`).
+  - (런처가 같은 PC 일 때) `java -jar <jar 하나>` 로 실행되지 않았다(IDE, `-cp`, 풀린 클래스) — 런처는 `java -jar` 로만 띄울 수 있다(§5.2). 다른 PC 의 런처에는 상관없다 — 띄울 일이 없다.
+  - (런처가 같은 PC 일 때) 앱이 루프백이 아닌 특정 주소에만 열려 있다(Spring `server.address`) — 런처의 정지 확인·종료 요청은 루프백으로만 간다(§4.3).
+- 런처가 같은 PC 인지 다른 PC 인지는 `host` 로 안다: 루프백·이 PC 의 IP 면 같은 PC, 이 PC 와 같은 서브넷의 다른 주소면 다른 PC.
+- 런처를 못 찾으면 `retry-interval`(기본 1분)마다 다시 한다 — PC 가 켜질 때 앱이 런처보다 먼저 뜰 수 있다. 실패 로그는 처음 한 번만 남긴다. 런처가 답하면(받아들임·거절 모두) 멈춘다.
+
+설정 — 앱 설정 값이 비면 환경변수, 그것도 없으면 기본값(§9.5 와 같은 순서):
+
+| 앱 설정 (`app-launcher.register.*`) | 환경변수 | 기본 | 뜻 |
+|---|---|---|---|
+| `enabled` | `APP_LAUNCHER_REGISTER` | `true` | 자동 등록을 할지 |
+| `host` | `APP_LAUNCHER_HOST` | `127.0.0.1` | 런처 주소. IP 리터럴만(이름은 풀지 않는다) — 루프백, 이 PC 의 IP, 또는 이 PC 의 네트워크 인터페이스와 같은 서브넷의 주소. 그 밖이면 등록하지 않는다 |
+| `port` | `APP_LAUNCHER_PORT` | `7070` | 런처 API 포트(`api.port`) |
+| (`app-launcher.app-id`, §9.5 의 그 키) | `APP_LAUNCHER_APP_ID` | `spring.application.name` 을 id 규칙에 맞춘 값 | 앱 id. 런처가 띄운 앱의 `LAUNCHER_APP_ID` 자리를 자동 등록에서는 이 환경변수가 맡는다. `spring.application.name` 은 소문자로 바꾸고 `[a-z0-9-]` 밖의 글자를 `-` 로, 40자까지 자른다. id 규칙(§4.2)에 맞출 수 없으면 등록하지 않는다 |
+| `health-url` | `APP_LAUNCHER_HEALTH_URL` | `http://127.0.0.1:{포트}{base-path}/health` | 런처가 쓸 상태 확인 URL. 앱에 이미 있는 것(액추에이터 등)을 쓰려면 적는다 |
+| `env` | `APP_LAUNCHER_REGISTER_ENV` | (없음) | 앱 설정 `env.*` 로 옮길 환경변수 이름들(쉼표) |
+| `github-repo` | `APP_LAUNCHER_GITHUB_REPO` | (없음) | 공개 GitHub 저장소 `owner/name`. 있으면 업데이트 설정까지 만든다 |
+| `github-asset` | `APP_LAUNCHER_GITHUB_ASSET` | 실행 중인 jar 이름의 버전 부분을 `{version}` 으로 바꾼 것 | 릴리즈 첨부 파일 이름 패턴(§7.8) |
+| `update-apply` | `APP_LAUNCHER_UPDATE_APPLY` | `manual` | `manual` \| `auto` (§7.10) |
+| `retry-interval` | — | `1m` | 런처를 못 찾았을 때 다시 묻는 간격 |
+
+**등록 요청**
+
+```json
+POST /register
+Content-Type: application/json
+
+{
+  "id": "md2docu",
+  "pid": 12345,
+  "version": "1.2.3",
+  "home": "C:/apps/md2docu",
+  "jar": "C:/apps/md2docu/md2docu-1.2.3.jar",
+  "javaBin": "C:/Program Files/Java/jdk-21/bin/java.exe",
+  "javaOpts": ["-Xmx1g", "-Dspring.profiles.active=prod"],
+  "args": ["--server.port=8090"],
+  "env": { "DATA_DIR": "C:/apps/md2docu/data" },
+  "healthUrl": "http://127.0.0.1:8090/internal/launcher/health",
+  "stopCheckUrl": "http://127.0.0.1:8090/internal/launcher/stop-check",
+  "shutdownUrl": "http://127.0.0.1:8090/internal/launcher/shutdown",
+  "github": { "repo": "owner/md2docu", "asset": "md2docu-{version}.jar", "apply": "manual" },
+  "library": "0.2.0"
+}
+```
+
+- `home` 은 앱의 작업 폴더(`user.dir`)다. 런처는 앱을 `home` 에서 띄우므로(§5.2) 앱이 상대 경로로 읽는 것(`./data`, `.env`)이 다시 띄워도 그대로 맞는다.
+- `jar` 는 `java.class.path` 의 jar 하나를 작업 폴더 기준 절대 경로로, `javaBin` 은 `java.home` 의 `bin/java`.
+- `javaOpts` 는 JVM 인자 그대로에서 디버거(`-agentlib:jdwp`, `-Xdebug`, `-Xrunjdwp`)만 뺀다. `args` 는 앱 인자(Spring: `ApplicationArguments.getSourceArgs()`). 큰따옴표가 든 항목은 `java.opts`·`args` 의 나누기 규칙으로 옮길 수 없으므로 등록을 거절한다(400, 사유에 그 항목).
+- **환경변수는 `env` 에 적은 이름만 옮긴다.** 전부 옮기지 않는 이유: `PATH`·사용자 폴더 같은 그 셸만의 값과 비밀이 설정 파일에 남는다. 옮기지 않은 환경변수에 기대는 앱(예: 포트를 `SERVER_PORT` 로 받는 앱)은 런처가 다시 띄우면 다르게 뜬다 — `env` 에 이름을 적거나, 등록 뒤 앱 설정에 `env.*` 를 더한다.
+- URL 의 포트는 실제로 열린 포트(Spring Environment 의 `local.server.port`)다 — Boot 3·4 에서 이름이 같다(`WebServerInitializedEvent` 는 Boot 4 에서 패키지가 바뀌어 쓰지 않는다). 포트를 `0`(임의)으로 쓰는 앱은 다시 뜰 때 주소가 바뀌므로 자동 등록에 맞지 않는다 — 런처의 상태 확인이 실패해 `OFFLINE` 이 된다.
+- `github` 은 `github-repo` 가 있을 때만 싣는다.
+- `version` 은 jar 안 `build-info.properties` → 매니페스트 `Implementation-Version`(§4.4 와 같은 순서), 모르면 비운다. 같은 PC 면 런처가 jar 를 직접 읽은 값이 이기고, 다른 PC 면 이 값을 그대로 쓴다.
+- 다른 PC 의 런처로 보낼 때는 `pid`·`jar`·`javaBin`·`javaOpts`·`args`·`env`·`stopCheckUrl` 을 싣지 않는다 — 런처가 그 PC 에서 할 수 없는 일에 쓰는 값이다. URL 의 호스트(`127.0.0.1`)는 런처가 요청의 원격 주소로 바꿔 적는다.
+
+**런처 쪽 — 받는 조건** — 하나라도 어긋나면 거절하고 아무것도 만들지 않는다
+
+- `launcher.properties` 의 `register.enabled=true`(기본). 아니면 `403 register-disabled`.
+- **이 PC 또는 같은 서브넷에서 온 요청** — 원격 주소가 루프백, 이 PC 의 IP(→ 같은 PC 의 앱), 또는 런처 PC 의 켜진 네트워크 인터페이스 하나와 같은 서브넷(인터페이스 주소와 접두사 길이로 판정, 루프백 인터페이스 제외)(→ 다른 PC 의 앱). 그 밖은 403. 다른 PC 의 등록은 `register.remote=true` 일 때만 받는다(기본 꺼짐 — 아니면 `403 remote-disabled`). 런처가 `api.bind=127.0.0.1`(기본)이면 다른 PC 의 요청은 애초에 닿지 않는다 — 받으려면 LAN 주소나 `0.0.0.0` 에 묶는다(관리 API 도 함께 열리므로 §9.1 의 경고 그대로).
+- **브라우저에서 온 요청이 아니다** — `Origin` 헤더가 있으면 403, `Content-Type` 이 `application/json` 이 아니면 415. 웹 페이지의 스크립트가 `127.0.0.1:7070` 으로 등록을 보내는 것을 막는다(JSON 본문은 브라우저가 CORS 사전 요청을 먼저 보내는데, 런처는 그것에 답하지 않는다).
+- 본문 64KB 이하. 값: id 규칙(§4.2), (같은 PC 일 때) `home`·`jar`·`javaBin` 이 있는 절대 경로, `jar` 가 열리고 `Main-Class` 가 있다, `pid` 의 프로세스가 살아 있다(알 수 있으면 그 실행 파일이 `java` 인지도 본다), URL 규칙(§4.3 — 정지 확인·종료는 루프백).
+- 새 등록은 1분에 5개까지(넘으면 429) — 파일을 쏟아 넣지 못하게.
+
+**런처 쪽 — 판정** (위에서부터 처음 맞는 줄. 다른 PC 의 앱은 아래 "다른 PC 의 앱" 의 표)
+
+| 상황 | 런처가 하는 일 | 응답 |
+|---|---|---|
+| id 가 없고 `home` 을 다른 앱이 쓴다 | 만들지 않는다 | `409 home-taken` |
+| id 가 없다 | 설정 파일을 만들고(아래) 앱을 더한 뒤, 요청한 프로세스에 붙는다(§5.4 와 같은 방식) → `STARTING` | `201 registered` + 앱 토큰 |
+| id 가 있는데 `home` 이 다르다 | 바꾸지 않는다 | `409 id-taken` |
+| id 가 있고 그 앱의 프로세스가 살아 있다 | 바꾸지 않는다 | `409 already-running` |
+| id 가 있고 사람이 쓴 설정(`origin=config`)이거나 `enabled=false` | 바꾸지 않는다 — 요청한 앱은 런처 밖에서 그냥 돈다 | `200 known` (토큰 없음) |
+| 자동 등록 앱인데 `jar` 가 런처가 띄울 jar 와 다르다 | 바꾸지 않는다 | `409 jar-mismatch` — 메시지에 런처가 띄우는 jar 경로 |
+| 자동 등록 앱이 업데이트 중이다(§7) | 바꾸지 않는다 | `409 updating` |
+| 자동 등록 앱, 프로세스 없음 | **다시 알림** — 요청한 프로세스에 붙고 감시를 다시 시작한다. 앱 토큰을 새로 만든다(프로세스마다 새 토큰) | `200 adopted` + 새 앱 토큰 |
+
+- 응답 본문: `{"result":"registered|adopted|known","appId":…,"token":…,"apiUrl":"http://127.0.0.1:7070","approved":false,"state":"STARTING","warnings":[…]}` — `token` 은 `registered`·`adopted` 에만. `apiUrl` 은 앱이 부른 주소 그대로다. 거절은 다른 API 와 같은 `{"code":…,"message":…}`.
+- "런처가 띄울 jar": `jar.path` 앱은 그 경로, 버전 배치 앱은 `versions/<current>/<jar.name>`. GitHub 로 등록한 앱은 처음 실행한 jar 를 `versions/` 로 복사하므로(아래) **다음부터는 그 jar 로 실행하거나 런처로 시작해야 다시 붙는다** — 등록 응답의 `warnings` 와 앱 로그에 그 경로를 남긴다.
+- 등록·다시 알림은 앱 목록 단위로 한 줄로 처리한다 — 같은 id 의 두 요청이나 등록과 다른 API 요청이 겹치지 않게.
+
+**만드는 설정 파일** (`apps/<id>.properties`)
+
+```properties
+# 자동 등록 2026-12-16T01:23:45Z (pid 12345, 연동 라이브러리 0.2.0) — DESIGN §9.6
+# 승인 전에는 감시·종료만 된다. 승인: launcher --ctl approve md2docu
+origin=registered
+approved=false
+id=md2docu
+home=C:/apps/md2docu
+java.bin=C:/Program Files/Java/jdk-21/bin/java.exe
+java.opts=-Xmx1g -Dspring.profiles.active=prod
+args=--server.port=8090
+jar.path=C:/apps/md2docu/md2docu-1.2.3.jar
+env.DATA_DIR=C:/apps/md2docu/data
+start.on-launcher-start=false
+on-down=pause
+health.url=http://127.0.0.1:8090/internal/launcher/health
+stop-check.url=http://127.0.0.1:8090/internal/launcher/stop-check
+shutdown.url=http://127.0.0.1:8090/internal/launcher/shutdown
+```
+
+GitHub 저장소를 받았으면 `jar.path` 대신 버전 배치(§3.2)로 만든다:
+
+```properties
+jar.name=md2docu-{version}.jar
+update.source=github
+update.github.repo=owner/md2docu
+update.github.asset=md2docu-{version}.jar
+update.apply=manual                  # 앱이 auto 를 보냈으면 auto
+update.verify.build-info=false       # 지금 jar 에 build-info.properties 가 없을 때만 적는다
+```
+
+- **`start.on-launcher-start=false`** — 자동 등록 앱은 런처 밖의 무언가(사람, 작업 스케줄러, 앱 자신의 서비스 등록)가 띄우는 앱이다. 런처까지 부팅 때 띄우면 둘이 같은 포트를 두고 다툰다. 런처가 띄우게 하려면 사람이 `true` 로 바꾼다.
+- **`health.interval`·`health.failure-threshold`·`update.check` 는 적지 않는다** — 런처 전체 설정 `monitor.*`(§4.1)를 따른다. 앱 설정에 적으면 그 값이 이긴다.
+- 업데이트를 쓰는 앱은 `health.url` 이 필수다(§4.3) — 스타터의 `{base-path}/health` 가 채운다.
+- 버전 배치로 만들 때는 실행 중인 jar 를 `versions/<버전>/<jar.name>` 으로 **복사**하고(이미 그 자리에서 실행 중이면 복사하지 않는다) `current.txt` 를 쓴다. 버전은 런처가 jar 에서 읽는다(§4.4 의 버전 표시 순서). 버전을 알 수 없으면 업데이트 없이(`jar.path`) 등록하고 `warnings` 에 `update-not-registered: version-unknown` 을 남긴다.
+- 파일은 임시 이름으로 쓰고, 기동 때와 같은 검증(§4.3)을 통과해야 이름을 바꿔 확정한다. 검증에 실패하면 파일을 남기지 않고 400 과 사유를 돌려준다.
+- **한 번 만든 파일은 런처가 다시 쓰지 않는다** — 다시 알림도 파일을 바꾸지 않는다. 예외는 승인(`approved` 한 줄)뿐이다. 그 뒤의 변경(업데이트 소스 추가, `env.*`, 자동 재시작으로 바꾸기)은 사람이 파일을 고치고 런처를 재시작한다(§4.3).
+- 지금까지 앱 목록은 런처 기동 때 한 번 만들고 고정이었다. 자동 등록은 **앱 추가만** 실행 중에 한다 — 2단계의 "설정 다시 읽기" 중 일부를 앞당긴다(§11). 선후 관계가 없는 새 앱이라 그래프 검증은 그 앱 하나로 끝난다.
+
+**승인** — 런처가 그 앱을 새로 띄우는 일은 관리자 승인 뒤에만
+
+- 자동 등록은 인증 없는 요청으로 설정 파일을 만든다. 그 앱을 런처가 띄우면 **런처 서비스 계정으로** 그 jar 가 실행되므로, 같은 PC 의 다른 계정·프로그램이 등록한 jar 가 그대로 실행되지 않게 한 단계를 둔다.
+- `approved=false` 면 런처는 **새 프로세스를 띄우지 않는다** — `start`(프로세스가 없을 때), `restart`, `start-all`, 선행 앱으로서 함께 시작(§5.6), `on-down=restart` 의 재시작, 업데이트 적용(수동·자동, §7.10), 앱이 요청한 재시작(§9.3) 모두 `409 not-approved`.
+- 승인 전에도 되는 것: 감시(상태 확인·업데이트 확인), 다시 알림, `stop`(떠 있는 프로세스를 멈출 뿐 새로 실행하는 것이 없다), 앱용 API 의 조회.
+- 승인: `launcher --ctl approve <id>`(API `POST /apps/{id}/approve`, 관리자 토큰만). 런처가 앱 설정의 `approved=false` 한 줄을 `true` 로 바꿔 쓰고(임시 파일 → 원자적 이동) 바로 반영한다. 파일을 직접 고치고 런처를 재시작해도 된다.
+- 승인 명령은 먼저 무엇을 승인하는지 보이고 확인을 받는다(`--yes` 면 묻지 않는다): jar 경로·크기·SHA-256, `java.bin`·`java.opts`·`args`, 그리고 jar·`home` 을 다른 사용자가 바꿀 수 있으면 그 경고(§4.3 과 같은 점검).
+- 사람이 쓴 설정은 `approved` 를 적지 않으면 `true` 다 — 지금 동작 그대로.
+
+**감시** — 자동 등록 앱(`on-down=pause`)
+
+| 항목 | `launcher.properties` (기본) | 뜻 |
+|---|---|---|
+| 상태 확인 주기 | `monitor.interval=10m` | `health.url` 을 이 간격으로 묻는다 |
+| 연속 실패 한도 | `monitor.failure-threshold=3` | 이만큼 연속으로 답이 없으면 "죽음" |
+| 업데이트 확인 | `monitor.update-check=interval:1h` | `update.source` 가 있는 앱만. GitHub 비인증 한도(시간당 60회, §7.8)를 앱 여럿이 나눠 쓰므로 상태 확인보다 길게 둔다 |
+
+- **프로세스 종료는 주기와 관계없이 바로 안다** — 붙은 프로세스는 감독 루프의 `tick` 마다 본다(§5.4). 주기는 "살아 있지만 답하지 않음"을 잡는 데만 쓴다.
+- "죽음" = 예상하지 않은 종료(중지 요청 없이 끝남 — 붙은 프로세스는 종료 코드를 모르므로 사람이 창을 닫은 것도 여기에 든다), 연속 무응답 `monitor.failure-threshold` 회, 또는 시작 대기 시간 초과(§5.1). 그때 `on-down` 에 따라:
+  - `pause` (자동 등록 기본): `OFFLINE` 이 되고 **상태 확인과 업데이트 확인을 멈춘다.** 다시 띄우지 않는다. 프로세스가 아직 살아 있으면(무응답) 죽이지 않고 둔다 — 종료만 지켜보다 끝나면 놓는다.
+  - `restart`: 지금 규칙(§5.1 — 재시작, 크래시 한도). 사람이 바꾼 경우다. `approved=false` 면 다시 띄우지 못하므로 `pause` 처럼 `OFFLINE` 으로 둔다.
+- `OFFLINE` 에서 벗어나는 길:
+  - 앱이 다시 실행되며 등록 요청을 보낸다 → 다시 알림(판정 표의 마지막 줄) → `STARTING` → 감시 재개.
+  - 관리자 `start`: 프로세스가 아직 살아 있으면(무응답이던 앱) 새로 띄우지 않고 감시만 다시 시작한다. 없으면 띄운다(승인 필요).
+  - 관리자 `stop`: 살아 있는 프로세스가 있으면 멈추고 `STOPPED`.
+- 런처가 재시작될 때: 기록된 프로세스가 살아 있으면 붙는다(§5.4). 없으면 띄우지 않고 `OFFLINE`(관리자가 멈춘 앱이면 `STOPPED`) — 앱이 뜨며 보낼 등록 요청을 기다린다.
+- 업데이트(§7) 중에는 `UPDATING` 이고 이 감시와 관계없다. 업데이트가 띄운 새 버전이 commit 뒤에 죽으면 `on-down` 을 따른다.
+- 사람이 쓴 앱(`origin=config`)은 이 절과 관계없다 — `health.*` 와 `on-down=restart`(기본) 그대로.
+
+**다른 PC 의 앱** (같은 서브넷, `run.type=remote`)
+
+런처는 다른 PC 의 프로세스를 띄우거나 pid 로 붙을 수 없다. 그래서 같은 서브넷에서 온 등록은 **감시와 정상 종료 요청만** 하는 원격 앱이 된다.
+
+| 동작 | 같은 PC 의 자동 등록 앱 | 다른 PC 의 앱 |
+|---|---|---|
+| 상태 확인 · 업데이트 확인 (`monitor.*`) | 한다 | 한다 — 업데이트는 새 버전이 있다는 것만 보인다 |
+| 죽음 감지 | 프로세스 종료(즉시) + 연속 무응답 | 연속 무응답만(기본 최대 30분) |
+| `stop` | 정상 종료 요청 → 시간 초과면 트리 강제 종료(§5.3) | 정상 종료 요청(`shutdown.url`)만. 2xx 면 `STOPPED`, 아니면 `502 shutdown-failed` 로 상태를 그대로 둔다 — 강제 종료 수단이 없다 |
+| `start` · `restart` · 업데이트 적용 | 승인 뒤 | 하지 않는다 — `409 remote-app`. 단 `OFFLINE` 에서 `start` 는 감시만 다시 시작한다 |
+| 승인(`approved`) | 필요 | 없다 — 띄울 것이 없다. 파일에 적지 않는다 |
+| 앱 토큰 | 앱용 API(§9.3, 앱 설정의 `app-api.*` 대로) | **조회만** — `GET /apps/{id}/update`. 확인·적용·취소·재시작은 403 |
+
+만드는 설정 파일:
+
+```properties
+# 자동 등록 2026-12-16T01:23:45Z (192.168.0.20, 연동 라이브러리 0.2.0) — DESIGN §9.6
+origin=registered
+run.type=remote
+id=md2docu
+home={런처 home}/remote/md2docu       # 런처 쪽 상태 파일(.launcher/ — 잠금·앱 토큰·상태)만 두는 곳. 런처가 만든다
+remote.host=192.168.0.20              # 등록 요청이 온 주소
+remote.home=C:/apps/md2docu           # 그 PC 의 작업 폴더 — 보이기와 다시 알림 대조용
+start.on-launcher-start=false
+on-down=pause
+health.url=http://192.168.0.20:8090/internal/launcher/health
+shutdown.url=http://192.168.0.20:8090/internal/launcher/shutdown
+# GitHub 저장소를 받았을 때만 — 확인만 한다
+update.source=github
+update.github.repo=owner/md2docu
+update.github.asset=md2docu-{version}.jar
+```
+
+- 설정 검증(§4.3)의 차이: `run.type=remote` 는 `remote.host`·`health.url` 이 필수이고, `health.url`·`shutdown.url` 의 호스트가 `remote.host` 여야 하며, `remote.host` 가 런처 PC 와 같은 서브넷이어야 한다(§4.3 의 "토큰을 싣는 URL 은 루프백만" 규칙의 예외 — 종료 요청의 앱 토큰이 내부망을 평문으로 지난다). 실행·업데이트 적용에만 쓰는 키(`jar.*`·`java.*`·`args`·`env.*`·`env-file`·`stop-check.*`·`backup.*`·`hook.*`·`depends-on`, `update.apply=auto`)를 적으면 `CONFIG_ERROR`. 버전 배치(`versions/`) 없이 `update.source` 를 쓸 수 있는 것은 원격 앱뿐이다 — 받지도 설치하지도 않으므로.
+- 현재 버전은 등록·다시 알림 요청의 `version` 을 상태 파일에 적어 쓴다 — 그 PC 의 jar 를 읽을 수 없다. 버전을 모르면 최신 버전만 보이고 새 버전 여부(`available`)는 `false`.
+- 판정 (위에서부터 처음 맞는 줄):
+
+| 상황 | 런처가 하는 일 | 응답 |
+|---|---|---|
+| id 가 없고 같은 `remote.host`·`remote.home` 의 앱이 있다 | 만들지 않는다 | `409 home-taken` |
+| id 가 없다 | 설정 파일을 만들고 앱을 더한다 → `STARTING`(곧바로 상태 확인) | `201 registered` + 조회 전용 앱 토큰 |
+| id 가 있는데 같은 PC 의 앱이거나 `remote.host`·`remote.home` 이 다르다 | 바꾸지 않는다 | `409 id-taken` |
+| id 가 있고 `enabled=false` | 바꾸지 않는다 | `200 known` (토큰 없음) |
+| 그 밖 | **다시 알림** — 상태와 관계없이 받는다(프로세스를 볼 수 없어 "이미 돌고 있음"을 가릴 수 없고, 같은 자리에서 온 요청은 다시 뜬 앱이다). 앱 토큰을 새로 만들고 `STARTING` → 감시 재개 | `200 adopted` + 새 조회 전용 토큰 |
+
+- 런처가 재시작될 때: 붙을 프로세스가 없으므로 마지막 상태가 `OFFLINE`·`STOPPED` 가 아니면 `STARTING` 으로 두고 곧바로 상태 확인한다 — 답하면 `RUNNING`, `health.startup-timeout` 안에 답이 없으면 `OFFLINE`.
+- 앱 쪽: 받은 토큰을 메모리에 두는 것은 같고, 덧붙여 연동 라이브러리의 런처 요청 확인(`LauncherRequestGuard`)이 루프백 말고도 **등록한 런처의 주소(`host`)** 에서 온 요청을 받는다 — 상태 확인·정상 종료 요청이 거기서 온다(`X-Forwarded-For` 거절과 종료의 토큰 확인은 그대로). 앱이 루프백에만 열려 있으면(`server.address=127.0.0.1`) 런처가 닿지 못해 `OFFLINE` 이 된다.
+
+**앱 쪽 — 등록 뒤**
+
+- 응답의 앱 토큰과 런처 주소는 **메모리에만** 둔다(파일로 쓰지 않는다). 그 뒤로는 런처가 띄운 앱과 같다 — 정지 확인·종료 요청의 `X-Launcher-Token` 확인(`LauncherRequestGuard`)과 앱용 API 호출(`LauncherClient`)이 이 값을 쓴다. 그래서 런처 밖에서 띄운 앱도 런처의 `stop` 을 정상 종료(§5.3)로 받는다.
+- 토큰을 받지 못했으면(`known`, 거절, 런처 없음) 지금과 같다 — 런처로 실행되지 않은 앱(`UNMANAGED`).
+- 런처가 띄운 앱은 등록 요청을 보내지 않는다 — 이미 환경변수로 토큰을 받았다.
+
+**보안 정리**
+
+- 믿는 범위는 **같은 PC 와 런처 PC 의 서브넷** 이다. 그 안의 다른 계정·프로그램·PC 도 등록 요청을 보낼 수 있다는 것을 받아들이고, 그 결과가 "목록에 승인 대기 앱(같은 PC) 또는 원격 앱(다른 PC)이 생긴다"를 넘지 않게 한다 — 런처 PC 에서 무엇을 실행하는 것은 같은 PC 앱의 승인(관리자 토큰) 뒤에만 하고, 다른 PC 에서 온 등록으로는 런처 PC 에서 아무것도 실행되지 않는다.
+- 등록·다시 알림 응답은 그 앱의 토큰을 돌려준다. 같은 PC 앱의 토큰으로 할 수 있는 일은 자기 앱의 `/update` 와 재시작 요청뿐이고(§9.3), 적용·재시작은 승인 전에는 409 다. 같은 PC 앱의 다시 알림은 프로세스가 없을 때만 받고 토큰을 새로 만들므로, 돌고 있는 앱의 토큰을 가로챌 수 없다.
+- 원격 앱의 토큰은 조회 전용이고, 그 토큰과 종료 요청은 TLS 없이 내부망을 지난다 — 같은 서브넷 안의 엿보기는 받아들인 위험이다. 엿본 토큰으로 할 수 있는 것은 그 앱의 업데이트 정보 조회와, 그 앱에 종료 요청을 보내는 것이다. 원격 앱의 다시 알림은 상태와 관계없이 받지만 `remote.host` 가 같아야 하므로, 다른 PC 가 남의 원격 앱의 새 토큰을 받아 갈 수는 없다(`409 id-taken`).
+- 브라우저발 요청과 서브넷 밖의 요청을 막고, 새 등록 수를 제한하며, `register.enabled=false` 로 기능 전체를, 다른 PC 의 등록은 `register.remote=true` 로 켰을 때만 받는다(기본 꺼짐).
+- 남는 위험: 다른 계정·PC 가 남의 앱 id 를 먼저 등록해 둘 수 있다(진짜 앱은 `409 id-taken`). 승인 대기 앱의 `stop` 은 등록 요청이 준 pid 를 멈춘다. 관리자는 `--ctl status` 의 승인 대기 앱·원격 앱 중 모르는 것은 멈추지 말고 지운다(파일 삭제 → 런처 재시작).
+
+**한계**
+
+- 런처가 다시 띄운 앱은 **런처 서비스 계정으로** 돈다 — 처음 사람이 띄웠을 때의 사용자 폴더·권한·환경변수와 다를 수 있다.
+- 런처 밖에서 띄운 프로세스의 출력은 런처가 모른다(그것을 띄운 곳으로 간다). `GET /apps/{id}/logs` 는 런처가 띄운 뒤부터 쓸모 있다.
+- 등록 해제 API 는 없다 — 파일을 지우고 런처를 재시작한다. 앱이 다시 뜨면 또 등록되므로, 계속 빼 두려면 파일을 지우지 말고 `enabled=false` 로 둔다(id 가 있으니 다시 만들지 않고 붙지도 않는다).
+
+> 구현 (2026-12-16):
+> - 런처: 판정과 파일 만들기는 `supervisor.Registrar`, 이 PC · 서브넷 판정은 `util.Networks`(인터페이스 주소와 접두사 길이). 새 앱은 `AppManager` 가 앱 묶음과 supervisor 목록을 통째로 바꿔 끼워 더한다(읽는 쪽은 받은 사본을 그대로 쓴다).
+> - `origin=registered` 인 앱은 `start.on-launcher-start` 를 적지 않아도 `false` 다(만드는 파일에도 적는다).
+> - `GET /apps/{id}/approve` 를 더했다 — `--ctl approve` 가 확인을 받기 전에 보이는 내용(jar 경로·크기·SHA-256·소유자, java·옵션·인자, 다른 사용자 쓰기 경고). 관리자 토큰만.
+> - 응답 본문에는 다른 API 처럼 `code`·`message` 도 있다(`code` = `result`). 원격 앱이면 `approved` 는 `null`, `remote` 는 `true`.
+> - 원격 앱: `on-down=restart` 는 `CONFIG_ERROR`, STOPPED 에서의 `start` 는 `409 remote-app`(감시 재개는 OFFLINE 에서만), STOPPED 의 `stop` 은 아무것도 보내지 않고 200. "모두 중지"와 `on-shutdown=stop-apps` 는 원격 앱을 건드리지 않는다.
+> - 연동 라이브러리는 연결 실패뿐 아니라 `429`·`5xx` 에도 `retry-interval` 뒤 다시 보낸다(런처가 잠시 받을 수 없는 경우). 상태 확인 엔드포인트(`{base-path}/health`)는 등록 전에도 답한다 — 런처가 등록 직후 묻는다.
+> - 등록 요청의 값이 설정 파일 한 줄로 옮겨지지 않으면(줄바꿈, `${`, 값 뒤 주석으로 읽힐 `" #"`, 큰따옴표가 든 인자) `400` 이다.
+
+---
 
 ## 10. 기존 앱의 전환
 
@@ -899,6 +1184,13 @@ jar 하나(`com.applauncher:app-launcher-integration`, Java 17 — Spring Boot 3
 
 **다른 앱이 먼저 떠야 하면**: `depends-on` (§5.6)
 
+**자동 등록으로** (§9.6)
+1. 연동 라이브러리를 넣은 jar 를 런처가 도는 PC 에서 `java -jar` 로 한 번 실행한다 — 런처가 `apps/<id>.properties` 를 만들고 감시를 시작한다.
+2. `launcher --ctl approve <id>` — 그 뒤로 런처가 시작·재시작할 수 있다.
+3. (선택) 업데이트·자동 재시작·`env.*` 는 만든 파일을 고친 뒤 런처 재시작. 공개 GitHub 릴리즈가 있으면 1 에서 `APP_LAUNCHER_GITHUB_REPO` 를 주어 업데이트 설정까지 한 번에 만든다.
+
+같은 서브넷의 다른 PC 에서 실행하면(`APP_LAUNCHER_HOST=<런처 PC 의 LAN IP>`, 런처는 그 주소에 열려 있고 `register.remote=true` 여야 한다) 승인 없이 원격 앱으로 등록되고, 런처는 감시와 정상 종료 요청만 한다.
+
 ---
 
 ## 11. 확장 계획
@@ -906,6 +1198,7 @@ jar 하나(`com.applauncher:app-launcher-integration`, Java 17 — Spring Boot 3
 | 단계 | 내용 |
 |---|---|
 | **1단계 (MVP)** | §4~§9 전부: 여러 앱 감독, 다시 붙기, liveness, **선후 관계(depends-on)**, **업데이트 없는 실행 전용 앱**, github/folder 업데이트, 정지 확인, 데이터 백업·복원, trial/롤백, `cmd:` hook, 관리 API/CLI, **앱용 API(앱 범위 토큰)**, OS 서비스 예제 · RAG-Agent 의 업데이트 카드를 런처 API 로 전환 |
+| **1단계 추가** (2026-12-16) | 앱 자동 등록 · 승인 · `on-down=pause` 감시(`OFFLINE`) · 런처 전체 감시 설정 `monitor.*` · 같은 서브넷 다른 PC 의 원격 앱(`run.type=remote`, 감시·종료 요청만) (§9.6). 2단계 "설정 다시 읽기" 중 **앱 추가**만 앞당긴다 |
 | 2단계 | 설정 다시 읽기(앱 추가·제거·변경을 런처 재시작 없이) · 알림(webhook/메일: 크래시 한도, 업데이트 결과) · 업데이트 시간대 제한 · 외부 대기 조건(런처 밖 서비스의 URL/포트가 열릴 때까지 기다리기) · 간단한 웹 관리 화면(API 위에) |
 | 3단계 | `run.type=command`(Java 가 아닌 앱: 실행 파일, Python, llama-server 등) · zip 배포물(jar 하나가 아닌 앱) · 런처 자신의 업데이트 |
 
@@ -938,6 +1231,18 @@ jar 하나(`com.applauncher:app-launcher-integration`, Java 17 — Spring Boot 3
 | 정지 전 확인 | `stop-check.url` 을 10초마다 묻는다. 기본 한도 30분(`0` = 무제한), 넘기면 아무것도 바꾸지 않고 거절. 대기 중 취소 가능, 관리자만 `force` | §7.3 |
 | 앱 쪽 연동 | 앱마다 직접 구현하지 않고 이 저장소의 jar 하나(`app-launcher-integration` — JDK 전용 클라이언트 + Spring Boot 자동 설정)를 넣는다. 런처 쪽 약속은 HTTP 계약 그대로라 라이브러리는 선택이다 | §2.1, §9.5 |
 
+### 결정된 사항 (2026-12-16)
+
+| 항목 | 결정 | 반영 위치 |
+|---|---|---|
+| 앱 자동 등록 | 연동 라이브러리가 앱 준비 직후 `POST /register` 로 같은 PC(또는 같은 서브넷의 PC)의 런처를 찾아(감지 = 등록 요청) 등록 정보가 없을 때만 등록한다. 접속 정보는 환경변수 `APP_LAUNCHER_HOST`·`APP_LAUNCHER_PORT`(기본 `127.0.0.1`·`7070`) | §9.6 |
+| 등록 보안 | 같은 PC 또는 런처 PC 와 같은 서브넷에서 온 요청이면 인증 없이 등록한다(브라우저발·서브넷 밖 요청 거절, `register.enabled` 로 끔). 그 대신 런처가 그 앱의 프로세스를 새로 띄우는 일(시작·재시작·업데이트 적용)은 관리자 승인(`--ctl approve`) 뒤에만. 승인 전에는 감시·종료만 | §5.1, §9.1, §9.6 |
+| 자동 등록 앱의 감시 | 주기는 런처 전체 설정(`monitor.*` — 상태 10분, 연속 3회, 업데이트 확인 1시간), 죽었을 때의 처리는 앱별 설정(`on-down`, 자동 등록 기본 `pause` → `OFFLINE`, 감시 중지 후 앱의 다시 알림을 기다림). 사람이 쓴 앱은 지금 그대로 | §4.1, §4.2, §5.1, §6, §9.6 |
+| 자동 등록 때의 업데이트 | 처음에는 업데이트 설정을 만들지 않는다. `APP_LAUNCHER_GITHUB_REPO`(공개 저장소)를 준 앱만 첫 등록 때 만든다. 적용은 기본 수동, `APP_LAUNCHER_UPDATE_APPLY=auto` 면 자동 | §9.6 |
+| 다른 PC 의 등록 | 내부망 = 런처 PC 의 네트워크 인터페이스와 **같은 서브넷**. 그곳의 앱은 원격 앱(`run.type=remote`)으로 등록해 감시(상태·업데이트 확인)와 정상 종료 요청만 한다 — 시작·재시작·업데이트 적용·강제 종료는 없다. `register.remote=true` 로 켜야 받는다(기본 꺼짐) | §4.1, §4.2, §4.3, §9.6 |
+| 원격 앱의 토큰 | 준다, 조회 전용(`GET /apps/{id}/update`) — 앱 화면의 새 버전 알림용. TLS 없이 내부망을 지나는 것은 받아들인 위험 | §9.3, §9.6 |
+| 런처 주소의 범위 (연동 라이브러리) | "루프백만" → "루프백, 이 PC 의 IP, 또는 같은 서브넷의 IP" — 런처를 LAN 주소에 묶은 PC 와 다른 PC 의 런처를 위해 | §9.5, §9.6 |
+
 ---
 
 ## 13. 테스트 전략
@@ -957,13 +1262,18 @@ RAG-Agent 런처의 방식을 이어 간다.
   - 두 앱 동시: 한 앱의 업데이트·크래시 루프가 다른 앱의 상태를 바꾸지 않는다
   - 선후 관계: A→B 기동 순서, B 만 시작하면 A 도 시작, A 중지 409 / cascade 역순 중지, `on-failure` 세 값(ignore·stop·restart), 선행 앱 timeout → `FAILED`, 관계없는 앱의 동시 시작, A 업데이트 중 B 영향(기본 없음), A 가 멈춘 상태에서 B 업데이트 409
   - 업데이트 없는 앱: `jar.path` 로 실행·중지·재시작, `health.url` 없이 `ready-delay` 판정, update API 409/`source:none`, 앱 토큰 미전달
+  - 자동 등록(§9.6 — `RegisterScenarioTest`, `PauseAndRemoteScenarioTest`, `RegistrationConfigTest`, 연동 라이브러리의 `RegistrationTest`): 처음 보는 id → 파일 생성·검증·붙기·`201` + 토큰 / 같은 id 다시(프로세스 없음) → 다시 알림·새 토큰 / 프로세스 있음·`home`·`jar` 불일치·업데이트 중 → 409 / 사람이 쓴 설정·`enabled=false` → `known` / `Origin` 헤더·JSON 아님·PC 밖 주소·`register.enabled=false`·분당 상한 거절 / 검증 실패면 파일이 남지 않음 / GitHub 등록이면 `versions/` 복사·`current.txt`, 버전을 모르면 업데이트 없이 + 경고
+  - 승인: 승인 전 `start`·`restart`·적용(수동·자동)·앱 요청 재시작은 409, `stop`·감시·다시 알림은 됨 / `approve` 뒤 파일의 그 한 줄만 바뀌고 바로 반영
+  - `on-down=pause`: 프로세스 종료 즉시 `OFFLINE` / 무응답 연속 3회 → `OFFLINE`, 프로세스는 그대로 / `OFFLINE` 동안 상태·업데이트 확인 없음 / 다시 알림·`start` 로 재개 / 런처 재시작 때 프로세스 없으면 `OFFLINE` / 사람이 쓴 앱은 영향 없음
+  - 연동 라이브러리: `LAUNCHER_APP_TOKEN` 이 있으면 등록하지 않음 / `java -jar` 가 아니면 등록하지 않음(같은 PC 일 때만) / 런처 없음 → 간격 두고 재시도 / 응답 토큰으로 정지 확인·종료 요청 확인과 앱용 API 가 동작 / `APP_LAUNCHER_HOST` 가 서브넷 밖이면 등록하지 않음
+  - 다른 PC(원격 앱): 같은 서브넷 주소에서 온 등록 → `run.type=remote` 파일·URL 호스트를 원격 주소로 / 서브넷 밖·`register.remote=false`(기본) → 403 / 무응답 3회 → `OFFLINE`, 다시 알림으로 재개(상태와 관계없이, `remote.host` 가 다르면 409) / `stop` 은 종료 요청만(실패면 502, 상태 그대로) / `start`·`restart`·적용 409 / 토큰은 `GET /update` 만 / 실행용 키를 적은 원격 앱 설정은 `CONFIG_ERROR` / 앱 쪽 guard 가 등록한 런처 주소의 요청을 받음
 - **설정 검증 단위**: 순환·없는 id·자기 참조가 관련 앱만 `CONFIG_ERROR` 로 만드는지, `jar.path` + `update.source≠none` 거절, 업데이트 사용인데 `health.url` 없음 거절, `backup.paths` 의 금지 위치·서로 포함 거절, `cmd:` 아닌 hook 거절, `${env.X}` 치환
   - 앱 범위 토큰: 자기 `/update`·`/restart` 만 통과, 자기 앱의 수명주기 조작은 403, 다른 앱 경로는 401, `allow-apply=false` 면 적용 403, 앱이 요청한 적용이 202 뒤 그 앱을 멈추고 교체
 - **직접 구현 부품**: JSON 파서(정상·깨진 입력 표, 깊이·크기 상한), cron 식(경계 시각 표) — 라이브러리 대신 직접 만든 만큼 표 기반 테스트를 두껍게 둔다.
 - 소스 테스트: github 는 로컬 HTTP 서버로 API·다운로드를 흉내 낸다. folder 는 임시 폴더.
 - 시나리오 테스트는 느리므로 태그로 나눠 평소 빌드에서 빼고 릴리즈 빌드에서 돌린다(RAG-Agent 의 `long-running` 관례).
 
-> 구현: 지금 시나리오 33개가 1~2분이라 평소 `mvnw test` 에 포함한다(태그 `scenario` — 빼려면 `-Dtest.excludedGroups=scenario`). 몇 분 단위로 늘면 그때 기본 제외로 바꾼다. 아직 없는 시나리오: 런처를 job 단계마다 실제로 죽이기(지금은 job 파일을 미리 써 두고 복구만 본다), 정상 종료 URL 무시 → 트리 강제 종료, 선행 앱 timeout, 두 앱 동시 업데이트.
+> 구현: 지금 시나리오 45개(`ScenarioTest` · `PauseAndRemoteScenarioTest` · `RegisterScenarioTest`)가 2~3분이라 평소 `mvnw test` 에 포함한다(태그 `scenario` — 빼려면 `-Dtest.excludedGroups=scenario`). 몇 분 단위로 늘면 그때 기본 제외로 바꾼다. 아직 없는 시나리오: 런처를 job 단계마다 실제로 죽이기(지금은 job 파일을 미리 써 두고 복구만 본다), 정상 종료 URL 무시 → 트리 강제 종료, 선행 앱 timeout, 두 앱 동시 업데이트.
 
 ---
 

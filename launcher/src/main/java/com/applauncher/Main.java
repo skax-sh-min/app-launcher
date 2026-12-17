@@ -29,6 +29,7 @@ public final class Main {
             "  java -jar app-launcher.jar --ctl [--home DIR] update status <id>",
             "  java -jar app-launcher.jar --ctl [--home DIR] logs <id> [--tail N]",
             "  java -jar app-launcher.jar --ctl [--home DIR] rotate-app-token <id>",
+            "  java -jar app-launcher.jar --ctl [--home DIR] approve <id> [--yes]",
             "  java -jar app-launcher.jar --version | -v",
             "",
             "DIR defaults to the current directory. It holds launcher.properties, apps/*.properties and logs/.");
@@ -131,7 +132,7 @@ public final class Main {
         Path home = home(args);
         try {
             LauncherSettings s = LauncherSettings.load(home);
-            AppSet set = AppSet.load(s.appsDir(), home);
+            AppSet set = AppSet.load(s.appsDir(), home, s.monitor());
             out.println("launcher.properties: ok (api " + s.apiBind() + ":" + s.apiPort() + ")");
             s.permissionWarnings().forEach(w -> out.println("  warning " + w));
             set.apps().keySet().forEach(id -> out.println("  ok      " + id));

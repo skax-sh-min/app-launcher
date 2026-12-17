@@ -23,8 +23,9 @@ import java.util.regex.Pattern;
  * <p>규칙 (DESIGN §9.5 · §10.1.1):
  * <ul>
  *   <li>런처 주소가 없으면 {@link Mode#UNMANAGED} 이고 <b>밖으로 아무 요청도 나가지 않는다</b>.</li>
- *   <li>주소는 <b>루프백만</b> 받는다(IP 리터럴·{@code localhost} — 이름은 해석하지 않는다). 아니면 {@link Mode#CONFIG_ERROR} 로 보이고 부르지 않는다
- *       — 앱 토큰이 다른 기계로 나가지 않게.</li>
+ *   <li>주소는 <b>이 PC 와 그 서브넷</b>만 받는다(루프백 · 이 PC 의 IP · 같은 서브넷의 IP 리터럴과 {@code localhost} — 이름은 해석하지 않는다).
+ *       아니면 {@link Mode#CONFIG_ERROR} 로 보이고 부르지 않는다 — 앱 토큰이 바깥으로 나가지 않게(DESIGN §9.5, §9.6).</li>
+ *   <li>런처 밖에서 실행돼 스스로 등록한 앱은 등록 응답의 주소·토큰을 쓴다({@link #useRegistration}).</li>
  *   <li>연결·조회 3초. 런처가 응답하지 않아도 앱 동작에는 영향이 없다({@link #status()} 는 예외를 던지지 않는다).</li>
  *   <li>조회 결과는 {@link #CACHE_TTL} 동안 재사용한다 — 화면 폴링이 런처로 그대로 가지 않게. 확인·적용·취소는 캐시를 버린다.</li>
  *   <li>토큰은 이 객체 밖으로 나가지 않는다(결과·예외·{@code toString} 에 싣지 않는다).</li>
@@ -78,6 +79,11 @@ public class LauncherClient {
     private final LauncherSettings settings;
     private final URI base;
     private final String configError;
+    /** 자동 등록으로 받은 주소·토큰 — 런처가 띄운 앱(환경변수가 있는 앱)은 쓰지 않는다. */
+    private volatile Registered registered;
+
+    private record Registered(URI base, String token, String appId) {
+    }
     private final HttpClient http;
     private final Clock clock;
     private volatile Status cached;
@@ -99,8 +105,8 @@ public class LauncherClient {
                 parsed = URI.create(raw.endsWith("/") ? raw.substring(0, raw.length() - 1) : raw);
                 if (!"http".equals(parsed.getScheme()) && !"https".equals(parsed.getScheme()) || parsed.getHost() == null) {
                     error = "the launcher URL is not an http(s) URL: " + raw;
-                } else if (!LauncherRequestGuard.isLoopback(parsed.getHost())) {
-                    error = "the launcher URL must be on this machine (loopback) so the app token never leaves it: " + raw;
+                } else if (Hosts.classify(parsed.getHost()) == Hosts.Where.OTHER) {
+                    error = "the launcher URL must be on this machine or its subnet (an IP address) so the app token stays inside: " + raw;
                 }
             } catch (IllegalArgumentException e) {
                 error = "the launcher URL cannot be read: " + raw;
@@ -119,11 +125,37 @@ public class LauncherClient {
 
     /** 연동이 켜져 있고 주소·토큰이 다 맞다 — 런처를 부를 수 있다. */
     public boolean managed() {
-        return settings.enabled() && base != null && configError == null;
+        return settings.enabled() && (base != null && configError == null || registered != null);
     }
 
     public String appId() {
-        return settings.appId();
+        Registered r = registered;
+        return r != null ? r.appId() : settings.appId();
+    }
+
+    /**
+     * 자동 등록(DESIGN §9.6)의 응답으로 받은 런처 주소와 앱 토큰을 쓴다 — 런처가 띄운 앱(환경변수의 주소가 있는 앱)이면 무시한다. 주소가 없으면
+     * (런처가 앱용 API 를 열지 않은 앱) 그대로 둔다. 주소가 이 PC · 서브넷이 아니면 쓰지 않는다.
+     */
+    public void useRegistration(String apiUrl, String token, String appId) {
+        if (base != null || !settings.enabled() || apiUrl == null || apiUrl.isBlank() || token == null || token.isBlank()) return;
+        try {
+            URI u = URI.create(apiUrl.endsWith("/") ? apiUrl.substring(0, apiUrl.length() - 1) : apiUrl);
+            if (!"http".equals(u.getScheme()) && !"https".equals(u.getScheme()) || u.getHost() == null
+                    || Hosts.classify(u.getHost()) == Hosts.Where.OTHER) {
+                LOG.log(Level.WARNING, "[app-launcher] ignoring the launcher URL from the registration: {0}", apiUrl);
+                return;
+            }
+            registered = new Registered(u, token.strip(), appId == null || appId.isBlank() ? settings.appId() : appId.strip());
+            cached = null;
+        } catch (IllegalArgumentException e) {
+            LOG.log(Level.WARNING, "[app-launcher] ignoring the launcher URL from the registration: {0}", apiUrl);
+        }
+    }
+
+    private URI currentBase() {
+        Registered r = registered;
+        return base != null ? base : r == null ? null : r.base();
     }
 
     /** 설정 오류의 사유, 없으면 null. */
@@ -150,10 +182,11 @@ public class LauncherClient {
 
     /** 캐시를 버리고 다시 묻는다. 예외를 던지지 않는다. */
     public synchronized Status refresh() {
-        String url = settings.url().isEmpty() ? null : settings.url();
+        URI current = currentBase();
+        String url = settings.url().isEmpty() ? current == null ? null : current.toString() : settings.url();
         if (!settings.enabled()) return cached = new Status(Mode.OFF, "the launcher integration is turned off", appId(), null, null, null);
         if (configError != null) return cached = new Status(Mode.CONFIG_ERROR, configError, appId(), url, null, null);
-        if (base == null) return cached = new Status(Mode.UNMANAGED, "not started by app-launcher", appId(), null, null, null);
+        if (current == null) return cached = new Status(Mode.UNMANAGED, "not started by app-launcher", appId(), null, null, null);
         Instant now = clock.instant();
         try {
             HttpResponse<String> r = send("GET", "/apps/" + appId() + "/update", TIMEOUT);
@@ -223,8 +256,10 @@ public class LauncherClient {
     }
 
     private HttpResponse<String> send(String method, String path, Duration timeout) throws IOException, InterruptedException {
-        HttpRequest req = HttpRequest.newBuilder(URI.create(base + path)).timeout(timeout)
-                .header("Authorization", "Bearer " + settings.token())
+        Registered r = registered;
+        String token = base != null ? settings.token() : r.token();
+        HttpRequest req = HttpRequest.newBuilder(URI.create(currentBase() + path)).timeout(timeout)
+                .header("Authorization", "Bearer " + token)
                 .header("User-Agent", "app-launcher-client")
                 .method(method, HttpRequest.BodyPublishers.noBody()).build();
         return http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));

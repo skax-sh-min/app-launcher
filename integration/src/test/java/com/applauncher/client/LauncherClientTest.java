@@ -184,7 +184,8 @@ class LauncherClientTest {
 
     @Test
     void nonLoopbackOrTokenlessUrlsAreConfigErrors() {
-        assertEquals(Mode.CONFIG_ERROR, client("http://10.0.0.5:7070", TOKEN).status().mode());
+        // 203.0.113.0/24 는 문서용 대역 — 어느 PC 의 서브넷도 아니다(사설 대역은 시험하는 PC 의 서브넷일 수 있다)
+        assertEquals(Mode.CONFIG_ERROR, client("http://203.0.113.5:7070", TOKEN).status().mode());
         assertEquals(Mode.CONFIG_ERROR, client("http://launcher.example.com:7070", TOKEN).status().mode());
         assertEquals(Mode.CONFIG_ERROR, client(url(), "").status().mode());
         assertEquals(Mode.CONFIG_ERROR, new LauncherClient(new LauncherSettings(true, url(), TOKEN, "Bad_Id", null)).status().mode());

@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -34,6 +35,7 @@ public final class FilePermissions {
     private static final Set<PosixFilePermission> OWNER_ONLY = PosixFilePermissions.fromString("rw-------");
     private static final Set<AclEntryPermission> WRITES = EnumSet.of(AclEntryPermission.WRITE_DATA, AclEntryPermission.APPEND_DATA,
             AclEntryPermission.WRITE_ACL, AclEntryPermission.WRITE_OWNER, AclEntryPermission.DELETE, AclEntryPermission.DELETE_CHILD);
+    private static final Optional<String> SELF = ProcessHandle.current().info().user();
 
     private FilePermissions() {
     }
@@ -56,8 +58,11 @@ public final class FilePermissions {
     }
 
     /**
-     * 소유자(Windows 는 SYSTEM · Administrators 도) 말고 누가 이 파일이나 폴더를 바꿀 수 있는가 — 경고용. POSIX 는 {@code group}/{@code others},
-     * Windows 는 그 계정 이름. 알 수 없으면 빈 목록.
+     * 소유자(Windows 는 SYSTEM · Administrators 와 이 프로세스의 계정도) 말고 누가 이 파일이나 폴더를 바꿀 수 있는가 — 경고용. POSIX 는
+     * {@code group}/{@code others}, Windows 는 그 계정 이름. 알 수 없으면 빈 목록.
+     *
+     * <p>이 프로세스의 계정을 빼는 까닭: 런처에게 그것은 서비스 계정이다. 관리자 권한으로 만든 폴더는 소유자가 {@code Administrators} 이고 서비스
+     * 계정은 따로 허용된다(docs/INSTALLATION.md 의 {@code icacls}). 그 계정까지 경고하면 권장 설정에서도 경고가 사라지지 않는다.
      */
     public static List<String> othersWhoCanWrite(Path p) {
         try {
@@ -72,6 +77,7 @@ public final class FilePermissions {
             AclFileAttributeView view = Files.getFileAttributeView(p, AclFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
             if (view == null) return List.of();
             Set<UserPrincipal> trusted = trusted(p);
+            self(p).ifPresent(trusted::add);
             Set<String> out = new LinkedHashSet<>();
             for (AclEntry e : view.getAcl()) {
                 if (e.type() != AclEntryType.ALLOW || e.flags().contains(AclEntryFlag.INHERIT_ONLY)) continue;
@@ -97,5 +103,18 @@ public final class FilePermissions {
             }
         }
         return out;
+    }
+
+    /**
+     * 이 프로세스가 도는 계정({@code DOMAIN\name}). 못 찾으면 없음. 경고에만 쓴다 — {@link #restrictToOwner} 에 넣으면 관리자 창의 {@code --ctl}
+     * 이 LocalSystem 서비스의 토큰을 읽을 때 그 관리자 계정이 토큰 ACL 에 더해진다.
+     */
+    private static Optional<UserPrincipal> self(Path p) {
+        if (SELF.isEmpty()) return Optional.empty();
+        try {
+            return Optional.of(p.getFileSystem().getUserPrincipalLookupService().lookupPrincipalByName(SELF.get()));
+        } catch (IOException | UnsupportedOperationException e) {
+            return Optional.empty();
+        }
     }
 }
