@@ -17,6 +17,8 @@
         <module>launcher</module>
         <!-- 앱에 넣는 연동 라이브러리. 부모를 상속하지 않는다(앱이 이 pom 하나만 받으면 되게) — 묶어서 빌드할 뿐이다 -->
         <module>integration</module>
+        <!-- 웹 관리 화면 — Spring Boot 앱. 런처가 감독하는 앱 하나로 배포한다(DESIGN §9.7) -->
+        <module>console</module>
     </modules>
 
     <properties>

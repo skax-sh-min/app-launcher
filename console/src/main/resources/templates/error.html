@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" xmlns:layout="http://www.ultraq.net.nz/thymeleaf/layout"
+      layout:decorate="~{layout/base}">
+<head>
+    <title>오류</title>
+</head>
+<body>
+<section layout:fragment="content">
+    <div class="alert alert-danger" role="alert">
+        <h1 class="h5">
+            <span th:if="${title != null}" th:text="${title}">런처에 연결할 수 없습니다</span>
+            <span th:if="${title == null and status == 404}">찾을 수 없습니다</span>
+            <span th:if="${title == null and status != 404}">오류가 났습니다 <span th:text="${status}"></span></span>
+        </h1>
+        <p class="mb-0" th:if="${detail != null}" th:text="${detail}"></p>
+        <p class="mb-0" th:if="${detail == null and status == 404}">그런 앱이나 화면이 없습니다.</p>
+    </div>
+    <a th:href="@{/}"><i class="bi bi-arrow-left"></i> 목록으로</a>
+</section>
+</body>
+</html>

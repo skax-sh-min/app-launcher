@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<body>
+
+<!-- 아무것도 바꾸지 않는 응답(작업 버튼은 hx-swap="none", 결과는 토스트) -->
+<th:block th:fragment="nothing"></th:block>
+
+<!-- 상세 화면을 그리다 런처에 닿지 못했다 — 화면은 그대로 두고 위쪽에 띠를 얹는다. 런처가 돌아오면 다음 상태 머리 조각이 지운다 -->
+<div th:fragment="unreachable-oob" id="launcher-banner" hx-swap-oob="true">
+    <div class="alert alert-warning rounded-0 mb-0 py-2 px-3 small" role="status">
+        <i class="bi bi-plug"></i>
+        런처에 연결할 수 없음 — <span th:text="${@fmt.clock(since)}">10:42:13</span> 확인. 아래는 마지막으로 받은 정보입니다. 작업 버튼은 런처가 돌아오면 다시 됩니다.
+    </div>
+</div>
+
+<div th:fragment="banner-clear" id="launcher-banner" hx-swap-oob="true"></div>
+
+<!-- 상태 배지 — 색만으로 가르지 않고 아이콘과 글자를 함께 -->
+<span th:fragment="badge(state)" th:with="b=${@fmt.badge(state)}" class="badge"
+      th:classappend="|text-bg-${b.color} ${b.textClass()}|">
+    <i class="bi" th:classappend="${b.icon}"></i> <span th:text="${b.label}">실행 중</span>
+</span>
+
+</body>
+</html>

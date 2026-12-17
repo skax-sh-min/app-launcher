@@ -1131,7 +1131,7 @@ update.github.asset=md2docu-{version}.jar
 
 ### 9.7 웹 관리 화면 (`app-launcher-console`)
 
-> 상태: 설계 (2026-12-17). 런처 쪽 설정 API(아래 "런처 쪽", 구현 순서 1)는 구현했다 — 콘솔은 구현 전.
+> 상태: 설계 (2026-12-17). 구현 순서 1(런처 쪽 설정 API)과 2(콘솔 뼈대)는 구현했다 — 업데이트·승인·설정 탭과 배포(3~5)는 구현 전.
 > 사용자가 정한 것: 서버 렌더링(Thymeleaf + Layout Dialect + HTMX, Bootstrap 5 + Bootstrap Icons, JS 프레임워크 없음) · 메인은 앱 목록과 상태·버전·업데이트 가능 여부 · 목록에서 앱을 눌러 그 앱의 설정 보기·고치기 · 내부망(같은 망)에서만 접속 · 로그인 없음 · 런처 밖의 별도 앱 · 실행 설정과 승인은 런처 PC 에서만(§12 결정된 사항 2026-12-17). 그 밖은 이 절의 제안이다.
 
 **목적**: 지금은 앱 상태를 보려면 런처 PC 에서 `--ctl status` 를, 설정을 바꾸려면 `apps/<id>.properties` 를 고치고 런처를 재시작해야 한다(§4.3). 웹 화면 하나에서 앱 목록·상태·버전·새 버전을 보고, 앱을 눌러 그 앱의 설정을 보고 고치게 한다. 화면은 **런처 PC 와 같은 망(서브넷)** 에서만 열린다.
@@ -1203,7 +1203,7 @@ update.apply=manual
 | `console.launcher-home` (`CONSOLE_LAUNCHER_HOME`) | (필수) | 런처 home. `launcher.properties` 의 `api.bind`·`api.port` 로 관리 API 주소를 정하고(`0.0.0.0` 이면 `127.0.0.1`), `launcher.token` 을 읽는다 |
 | `console.listen` (`CONSOLE_LISTEN`) | (없음) | 루프백(`127.0.0.1`) 말고 더 열 주소들. **루프백은 늘 연다** — 런처의 상태 확인·종료 요청이 루프백으로 오고(§4.3), 런처 PC 에서만 하는 일(아래 ③)도 루프백으로 판정한다. `0.0.0.0` 도 받지만 기동 때 경고한다 — VPN·다른 망의 인터페이스에도 열린다(①이 막지만 OS 방화벽으로도 막을 것) |
 | `server.port` (`SERVER_PORT`) | `7080` | |
-| `console.allow` (`CONSOLE_ALLOW`) | `subnet` | 접속을 받는 범위. `subnet` = 이 PC 의 켜진 인터페이스와 같은 서브넷(§9.6 의 판정과 같다 — 연동 라이브러리의 `Hosts`). 또는 CIDR 목록(`192.168.0.0/24,10.20.0.0/16`). 루프백은 늘 받는다 |
+| `console.allow` (`CONSOLE_ALLOW`) | `subnet` | 접속을 받는 범위. `subnet` = 이 PC 의 켜진 인터페이스와 같은 서브넷(§9.6 의 판정과 같다 — 연동 라이브러리의 `Hosts`). 또는 CIDR 목록(`192.168.0.0/24,10.20.0.0/16`) — 둘을 섞어도 된다(`subnet,10.20.0.0/16`). 루프백은 늘 받는다 |
 | `console.hosts` (`CONSOLE_HOSTS`) | (없음) | `Host` 헤더로 받을 이름(IP 리터럴과 `localhost` 는 늘 받는다). 예: `launcher-pc,launcher-pc.corp.local` |
 | `console.local-edit` (`CONSOLE_LOCAL_EDIT`) | `true` | 런처 PC(루프백)에서 실행 키 고치기·승인·가린 값 보기를 할지. `false` 면 루프백도 LAN 과 같다(아래 ③) |
 
@@ -1457,7 +1457,9 @@ console/src/main/resources/
 **구현 순서**
 
 1. 런처: 설정 API(`GET`·`PUT`·`dryRun`) · 앱 하나 다시 읽기 · `restartNeeded` · `GET /apps`·`/launcher` 필드. — **구현 (2026-12-17)**
-2. 콘솔 뼈대: 모듈 · 접근 제어 세 겹 · 레이아웃 · `LauncherApi` · 대시보드 · 상세 개요·로그 · 수명주기 작업.
+2. 콘솔 뼈대: 모듈 · 접근 제어 세 겹 · 레이아웃 · `LauncherApi` · 대시보드 · 상세 개요·로그 · 수명주기 작업. — **구현 (2026-12-17)**
+   - 아직 없는 것: 대시보드의 검색 칸, 런처 정보 화면 `/launcher`, 실행 설정·승인의 런처 PC 판정을 쓰는 화면(③ 의 `Locality` 는 있고, 쓰는 곳은 승인·설정 탭).
+   - 구현에서 정한 것: `HX-Trigger` 의 한국어는 JSON 유니코드 이스케이프로 싣는다(HTTP 헤더는 ISO-8859-1). 템플릿의 `th:hx-*` 는 Thymeleaf 3.1 의 제한 모드로 계산되어 빈 참조(`@fmt`)와 `param` 이라는 이름을 쓸 수 없다 — 폴링 주기 같은 값은 컨트롤러가 모델로 준다. 표 안의 ⋮ 메뉴는 표의 가로 스크롤에 잘리지 않게 Popper `fixed` 로 띄우고, 메뉴·모달이 열려 있으면 폴링 요청과 교체를 멈춘다. 모달을 여는 버튼은 `hx-swap="innerHTML"` 을 적는다(폴링 영역의 `outerHTML` 이 물려 내려오므로).
 3. 콘솔: 업데이트 탭 · 승인 탭.
 4. 콘솔: 설정 탭.
 5. 배포: 릴리즈에 콘솔 jar · `--install` 의 `apps/console.properties` 초안 · `docs/INSTALLATION.md` 에 콘솔 절.

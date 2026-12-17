@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<body>
+
+<!-- 기대는 앱이 실행 중이라 런처가 중지를 거절했다(has-running-dependents) — 함께 멈출지 묻는다 -->
+<div th:fragment="cascade" class="modal fade" tabindex="-1" aria-labelledby="modal-title" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2 class="modal-title h5" id="modal-title">기대는 앱까지 중지</h2>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="닫기"></button>
+            </div>
+            <div class="modal-body">
+                <p><strong th:text="${appId}">chroma</strong> 에 기대는 앱이 실행 중입니다. 함께 멈출까요? 기대는 앱부터 멈춥니다.</p>
+                <ul class="mb-0">
+                    <li th:each="d : ${dependents}" th:text="${d}">rag-agent</li>
+                </ul>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">취소</button>
+                <button type="button" class="btn btn-danger" th:hx-post="@{/apps/{id}/stop(id=${appId},cascade=true)}" hx-swap="none"
+                        hx-disabled-elt="this">모두 중지</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 콘솔 자신의 중지 -->
+<div th:fragment="stop-self" class="modal fade" tabindex="-1" aria-labelledby="modal-title" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2 class="modal-title h5" id="modal-title">이 화면(콘솔)을 중지</h2>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="닫기"></button>
+            </div>
+            <div class="modal-body">
+                <p>콘솔이 멈추면 이 화면도 닫힙니다. 다시 켜는 것은 런처 PC 에서만 됩니다:</p>
+                <pre class="mb-0"><code th:text="|launcher --ctl start ${appId}|">launcher --ctl start console</code></pre>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">취소</button>
+                <button type="button" class="btn btn-danger" th:hx-post="@{/apps/{id}/stop(id=${appId})}" hx-swap="none"
+                        hx-disabled-elt="this">중지</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 모두 중지 -->
+<div th:fragment="stop-all" class="modal fade" tabindex="-1" aria-labelledby="modal-title" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2 class="modal-title h5" id="modal-title">모두 중지</h2>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="닫기"></button>
+            </div>
+            <div class="modal-body">
+                <p class="mb-2">이 PC 에서 런처가 띄운 앱을 모두 멈춥니다(기대는 앱부터). 다른 PC 의 원격 앱은 건드리지 않습니다.</p>
+                <p class="mb-0 text-danger-emphasis">이 화면(콘솔)도 멈춥니다 — 다시 켜는 것은 런처 PC 의
+                    <code>launcher --ctl start</code> 로만 됩니다.</p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">취소</button>
+                <button type="button" class="btn btn-danger" th:hx-post="@{/apps/stop-all}" hx-swap="none" hx-disabled-elt="this">모두 중지</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+</body>
+</html>

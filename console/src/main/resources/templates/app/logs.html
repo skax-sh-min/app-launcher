@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<body>
+<!-- 로그 탭 — 앱의 출력(stdout) 끝 몇 줄. [따라가기] 를 켜면 3초마다 본문만 다시 읽는다 -->
+<div id="tab-content" th:fragment="tab">
+    <ul th:replace="~{app/detail :: tabs}"></ul>
+
+    <div class="d-flex flex-wrap align-items-center gap-3 mb-2 small">
+        <div class="btn-group btn-group-sm" role="group" aria-label="줄 수">
+            <a th:each="n : ${tails}" class="btn btn-outline-secondary" th:classappend="${n == tail} ? 'active'"
+               th:href="@{/apps/{id}/logs(id=${app.id},tail=${n},follow=${follow})}"
+               th:hx-get="@{/apps/{id}/logs(id=${app.id},tail=${n},follow=${follow})}" hx-target="#tab-content" hx-swap="outerHTML"
+               hx-push-url="true" th:text="|끝 ${n}줄|">끝 200줄</a>
+        </div>
+        <a class="btn btn-sm" th:classappend="${follow} ? 'btn-primary' : 'btn-outline-primary'"
+           th:href="@{/apps/{id}/logs(id=${app.id},tail=${tail},follow=${!follow})}"
+           th:hx-get="@{/apps/{id}/logs(id=${app.id},tail=${tail},follow=${!follow})}" hx-target="#tab-content" hx-swap="outerHTML"
+           hx-push-url="true">
+            <i class="bi" th:classappend="${follow} ? 'bi-pause-fill' : 'bi-play-fill'"></i>
+            <span th:text="${follow} ? '따라가는 중 (3초)' : '따라가기'">따라가기</span>
+        </a>
+        <span class="text-body-secondary text-break" th:if="${logs.file != null}" th:text="${logs.file}">C:/apps/x/logs/stdout-1.log</span>
+    </div>
+
+    <pre id="log-body" th:fragment="body" class="log border rounded bg-body-tertiary p-2 mb-0" data-poll
+         th:hx-get="${follow} ? @{/apps/{id}/logs(id=${app.id},tail=${tail},follow=true)} : null"
+         th:hx-trigger="${follow} ? 'every 3s, visible-again from:body' : null"
+         th:hx-swap="${follow} ? 'outerHTML' : null"
+         th:text="${@fmt.lines(logs.lines)}"></pre>
+    <p class="small text-body-secondary mt-2" th:if="${#lists.isEmpty(logs.lines)}">
+        출력이 없습니다. 런처 밖에서 띄운 앱은 런처가 띄운 뒤부터 보입니다(원격 앱은 볼 수 없습니다).
+    </p>
+</div>
+</body>
+</html>

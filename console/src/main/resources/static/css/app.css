@@ -1,0 +1,17 @@
+/* app-launcher-console. htmx 의 includeIndicatorStyles=false(CSP — 인라인 스타일 금지)라 표시기 규칙을 여기에 둔다 */
+.htmx-indicator { opacity: 0; }
+.htmx-request .htmx-indicator, .htmx-request.htmx-indicator { opacity: 1; transition: opacity 200ms ease-in; }
+
+/* 흰 배지는 테두리로 보이게 */
+.badge.text-bg-light { border: 1px solid var(--bs-border-color); }
+
+.summary-card { color: inherit; }
+.summary-card:hover { border-color: var(--bs-primary); }
+
+pre.log {
+    max-height: 70vh;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-all;
+    font-size: .8rem;
+}

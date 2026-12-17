@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org" xmlns:layout="http://www.ultraq.net.nz/thymeleaf/layout">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="_csrf" th:content="${_csrf?.token}">
+    <meta name="_csrf_header" th:content="${_csrf?.headerName}">
+    <!-- allowEval=false: CSP 가 eval 을 막는다(트리거 필터 · hx-on 을 쓰지 않는다). historyCacheSize=0: 설정 값이 든 화면을 localStorage 에 두지 않는다 -->
+    <meta name="htmx-config"
+          content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"historyRestoreAsHxRequest":false,"selfRequestsOnly":true}'>
+    <title layout:title-pattern="$CONTENT_TITLE · app-launcher">app-launcher</title>
+    <link rel="stylesheet" th:href="@{/webjars/bootstrap/css/bootstrap.min.css}">
+    <link rel="stylesheet" th:href="@{/webjars/bootstrap-icons/font/bootstrap-icons.min.css}">
+    <link rel="stylesheet" th:href="@{/css/app.css}">
+    <script th:src="@{/webjars/bootstrap/js/bootstrap.bundle.min.js}" defer></script>
+    <script th:src="@{/webjars/htmx.org/dist/htmx.min.js}" defer></script>
+    <script th:src="@{/js/app.js}" defer></script>
+</head>
+<body>
+<nav class="navbar border-bottom bg-body-tertiary px-3">
+    <a class="navbar-brand d-flex align-items-center gap-2" th:href="@{/}">
+        <i class="bi bi-grid-3x3-gap-fill text-primary"></i>
+        <span>app-launcher</span>
+        <span class="text-body-secondary small" th:text="${pcName}">LAUNCHER-PC</span>
+    </a>
+    <div class="navbar-text small d-flex align-items-center gap-3">
+        <span th:if="${launcher?.info != null}">런처 <span th:text="${launcher.info.version}">0.0.0</span></span>
+        <span th:if="${launcher?.connected}" class="text-success"><i class="bi bi-circle-fill"></i> 연결됨</span>
+        <span th:unless="${launcher?.connected}" class="text-danger"><i class="bi bi-circle-fill"></i> 연결 안 됨</span>
+        <span th:if="${here != null}" title="실행 설정 고치기 · 승인은 런처 PC 에서만 됩니다">
+            <i class="bi" th:classappend="${here.launcherPc} ? 'bi-pc-display-horizontal' : 'bi-wifi'"></i>
+            접속 <strong th:text="${here.label()}">LAN</strong>
+        </span>
+    </div>
+</nav>
+
+<div id="launcher-banner"></div>
+
+<main class="container-fluid py-3" layout:fragment="content"></main>
+
+<div id="toasts" class="toast-container position-fixed bottom-0 end-0 p-3"></div>
+<div id="modal"></div>
+</body>
+</html>
