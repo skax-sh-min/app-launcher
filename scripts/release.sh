@@ -50,8 +50,10 @@
 #   --pr            release through a pull request (see above). Needs the GitHub CLI unless --no-publish is given.
 #   -st, --skip-test  pass -DskipTests to Maven (skip the tests). Default: run all tests, the scenario ones too.
 #                   (--skip-tests is still accepted.)
-#   --next X.Y.Z-SNAPSHOT   version to continue with. Default: patch + 1.
-#   --notes-file F  release notes from file F. Default: let GitHub generate them from the merged work.
+#   --next X.Y.Z-SNAPSHOT   version to continue with; must be higher than VERSION. Default: patch + 1.
+#   --notes-file F  release notes from file F (also used in the commands --no-publish prints). Default: let GitHub
+#                   generate them from the merged work.
+#                   --next and --notes-file need their value: given without one, the script stops.
 #                   Every run except --build-only asks before building: is this a release, and is the version right?
 #                   It asks once more before committing. The answers cannot be skipped (-y/--yes is no longer accepted).
 #   -h, --help
@@ -129,6 +131,18 @@ is_snapshot_version() { echo "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-SNAPSHOT$'
 
 strip_snapshot() { echo "${1%-SNAPSHOT}"; }
 
+# version_cmp <a> <b> - X.Y.Z each; prints 1, 0 or -1. awk, not $(( )): "08" is no valid octal number in the shell.
+version_cmp() {
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    split(a, x, "."); split(b, y, ".")
+    for (i = 1; i <= 3; i++) { if (x[i] + 0 > y[i] + 0) { print 1; exit } if (x[i] + 0 < y[i] + 0) { print -1; exit } }
+    print 0
+  }'
+}
+
+# sh_quote <s> - <s> in single quotes, for a command printed to be copied into a shell
+sh_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+
 next_snapshot() {  # X.Y.Z -> X.Y.(Z+1)-SNAPSHOT
   major=${1%%.*}
   rest=${1#*.}
@@ -195,6 +209,16 @@ check_nothing_uncommitted() {
 $(git status --short --untracked-files=all)"
 }
 
+# creates the DRAFT release $TAG with $RELEASE_FILES; the notes file stays one argument even with spaces in its path
+gh_release_create() {
+  # shellcheck disable=SC2086
+  if [ -n "$NOTES_FILE" ]; then
+    "$GH" release create "$TAG" $RELEASE_FILES --title "$VERSION" --notes-file "$NOTES_FILE" --verify-tag --draft
+  else
+    "$GH" release create "$TAG" $RELEASE_FILES --title "$VERSION" --generate-notes --verify-tag --draft
+  fi
+}
+
 confirm() {  # confirm <question> - always asks; anything but y/yes (or end of input) is a no
   printf '%s [y/N] ' "$1"
   read -r answer || answer=""
@@ -219,14 +243,26 @@ main() {
       -st | --skip-test | --skip-tests) SKIP_TESTS=1 ;;
       --any-branch) die "--any-branch is no longer accepted: releases are made from '$RELEASE_BRANCH' only - git switch $RELEASE_BRANCH" ;;
       -y | --yes) die "$1 is no longer accepted: a release always asks for confirmation (use --build-only to build without asking)" ;;
-      --next) shift; NEXT="${1:-}" ;;
-      --notes-file) shift; NOTES_FILE="${1:-}" ;;
+      --next | --notes-file)
+        # a missing value must not fall back to the default silently (nor take the next option as the value)
+        case "${2:-}" in
+          "" | -*) die "$1 needs a value (see --help)" ;;
+        esac
+        if [ "$1" = "--next" ]; then NEXT="$2"; else NOTES_FILE="$2"; fi
+        shift ;;
       -h | --help) usage; exit 0 ;;
       -*) die "unknown option: $1 (see --help)" ;;
       *) [ -z "$VERSION" ] || die "more than one version given"; VERSION="$1" ;;
     esac
     shift
   done
+
+  # the notes file is named relative to where the script was started: make it absolute before the cd below, so the
+  # check, gh and the commands --no-publish prints all mean the same file
+  case "$NOTES_FILE" in
+    "" | /* | [A-Za-z]:[\\/]*) ;;
+    *) NOTES_FILE="$(pwd)/$NOTES_FILE" ;;
+  esac
 
   ROOT="$(cd "$(dirname "$0")/.." && pwd)" || exit 1
   cd "$ROOT" || exit 1
@@ -288,6 +324,9 @@ $(pom_versions)"
   is_release_version "$VERSION" || die "release version must look like 1.2.3 (got '$VERSION')"
   [ -n "$NEXT" ] || NEXT=$(next_snapshot "$VERSION")
   is_snapshot_version "$NEXT" || die "--next must look like 1.2.4-SNAPSHOT (got '$NEXT')"
+  # 1.2.3-SNAPSHOT after the release 1.2.3 (or anything lower) would let later builds pass for that release
+  [ "$(version_cmp "$(strip_snapshot "$NEXT")" "$VERSION")" -gt 0 ] \
+    || die "--next must be higher than the release version $VERSION (got '$NEXT')"
   if [ -n "$NOTES_FILE" ]; then [ -f "$NOTES_FILE" ] || die "notes file not found: $NOTES_FILE"; fi
 
   TAG="v$VERSION"
@@ -442,10 +481,12 @@ $(pom_versions)"
   fi
 
   RELEASE_FILES="$OUT/$INSTALL_ZIP $OUT/$LAUNCHER_JAR $OUT/$CONSOLE_JAR $OUT/$CONSOLE_JAR.sha256 $OUT/$LIB_JAR $OUT/$LIB_POM $OUT/SHA256SUMS"
+  # notes_shown: the notes option as the printed commands spell it (quoted: the path may hold spaces). The gh call
+  # itself passes "$NOTES_FILE" as one argument (gh_release_create).
   if [ -n "$NOTES_FILE" ]; then
-    notes_args="--notes-file $NOTES_FILE"
+    notes_shown="--notes-file $(sh_quote "$NOTES_FILE")"
   else
-    notes_args="--generate-notes"
+    notes_shown="--generate-notes"
   fi
   PR_BODY="Release $VERSION ($TAG). Merge this pull request with \"Create a merge commit\" - not squash or rebase: the tag $TAG points at a commit of this branch and has to stay reachable from $BRANCH.
 
@@ -455,14 +496,14 @@ After merging, publish the draft release: $GH release edit $TAG --draft=false"
     info "not publishing (--no-publish). To finish by hand:"
     if [ "$VIA_PR" -eq 1 ]; then
       echo "  git push origin $RBRANCH && git push origin $TAG"
-      echo "  $GH release create $TAG $RELEASE_FILES --title $VERSION --generate-notes --verify-tag --draft"
+      echo "  $GH release create $TAG $RELEASE_FILES --title $VERSION $notes_shown --verify-tag --draft"
       echo "  $GH pr create --base $BRANCH --head $RBRANCH --title \"release: $TAG\" --body \"Merge with 'Create a merge commit' (not squash/rebase) so $TAG stays reachable from $BRANCH\""
       echo "  (merge the pull request with 'Create a merge commit', then publish the draft:)"
       echo "  $GH release edit $TAG --draft=false"
       git checkout -q "$BRANCH" || info "could not switch back to '$BRANCH' - run: git checkout $BRANCH"
     else
       echo "  git push origin $BRANCH && git push origin $TAG"
-      echo "  $GH release create $TAG $RELEASE_FILES --title $VERSION --generate-notes --verify-tag --draft"
+      echo "  $GH release create $TAG $RELEASE_FILES --title $VERSION $notes_shown --verify-tag --draft"
       echo "  $GH release edit $TAG --draft=false"
       echo "  (or upload the seven files from $OUT/ on the release page of tag $TAG)"
       echo "  ('$BRANCH' only accepts pull requests? run the whole script with --pr instead, or:"
@@ -479,10 +520,8 @@ After merging, publish the draft release: $GH release edit $TAG --draft=false"
     git push origin "$BRANCH" || die "pushing the branch failed. The release is committed and tagged locally. If '$BRANCH' only accepts pull requests (a protected branch): git branch $RBRANCH && git push origin $RBRANCH $TAG, open a pull request into $BRANCH and merge it with 'Create a merge commit' (not squash/rebase), then create the release (see --no-publish output) - or start over with --pr. Otherwise fix the push, then: git push origin $BRANCH && git push origin $TAG && create the release"
     git push origin "$TAG" || die "pushing the tag failed. Retry: git push origin $TAG, then create the release (files are in $OUT/)"
   fi
-  # shellcheck disable=SC2086
-  "$GH" release create "$TAG" $RELEASE_FILES \
-    --title "$VERSION" $notes_args --verify-tag --draft \
-    || die "creating the draft release failed. The branch and tag are pushed; retry: $GH release create $TAG $RELEASE_FILES --title $VERSION $notes_args --verify-tag --draft"
+  gh_release_create \
+    || die "creating the draft release failed. The branch and tag are pushed; retry: $GH release create $TAG $RELEASE_FILES --title $VERSION $notes_shown --verify-tag --draft"
   if [ "$VIA_PR" -eq 1 ]; then
     # the release stays a DRAFT until the pull request is merged: the tag is only part of '$BRANCH' after a merge commit
     "$GH" pr create --base "$BRANCH" --head "$RBRANCH" --title "release: $TAG" --body "$PR_BODY" \
