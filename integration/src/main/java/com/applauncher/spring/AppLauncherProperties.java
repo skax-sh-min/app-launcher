@@ -28,9 +28,39 @@ public class AppLauncherProperties {
     private long shutdownDelayMillis = 300;
     /** 자동 등록 — 런처 밖에서 실행됐을 때 같은 PC(또는 서브넷)의 런처에 스스로 등록한다(DESIGN §9.6). */
     private final Register register = new Register();
+    /** 생명주기 알림 — 앱이 스스로 끝날 때 런처에 종료를 미리 알린다(DESIGN §9.8). */
+    private final Lifecycle lifecycle = new Lifecycle();
 
     public Register getRegister() {
         return register;
+    }
+
+    public Lifecycle getLifecycle() {
+        return lifecycle;
+    }
+
+    /** {@code app-launcher.lifecycle.*} — 비면 환경변수 {@code APP_LAUNCHER_LIFECYCLE}, 그것도 없으면 켜짐. */
+    public static class Lifecycle {
+        /** 종료 예고·생존 알림을 보낼지. 비면 APP_LAUNCHER_LIFECYCLE, 그것도 없으면 true. */
+        private Boolean enabled;
+        /** 생존 알림 간격(±20%) — 0 이면 보내지 않는다. */
+        private java.time.Duration aliveInterval = com.applauncher.client.LauncherLifecycle.DEFAULT_ALIVE_INTERVAL;
+
+        public java.time.Duration getAliveInterval() {
+            return aliveInterval;
+        }
+
+        public void setAliveInterval(java.time.Duration aliveInterval) {
+            this.aliveInterval = aliveInterval;
+        }
+
+        public Boolean getEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(Boolean enabled) {
+            this.enabled = enabled;
+        }
     }
 
     /**
@@ -55,8 +85,10 @@ public class AppLauncherProperties {
         private String githubAsset = "";
         /** manual | auto. 비면 APP_LAUNCHER_UPDATE_APPLY, 그것도 없으면 manual. */
         private String updateApply = "";
-        /** 런처를 못 찾았을 때 다시 묻는 간격. */
+        /** 런처를 못 찾았을 때 다시 묻는 첫 간격 — 다시 할 때마다 두 배. */
         private java.time.Duration retryInterval = java.time.Duration.ofMinutes(1);
+        /** 등록 요청의 최대 횟수(처음 요청 포함). 다 실패하면 그만둔다 — 기본 5(1·2·4·8분 간격, 약 15분). */
+        private int retryAttempts = com.applauncher.client.RegistrationSettings.DEFAULT_RETRY_ATTEMPTS;
 
         public Boolean getEnabled() {
             return enabled;
@@ -128,6 +160,14 @@ public class AppLauncherProperties {
 
         public void setRetryInterval(java.time.Duration retryInterval) {
             this.retryInterval = retryInterval;
+        }
+
+        public int getRetryAttempts() {
+            return retryAttempts;
+        }
+
+        public void setRetryAttempts(int retryAttempts) {
+            this.retryAttempts = retryAttempts;
         }
     }
 

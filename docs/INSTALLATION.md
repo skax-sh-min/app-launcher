@@ -280,7 +280,11 @@ Linux/macOS:
 [DESIGN.md §9.6](DESIGN.md)에 있다.
 
 - 감지는 따로 하지 않는다. 앱이 준비되면(웹 서버가 열린 뒤) 런처에 등록 요청을 보내고, 연결이 안 되면 런처가 없는
-  것으로 보고 1분마다 다시 보낸다. PC가 켜질 때 앱이 런처보다 먼저 떠도 런처가 뜨면 등록된다.
+  것으로 보고 1·2·4·8분 뒤 다시 보낸다(처음 요청 포함 5회, 약 15분). PC가 켜질 때 앱이 런처보다 먼저 떠도 그 안에 런처가
+  뜨면 등록된다. 5회째도 실패하면 그만두고 앱은 런처 없이 그대로 돈다 — 그 뒤에 뜬 런처에 등록하려면 앱을 다시 시작한다.
+  더 오래 기다려야 하는 PC 는 `app-launcher.register.retry-interval`(첫 간격)·`retry-attempts`(횟수)를 늘린다.
+  앱의 관리 화면에 [런처 접속] 버튼이 있으면(앱이 연동 라이브러리의 `LauncherConnection` 으로 만든다) 재시작 대신 그 버튼을 누른다 —
+  거절된 등록도 원인을 고친 뒤 그 버튼으로 다시 보낸다.
 - 런처가 띄운 앱(`LAUNCHER_APP_TOKEN` 환경변수가 있는 앱)은 이미 등록돼 있으므로 요청하지 않는다.
 - 한 번 등록된 앱은 다시 만들지 않는다. 같은 앱이 다시 실행되면 "다시 알림"으로 그 프로세스에 다시 붙는다.
 
@@ -292,7 +296,7 @@ Linux/macOS:
 |---|---|---|
 | 상태 확인 주기 | `health.interval`(기본 10초) | `monitor.interval`(기본 10분, 런처 전체 설정) |
 | 죽었을 때 | 런처가 다시 띄운다(크래시 한도까지) | **다시 띄우지 않고 감시를 멈춘다**(`OFFLINE`) |
-| 다시 감시 | — | 앱이 다시 실행되어 등록 요청을 보내거나, 관리자가 `--ctl start <id>` |
+| 다시 감시 | — | 앱이 다시 실행되어 등록 요청을 보내거나, 살아 있던 앱이 다시 답하게 되어 생존 알림(5분마다)을 보내거나, 관리자가 `--ctl start <id>` |
 | 런처 기동 때 | `start.on-launcher-start`(기본 true) | 띄우지 않는다(`start.on-launcher-start=false`) |
 
 - "죽음"은 프로세스 종료(같은 PC 앱은 바로 안다), 연속 `monitor.failure-threshold`(3)회 무응답, 시작 대기 시간 초과다.
@@ -325,7 +329,7 @@ Linux/macOS:
    | `APP_LAUNCHER_UPDATE_APPLY` | `manual` | `auto` 면 새 버전을 찾으면 바로 적용한다(승인 뒤) |
 
    같은 값을 앱 설정 `app-launcher.register.*`(`host`, `port`, `enabled`, `env`, `health-url`, `github-repo`, `github-asset`,
-   `update-apply`, `retry-interval`)으로 적어도 된다. 앱 설정이 환경변수보다 이긴다.
+   `update-apply`, `retry-interval`, `retry-attempts`)으로 적어도 된다. 앱 설정이 환경변수보다 이긴다.
 3. 등록을 확인한다. 런처는 `apps/<id>.properties` 를 만들고 그 프로세스에 붙는다. 상태 목록에서 승인 전 앱은 `*` 로 보인다.
 
    ```powershell
@@ -430,20 +434,32 @@ Linux/macOS:
   `OFFLINE`. 앱이 다시 실행되면 다시 알림으로 감시가 돌아온다.
 - 같은 PC 의 앱이 `APP_LAUNCHER_HOST` 에 런처 PC 의 LAN IP(= 자기 PC 의 IP)를 적으면 같은 PC 앱으로 등록된다.
 
-### 7.4 자동 등록 끄기와 등록 해제
+### 7.4 사람이 쓴 설정의 앱을 손으로 먼저 띄웠을 때
+
+런처가 띄울 앱(사람이 쓴 `apps/<id>.properties`)을 런처보다 먼저 손으로 실행했어도 두 개가 뜨지 않는다.
+
+- 런처는 앱을 띄우기 직전에 `health.url` 을 한 번 묻는다. 이미 200 으로 답하면 띄우지 않고 `offline`
+  ("already answering on health.url")으로 둔다. `--ctl start <id>` 는 `409 already-answering` 이다.
+- 그 앱이 연동 라이브러리를 넣었으면 등록 요청을 보내고, 런처가 띄울 jar 와 같은 jar 로 실행했다면 런처가 그 프로세스에 붙는다
+  (`adopted`). 그 뒤로는 설정대로 감시한다 — 죽으면 런처가 다시 띄운다.
+- 연동 라이브러리가 없는 앱은 런처가 그 프로세스를 감시하지 않는다. 손으로 띄운 프로세스를 끝낸 뒤 `--ctl start <id>` 로 런처가
+  띄우게 한다.
+- 크래시 뒤 재시작은 이 확인을 하지 않는다.
+
+### 7.5 자동 등록 끄기와 등록 해제
 
 - 런처에서 전부 끄기: `register.enabled=false` → 모든 등록 요청이 `403 register-disabled`. 다른 PC 만 끄기: `register.remote=false`(기본).
 - 앱에서 끄기: `APP_LAUNCHER_REGISTER=false` 또는 `app-launcher.register.enabled=false`.
 - 등록 해제: 앱을 멈추고 `apps/<id>.properties` 를 지운 뒤 런처를 재시작한다. 앱이 다시 실행되면 또 등록되므로, 계속 빼 두려면 파일을
   지우지 말고 `enabled=false` 로 바꾼다(그러면 등록 요청에 `known` 으로만 답하고 감시하지 않는다).
 
-### 7.5 등록이 안 될 때
+### 7.6 등록이 안 될 때
 
 앱 로그의 `[app-launcher]` 줄에 런처의 답이 남는다.
 
 | 답 | 뜻 · 할 일 |
 |---|---|
-| `no launcher at http://…` | 런처에 연결이 안 된다 — 런처 실행 여부, `APP_LAUNCHER_HOST`/`PORT`, 방화벽, `api.bind` 확인. 1분마다 다시 시도한다 |
+| `no launcher at http://…` | 런처에 연결이 안 된다 — 런처 실행 여부, `APP_LAUNCHER_HOST`/`PORT`, 방화벽, `api.bind` 확인. 1·2·4·8분 뒤 다시 시도하고 5회째에 그만둔다 |
 | `not registering: …` | 앱 쪽에서 등록하지 않을 사유(꺼짐, id 없음, `java -jar` 아님, 서브넷 밖 주소 등) |
 | `403 register-disabled` / `remote-disabled` | 런처의 `register.enabled` / `register.remote` 가 꺼져 있다 |
 | `403 not-local` | 요청이 런처 PC 의 서브넷 밖에서 왔다 |
@@ -454,7 +470,7 @@ Linux/macOS:
 | `409 config-error` | 런처의 그 앱 설정 파일이 잘못됐다 — `--validate` |
 | `429 too-many-registrations` | 1분에 새 등록 5개 상한 — 잠시 뒤 자동으로 다시 시도한다 |
 | `400 bad-request` | 보낸 값이 설정 파일로 옮겨지지 않는다(큰따옴표가 든 인자, `${` 가 든 값 등) — 메시지에 항목이 있다 |
-| `200 known` | 사람이 쓴 설정이거나 `enabled=false` 인 앱 — 런처 밖에서 그대로 돈다 |
+| `200 known` | `enabled=false` 이거나, 사람이 쓴 설정과 다른 jar 로 실행한 앱 — 런처 밖에서 그대로 돈다 |
 
 ## 8. OS 서비스 등록
 

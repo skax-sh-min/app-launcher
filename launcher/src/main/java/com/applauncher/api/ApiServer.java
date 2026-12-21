@@ -80,6 +80,10 @@ public final class ApiServer {
                 return;
             }
             String appId = seg.size() >= 2 && seg.get(0).equals("apps") ? seg.get(1) : null;
+            if (seg.size() == 3 && appId != null && seg.get(2).equals("lifecycle")) {
+                lifecycle(ex, method, appId, token);   // 앱 자신의 알림 — 그 앱의 토큰만(DESIGN §9.8)
+                return;
+            }
             Caller caller = Tokens.equal(adminToken, token) ? Caller.ADMIN
                     : appId != null && manager.appTokenValid(appId, token) ? Caller.APP : Caller.NONE;
             if (caller == Caller.NONE) {
@@ -278,7 +282,7 @@ public final class ApiServer {
         mon.put("updateCheck", st.monitor().updateCheck());
         m.put("monitor", mon);
         m.put("timeZone", st.timeZone().getId());
-        m.put("features", List.of("config-api"));
+        m.put("features", List.of("config-api", "lifecycle"));
         return m;
     }
 
@@ -360,6 +364,49 @@ public final class ApiServer {
         String seen = "http://" + (host.contains(":") ? "[" + host + "]" : host) + ":" + local.getPort();
         OpResult r = manager.register(body, from, seen);
         send(ex, r.status(), r.body());
+    }
+
+    /** 생명주기 알림 본문의 상한. */
+    static final int MAX_LIFECYCLE_BYTES = 4 * 1024;
+
+    /**
+     * {@code POST /apps/{id}/lifecycle} — 앱이 자기 생명주기를 알린다(DESIGN §9.8). 그 앱의 앱 토큰만 받는다(앱용 API 를 쓰지 않는 앱의 토큰,
+     * 원격 앱의 조회 전용 토큰 포함). 관리자 토큰은 받지 않는다 — 앱이 보내는 알림이다.
+     */
+    private void lifecycle(HttpExchange ex, String method, String id, String token) throws IOException {
+        if (Tokens.equal(adminToken, token)) {
+            send(ex, 403, Map.of("code", "forbidden", "message", "lifecycle notices come from the app itself - use its app token"));
+            return;
+        }
+        if (!manager.lifecycleTokenValid(id, token)) {
+            send(ex, 401, Map.of("code", "unauthorized", "message", "missing or wrong bearer token"));
+            return;
+        }
+        if (!method.equals("POST")) {
+            send(ex, 405, Map.of("code", "method-not-allowed", "message", "POST /apps/{id}/lifecycle"));
+            return;
+        }
+        String type = ex.getRequestHeaders().getFirst("Content-Type");
+        if (type == null || !type.strip().toLowerCase(java.util.Locale.ROOT).startsWith("application/json")) {
+            send(ex, 415, Map.of("code", "unsupported-media-type", "message", "Content-Type must be application/json"));
+            return;
+        }
+        byte[] raw;
+        try (InputStream in = ex.getRequestBody()) {
+            raw = in.readNBytes(MAX_LIFECYCLE_BYTES + 1);
+        }
+        if (raw.length > MAX_LIFECYCLE_BYTES) {
+            send(ex, 413, Map.of("code", "too-large", "message", "the notice is larger than " + MAX_LIFECYCLE_BYTES + " bytes"));
+            return;
+        }
+        Map<String, Object> body;
+        try {
+            body = Json.parseObject(new String(raw, StandardCharsets.UTF_8));
+        } catch (Json.JsonException e) {
+            send(ex, 400, Map.of("code", "bad-request", "message", "the body is not a JSON object"));
+            return;
+        }
+        op(ex, () -> manager.lifecycle(id, body));
     }
 
     private void op(HttpExchange ex, Supplier<OpResult> action) throws IOException {

@@ -61,8 +61,10 @@
 | `--no-publish` | 커밋·태그까지 로컬에서만 하고, 푸시·게시 명령은 출력만 합니다 |
 | `--pr` | `main` 이 PR 만 받을 때 — 릴리즈 브랜치로 PR 을 열고 릴리즈는 초안으로 둡니다 |
 | `-st`, `--skip-test` | 테스트를 건너뜁니다(`-DskipTests`). `--skip-tests` 도 받습니다 |
-| `--next X.Y.Z-SNAPSHOT` | 릴리즈 뒤 이어 갈 개발 버전. 기본은 patch + 1 |
-| `--notes-file F` | 릴리즈 노트를 파일 F 에서 읽습니다. 기본은 GitHub 가 병합된 작업으로 만듭니다 |
+| `--next X.Y.Z-SNAPSHOT` | 릴리즈 뒤 이어 갈 개발 버전. 릴리즈 버전보다 높아야 합니다. 기본은 patch + 1 |
+| `--notes-file F` | 릴리즈 노트를 파일 F 에서 읽습니다(상대 경로는 실행한 폴더 기준). `--no-publish` 가 출력하는 명령에도 들어갑니다. 기본은 GitHub 가 병합된 작업으로 만듭니다 |
+
+`--next`·`--notes-file` 은 값이 꼭 있어야 합니다 — 값 없이 주면(맨 끝에 두거나 바로 다른 옵션이 오면) 아무것도 바꾸지 않고 멈춥니다.
 | `-h`, `--help` | 사용법 — 스크립트 머리말 전체가 나옵니다 |
 
 환경변수 `RELEASE_MVN`·`RELEASE_GH`(명령 이름이나 경로)로 바꿀 수 있고, Windows 에서는 `RELEASE_BASH` 로 쓸 bash 를 정할 수 있습니다. Maven 은 `RELEASE_MVN` → 프로젝트의 `./mvnw` → `PATH` 의 `mvn` 순으로 고르고, Java 21 이상이어야 합니다.

@@ -4,8 +4,8 @@ REM offset while decoding it, and DBCS characters make that offset drift so
 REM comment fragments get executed as commands.
 REM
 REM Builds, verifies and publishes an app-launcher release (the launcher install
-REM zip and jar, the app integration library jar and pom, SHA256SUMS) from this
-REM machine. All the logic lives in release.sh next to this file (read its header
+REM zip and jar, the web console jar and its .sha256, the app integration library
+REM jar and pom, SHA256SUMS) from this machine. All the logic lives in release.sh next to this file (read its header
 REM for the steps and the options); this wrapper only finds Git for Windows' bash
 REM and runs it, so the Windows and Linux/macOS releases are the same code.
 REM
@@ -15,7 +15,13 @@ REM                                              (-st / --skip-test adds -DskipT
 REM   release.cmd --no-publish           commit and tag locally; print the push / gh commands
 REM   release.cmd --pr                   main only accepts pull requests: push a release
 REM                                              branch + the tag, open the PR, keep the release a draft
+REM   release.cmd --next 0.3.0-SNAPSHOT  continue with 0.3.0-SNAPSHOT (must be
+REM                                              higher than the release version)
+REM   release.cmd --notes-file notes.md  release notes from notes.md (relative to
+REM                                              the current folder)
 REM   release.cmd --help
+REM
+REM --next and --notes-file need their value; without one the script stops.
 REM
 REM Every run, --build-only included, stops at once unless the current branch is
 REM main and nothing is uncommitted (no modified, staged or untracked files, no
@@ -29,7 +35,7 @@ REM
 REM Needs Git for Windows (it ships bash.exe). WSL's C:\Windows\System32\bash.exe
 REM is NOT used: it cannot read Windows paths. To use another bash, set RELEASE_BASH.
 REM Publishing also needs the GitHub CLI (winget install GitHub.cli, then gh auth login);
-REM without it use --no-publish and upload the five files from target\release\ by hand.
+REM without it use --no-publish and upload the seven files from target\release\ by hand.
 REM
 REM No parenthesized blocks around the paths below on purpose: a path such as
 REM "C:\Program Files (x86)\Git\bin\bash.exe" would end the block at its ")".

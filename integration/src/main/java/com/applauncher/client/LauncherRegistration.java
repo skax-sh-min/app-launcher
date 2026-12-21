@@ -26,7 +26,8 @@ import java.util.logging.Logger;
 
 /**
  * 자동 등록 — 런처 밖에서 실행된 앱이 같은 PC(또는 같은 서브넷의 PC)의 런처에 스스로 등록한다(DESIGN §9.6). 감지는 따로 하지 않는다: 등록 요청에
- * 연결이 안 되면 런처가 없는 것이고, {@link RegistrationSettings#retryInterval()} 마다 다시 한다(PC 가 켜질 때 앱이 런처보다 먼저 뜰 수 있다).
+ * 연결이 안 되면 런처가 없는 것이고, 간격을 두 배씩 늘리며 다시 하다가({@link RegistrationSettings#retryDelays()} — 기본 1·2·4·8분) 그만둔다
+ * (PC 가 켜질 때 앱이 런처보다 먼저 뜰 수 있지만, 런처 없이 실행되는 앱도 있다).
  *
  * <ul>
  *   <li>런처가 같은 PC 면 {@code java -jar <jar 하나>} 로 실행됐을 때만 등록한다 — 런처는 그렇게만 다시 띄울 수 있다. pid · jar · java ·
@@ -174,56 +175,15 @@ public final class LauncherRegistration {
     }
 
     /**
-     * 백그라운드(데몬 스레드)에서 등록한다 — 런처가 없거나(연결 안 됨) 잠시 받을 수 없으면(429 · 5xx) 간격을 두고 다시 하고, 답을 받으면
-     * {@code onAnswer} 를 한 번 부르고 끝난다. 등록하지 않을 사유가 있으면 로그만 남기고 null.
+     * 백그라운드(데몬 스레드)에서 등록한다 — 런처가 없거나(연결 안 됨) 잠시 받을 수 없으면(429 · 5xx) 간격을 늘리며 정해진 횟수까지 다시 하고,
+     * 답을 받으면 {@code onAnswer} 를 한 번 부르고 끝난다. 끝내 답이 없으면 부르지 않고 끝난다. 등록하지 않을 사유가 있으면 로그만 남기고 null.
+     * 진행 상태와 [런처 접속](지금 다시)이 필요하면 {@link LauncherConnection#begin} 을 쓴다.
      */
     public Thread start(Consumer<Result> onAnswer) {
-        String skip = skipReason();
-        if (skip != null) {
-            LOG.log(Level.INFO, "[app-launcher] not registering with a launcher: {0}", skip);
-            return null;
-        }
-        Thread t = new Thread(() -> loop(onAnswer), "app-launcher-register");
-        t.setDaemon(true);
-        t.start();
-        return t;
+        return new LauncherConnection().begin(this, onAnswer);
     }
 
-    private void loop(Consumer<Result> onAnswer) {
-        boolean missingLogged = false;
-        while (!Thread.currentThread().isInterrupted()) {
-            try {
-                Result r = registerOnce();
-                if (r.status() == 429 || r.status() / 100 == 5) {
-                    LOG.log(Level.INFO, "[app-launcher] the launcher cannot take the registration now ({0}) - trying again", r.message());
-                } else {
-                    log(r);
-                    onAnswer.accept(r);
-                    return;
-                }
-            } catch (IOException e) {
-                if (!missingLogged) {
-                    LOG.log(Level.INFO, "[app-launcher] no launcher at {0} ({1}) - trying again every {2}s",
-                            new Object[] {launcherUrl(), e.getClass().getSimpleName(), settings.retryInterval().toSeconds()});
-                    missingLogged = true;
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
-            } catch (RuntimeException e) {
-                LOG.log(Level.WARNING, "[app-launcher] registration failed: {0}", e.toString());
-                return;
-            }
-            try {
-                Thread.sleep(settings.retryInterval().toMillis());
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
-            }
-        }
-    }
-
-    private void log(Result r) {
+    void log(Result r) {
         if (r.accepted()) {
             String state = r.remote() ? "watched by the launcher on " + settings.host() + " (it can ask this app to shut down)"
                     : Boolean.FALSE.equals(r.approved()) ? "watched; the launcher starts it only after: launcher --ctl approve " + r.appId()
