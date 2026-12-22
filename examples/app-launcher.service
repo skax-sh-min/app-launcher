@@ -1,15 +1,20 @@
-# systemd unit — copy to /etc/systemd/system/app-launcher.service
+# systemd unit - copy to /etc/systemd/system/app-launcher.service (docs/INSTALLATION.md section 2.1)
+# launcher.sh runs the newest app-launcher-<version>.jar in the folder, so an upgrade does not change this file.
 [Unit]
 Description=app-launcher
+Wants=network-online.target
 After=network-online.target
 
 [Service]
 User=applauncher
 WorkingDirectory=/opt/app-launcher
-ExecStart=/usr/bin/java -jar /opt/app-launcher/app-launcher.jar --run --home /opt/app-launcher
+ExecStart=/opt/app-launcher/launcher.sh --run
 Restart=on-failure
-# Only the launcher is stopped with the service; apps are separate processes (DESIGN §5.4, §9.4)
+RestartSec=10
+# Only the launcher is stopped with the service; apps are separate processes (DESIGN 5.4, 9.4)
 KillMode=process
+# Java exits with 143 on SIGTERM; without this every normal stop is shown as failed
+SuccessExitStatus=143
 
 [Install]
 WantedBy=multi-user.target

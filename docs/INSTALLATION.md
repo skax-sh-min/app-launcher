@@ -1,12 +1,12 @@
 # app-launcher 설치·운영 가이드
 
-Windows 또는 Linux에서 `app-launcher`를 설치하고, 앱을 등록해 서비스로 운영하는 절차다.
+Ubuntu·라즈베리파이OS, macOS, Windows에서 `app-launcher`를 설치하고, 앱을 등록해 서비스로 운영하는 절차다.
 런처 설정 전체는 [DESIGN.md](DESIGN.md)를, 타깃 앱 연동은
 [TARGET-APP-API.md](TARGET-APP-API.md)와 [JAVA-APP-INTEGRATION.md](JAVA-APP-INTEGRATION.md)를 참고한다.
 
 ## 1. 준비 사항
 
-- 런처 실행 호스트에 Java 21 이상을 설치한다.
+- 런처 실행 호스트에 Java 21 이상을 설치한다. OS별 설치 명령은 [2절](#2-os별-설치)에 있다.
 - 앱을 등록하고 업데이트할 때 런처 서비스 계정이 앱의 jar·설정·데이터 경로에 접근할 수 있어야 한다.
 - 관리 API는 기본적으로 `127.0.0.1:7070`에서만 열린다. 원격으로 노출하지 않는 것을 권장한다. 다른 PC에서 앱 상태를 보고
   다루려면 관리 API 대신 [웹 관리 화면](#10-웹-관리-화면-콘솔)을 연다.
@@ -19,68 +19,454 @@ java -version
 
 서비스 계정에서 실행할 때도 동일한 Java 21 이상이 `PATH` 또는 `JAVA_HOME`으로 확인되어야 한다.
 
-## 2. 런처 파일 설치
+## 2. OS별 설치
 
-### 설치 ZIP 사용 (권장)
+처음부터 서비스 등록까지 OS마다 한 절로 적었다. 자기 OS의 절만 위에서부터 차례로 따라 하면 된다.
 
-배포된 설치 ZIP(또는 소스에서 빌드한 `dist/target/app-launcher-<버전>-install.zip`)을 원하는 설치
-디렉터리에 푼다. ZIP에는 `launcher.cmd`, `launcher.sh`, `app-launcher-<버전>.jar`와 웹 관리 화면
-`console/versions/<버전>/app-launcher-console-<버전>.jar`가 들어 있다. Windows와 Linux/macOS에서
-각 파일의 실행 스크립트를 사용한다.
+| OS | 절 | 설치 폴더(예) | 서비스 |
+|---|---|---|---|
+| Ubuntu 22.04 · 24.04 · 26.04, 라즈베리파이OS | [2.1](#21-ubuntu--라즈베리파이os) | `/opt/app-launcher` | systemd, 전용 계정 `applauncher` |
+| macOS (Apple Silicon — M5 등) | [2.2](#22-macos-apple-silicon) | `~/app-launcher` | launchd LaunchAgent, 로그인한 사용자 |
+| Windows 10 · 11 (CMD) | [2.3](#23-windows-cmd) | `C:\services\app-launcher` | WinSW, LocalSystem |
 
-```text
-Windows: C:\services\app-launcher\
-Linux:   /opt/app-launcher/
-```
+- **받는 파일은 하나다.** [GitHub 릴리즈](https://github.com/skax-sh-min/app-launcher/releases)의
+  `app-launcher-<버전>-install.zip`에 런처 jar, `launcher.cmd`, `launcher.sh`, 웹 관리 화면이 모두 들어 있고, 모든 OS와 CPU(x64·ARM)가
+  같은 파일을 쓴다. 아래 예는 `0.2.0`이다 — 새 버전이면 버전 숫자만 바꾼다.
+- **서비스를 멈출 때 앱이 어떻게 되는지는 OS마다 다르다.** [8절](#8-os-서비스-등록)의 표를 먼저 보고 정한다.
 
-압축을 푼 뒤 설치 디렉터리에서 기본 구조를 만든다.
+### 2.1 Ubuntu · 라즈베리파이OS
 
-```powershell
-.\launcher.cmd --install
-```
+두 OS는 Java 설치(1단계)만 다르고 나머지는 같다. 라즈베리파이는 64비트 OS를 권장한다(`uname -m`이 `aarch64`).
 
-Linux/macOS:
+**1) Java 21과 도구 설치**
+
+OS 버전을 확인한다.
 
 ```sh
+grep PRETTY_NAME /etc/os-release
+```
+
+| OS | Java 21 패키지 |
+|---|---|
+| Ubuntu 22.04 · 24.04 · 26.04 | 기본 저장소의 `openjdk-21-jre-headless` |
+| 라즈베리파이OS — Debian 13 (trixie) 기반, 현재 버전 | 기본 저장소의 `openjdk-21-jre-headless` |
+| 라즈베리파이OS — Debian 12 (bookworm) 기반, 64비트 | 기본 저장소에는 17까지만 있다 → 아래 Temurin 저장소 |
+| 라즈베리파이OS — Debian 12 (bookworm) 기반, 32비트 (Legacy) | 두 저장소 모두에 없다 → 현재 버전의 라즈베리파이OS(64비트 권장)로 새로 설치한다 |
+
+Ubuntu와 trixie 기반 라즈베리파이OS:
+
+```sh
+sudo apt update
+sudo apt install -y openjdk-21-jre-headless curl unzip
+```
+
+bookworm 기반 64비트 라즈베리파이OS는 Eclipse Temurin 저장소를 더해서 설치한다.
+
+```sh
+sudo apt update
+sudo apt install -y wget gpg curl unzip
+wget -qO - https://packages.adoptium.net/artifactory/api/gpg/key/public | gpg --dearmor | sudo tee /etc/apt/trusted.gpg.d/adoptium.gpg > /dev/null
+echo "deb https://packages.adoptium.net/artifactory/deb bookworm main" | sudo tee /etc/apt/sources.list.d/adoptium.list
+sudo apt update
+sudo apt install -y temurin-21-jre
+```
+
+버전이 21 이상인지 확인한다. 다른 버전이 나오면 `sudo update-alternatives --config java`로 21을 고른다.
+
+```sh
+java -version
+```
+
+**2) 내려받기와 체크섬 확인**
+
+```sh
+VER=0.2.0
+cd /tmp
+curl -fLO https://github.com/skax-sh-min/app-launcher/releases/download/v$VER/app-launcher-$VER-install.zip
+curl -fLO https://github.com/skax-sh-min/app-launcher/releases/download/v$VER/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+`app-launcher-0.2.0-install.zip: OK`가 나와야 한다.
+
+**3) 전용 계정을 만들고 설치 폴더에 풀기**
+
+```sh
+sudo useradd --system --user-group --home-dir /opt/app-launcher --shell /usr/sbin/nologin applauncher
+sudo mkdir -p /opt/app-launcher
+sudo unzip /tmp/app-launcher-$VER-install.zip -d /opt/app-launcher
+sudo chown -R applauncher:applauncher /opt/app-launcher
+sudo chmod 750 /opt/app-launcher
+```
+
+**4) 기본 구조 만들기와 설정 검사**
+
+폴더를 `applauncher`만 쓰게 했으므로, 앞으로 런처 명령은 모두 `sudo -u applauncher`로 실행한다.
+
+```sh
+sudo -u applauncher /opt/app-launcher/launcher.sh --install
+sudo -u applauncher /opt/app-launcher/launcher.sh --validate
+```
+
+`launcher.properties: ok`와 `ok      console`이 보이면 된다. 메모리가 작은 라즈베리파이에서 웹 관리 화면이 필요 없으면
+`/opt/app-launcher/apps/console.properties`에 `enabled=false`를 더한다(콘솔은 힙을 최대 256MB 쓴다).
+
+**5) systemd 서비스 등록**
+
+`launcher.sh`를 실행하므로 런처를 업그레이드해도 유닛 파일은 고치지 않는다. 아래를 통째로 붙여 넣는다.
+
+```sh
+sudo tee /etc/systemd/system/app-launcher.service > /dev/null <<'UNIT'
+[Unit]
+Description=app-launcher
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=applauncher
+WorkingDirectory=/opt/app-launcher
+ExecStart=/opt/app-launcher/launcher.sh --run
+Restart=on-failure
+RestartSec=10
+# 런처만 멈추고 앱은 그대로 둔다
+KillMode=process
+# Java 는 정상으로 멈춰도 143 으로 끝난다. 없으면 중지할 때마다 failed 로 보인다
+SuccessExitStatus=143
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+sudo systemctl daemon-reload
+sudo systemctl enable --now app-launcher
+```
+
+**6) 확인**
+
+```sh
+systemctl status app-launcher --no-pager
+sudo -u applauncher /opt/app-launcher/launcher.sh --ctl status
+```
+
+`console`이 `running`이면 끝이다. 뜨는 데 몇 초 걸리고 라즈베리파이에서는 더 걸린다. 문제가 있으면 로그를 본다.
+
+```sh
+sudo journalctl -u app-launcher -n 50 --no-pager
+```
+
+웹 관리 화면은 처음에 그 PC에서만 열린다(`http://127.0.0.1:7080/`). 모니터가 없는 서버나 라즈베리파이라면 **내 PC에서** SSH 터널을 열고
+내 PC의 브라우저로 같은 주소를 연다. 이렇게 열면 런처 PC에서 연 것과 같은 권한이다.
+
+```sh
+ssh -L 7080:127.0.0.1:7080 사용자@서버주소
+```
+
+같은 서브넷에 계속 열어 두려면 [10.1](#101-설치)을, 앱 등록은 [4절](#4-앱-등록)을 본다. 등록할 앱의 폴더도 `applauncher`가 읽고 쓸 수 있어야 한다.
+
+**업그레이드** — 새 런처 jar를 폴더에 넣고 다시 시작한다. 버전이 가장 높은 jar가 실행되고, 돌던 앱은 그대로 이어진다.
+
+```sh
+VER=새버전
+cd /tmp
+curl -fLO https://github.com/skax-sh-min/app-launcher/releases/download/v$VER/app-launcher-$VER.jar
+sudo install -o applauncher -g applauncher -m 644 app-launcher-$VER.jar /opt/app-launcher/
+sudo systemctl restart app-launcher
+```
+
+**제거** — 앱을 먼저 멈춘다. 마지막 두 줄은 앱 설정과, 설치 폴더 안에 둔 앱·데이터까지 지우므로 필요한 것을 옮긴 뒤 실행한다.
+
+```sh
+sudo -u applauncher /opt/app-launcher/launcher.sh --ctl stop --all
+sudo systemctl disable --now app-launcher
+sudo rm /etc/systemd/system/app-launcher.service
+sudo systemctl daemon-reload
+sudo rm -r /opt/app-launcher
+sudo userdel applauncher
+```
+
+### 2.2 macOS (Apple Silicon)
+
+macOS 27(Golden Gate)과 M5 등 Apple Silicon Mac 기준이다. 런처와 앱은 로그인한 사용자 권한으로 돈다. 명령은 **터미널** 앱에 입력한다.
+
+**1) Java 21 설치**
+
+[Homebrew](https://brew.sh)가 있으면 다음 한 줄이다. 설치 중에 Mac 로그인 암호를 묻는다.
+
+```sh
+brew install --cask temurin@21
+```
+
+Homebrew가 없으면 [Adoptium](https://adoptium.net/temurin/releases/?version=21&os=mac&arch=aarch64)에서 macOS **aarch64** `.pkg`를 받아 설치한다.
+`brew install openjdk@21`은 macOS가 바로 찾지 못하는 위치에 설치되므로 여기서는 쓰지 않는다.
+
+```sh
+/usr/libexec/java_home -v 21
+java -version
+```
+
+첫 줄이 `/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home`처럼 나와야 한다.
+
+**2) 내려받기와 체크섬 확인**
+
+```sh
+VER=0.2.0
+mkdir -p ~/app-launcher
+cd ~/app-launcher
+curl -fLO https://github.com/skax-sh-min/app-launcher/releases/download/v$VER/app-launcher-$VER-install.zip
+curl -fLO https://github.com/skax-sh-min/app-launcher/releases/download/v$VER/SHA256SUMS
+shasum -a 256 --check --ignore-missing SHA256SUMS
+```
+
+`app-launcher-0.2.0-install.zip: OK`가 나와야 한다.
+
+- 설치 폴더를 `문서`·`데스크탑`·`다운로드` 안에 두지 않는다. macOS가 백그라운드 프로그램의 접근을 막는 폴더다.
+- 브라우저로 받은 ZIP은 "확인되지 않은 개발자" 경고로 막힐 수 있다. 압축을 푼 뒤 격리 표시를 지운다:
+  `xattr -dr com.apple.quarantine ~/app-launcher`. 위처럼 `curl`로 받으면 필요 없다.
+
+**3) 풀고 기본 구조 만들기**
+
+```sh
+unzip app-launcher-$VER-install.zip
+rm app-launcher-$VER-install.zip SHA256SUMS
+chmod 700 ~/app-launcher
 ./launcher.sh --install
+./launcher.sh --validate
 ```
 
-`--install`은 기본 `launcher.properties`가 없을 때만 생성하고 `apps/`, `logs/` 디렉터리를
-만든다. ZIP에 든 웹 관리 화면을 앱 하나로 세운다 — `console/current.txt`(콘솔 버전)와
-`apps/console.properties`(이 PC에서만 열리는 초안, 10절). 기존 설정과 앱 파일은 덮어쓰지 않는다.
-`launcher.token`은 설치 시 만들지 않고 런처를 처음 실행할 때 생성한다.
+`launcher.properties: ok`와 `ok      console`이 보이면 된다.
 
-### 배포 jar만 사용
+**4) launchd 등록 (로그인하면 자동 시작)**
 
-배포된 `app-launcher-<버전>.jar`를 받아 설치 디렉터리에 둔다. 예를 들어:
+아래를 통째로 붙여 넣는다. 사용자 폴더와 Java 경로는 자동으로 채워진다.
 
-```text
-Windows: C:\services\app-launcher\
-Linux:   /opt/app-launcher/
+```sh
+mkdir -p ~/Library/LaunchAgents
+cat > ~/Library/LaunchAgents/com.applauncher.launcher.plist <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.applauncher.launcher</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$HOME/app-launcher/launcher.sh</string>
+    <string>--run</string>
+  </array>
+  <key>WorkingDirectory</key><string>$HOME/app-launcher</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>JAVA_HOME</key><string>$(/usr/libexec/java_home -v 21)</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key><false/>
+  </dict>
+  <key>AbandonProcessGroup</key><true/>
+  <key>StandardOutPath</key><string>$HOME/app-launcher/logs/launchd.log</string>
+  <key>StandardErrorPath</key><string>$HOME/app-launcher/logs/launchd.log</string>
+</dict>
+</plist>
+PLIST
+plutil -lint ~/Library/LaunchAgents/com.applauncher.launcher.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.applauncher.launcher.plist
 ```
 
-Windows/Linux wrapper를 사용할 경우 버전이 붙은 파일명을 유지한다. `launcher.cmd`와
-`launcher.sh`는 같은 디렉터리에서 `app-launcher-<버전>.jar`를 찾고, 별도 `--home`이 없으면
-자기 디렉터리를 런처 home으로 사용한다.
+- `AbandonProcessGroup`이 없으면 launchd가 런처를 멈출 때 앱까지 함께 끝낸다. 지우지 않는다.
+- `launchd.log`는 자동으로 정리되지 않는다. 커지면 비운다: `: > ~/app-launcher/logs/launchd.log`. 날짜별 런처 로그는 `logs/launcher-<날짜>.log`에 따로 남는다.
+- 로그인 항목 알림이 뜨면 허용한다. 껐다면 **시스템 설정 → 일반 → 로그인 항목 및 확장 프로그램**에서 다시 켠다.
 
-### 소스에서 빌드
+**5) 확인**
 
-저장소 루트에서 프로젝트의 Maven Wrapper로 빌드한다. Maven을 따로 설치하지 않아도 되고, 버전이
-`.mvn/wrapper/maven-wrapper.properties`에 고정돼 PC마다 같다. Java 21은 필요하다.
-
-```powershell
-.\mvnw.cmd package
+```sh
+~/app-launcher/launcher.sh --ctl status
+open http://127.0.0.1:7080/
 ```
 
-Linux/macOS에서는 `sh ./mvnw package`를 쓴다. 릴리즈 파일을 만들어 게시하는 절차는 [RELEASE.md](RELEASE.md)에 있다.
+`console`이 `running`이면 끝이다. 안 뜨면 `tail -n 50 ~/app-launcher/logs/launchd.log`를 본다. 이어서 [4절](#4-앱-등록)대로 앱을 등록한다.
 
-런처 jar 산출물은 `launcher/target/app-launcher-<버전>.jar`다. `integration` 산출물은 타깃 앱에
-넣는 라이브러리이며 런처 서비스 실행 파일이 아니다. 앱 쪽 라이브러리 배포는
-[Java 앱 연동 가이드](JAVA-APP-INTEGRATION.md)를 참고한다.
-웹 관리 화면은 `console/target/app-launcher-console-<버전>.jar`다 — 런처가 띄우는 앱 하나다(10절).
-패키징이 끝나면 둘을 묶어 바로 설치할 수 있는 `dist/target/app-launcher-<버전>-install.zip`도 생성된다.
+- Mac이 잠자면 앱도 멈춘다. 계속 돌려야 하면 **시스템 설정**에서 자동 잠자기를 끈다.
+- LaunchAgent는 로그인해야 시작하고 로그아웃하면 끝난다. 로그인 없이 돌리려면 [8.2](#82-다른-계정으로-실행)의 LaunchDaemon을 쓴다.
 
-### 런처 home 구조
+**중지와 다시 시작**
+
+```sh
+launchctl bootout gui/$(id -u)/com.applauncher.launcher
+```
+
+```sh
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.applauncher.launcher.plist
+```
+
+중지 직후 시작하면 `Bootstrap failed: 5: Input/output error`가 날 수 있다. 몇 초 뒤 다시 실행한다.
+
+**업그레이드** — 위 명령으로 중지하고, 새 jar를 넣은 뒤 다시 시작한다.
+
+```sh
+VER=새버전
+cd ~/app-launcher
+curl -fLO https://github.com/skax-sh-min/app-launcher/releases/download/v$VER/app-launcher-$VER.jar
+```
+
+**제거** — 마지막 줄은 앱 설정과, 설치 폴더 안에 둔 앱·데이터까지 지우므로 필요한 것을 옮긴 뒤 실행한다.
+
+```sh
+~/app-launcher/launcher.sh --ctl stop --all
+launchctl bootout gui/$(id -u)/com.applauncher.launcher
+rm ~/Library/LaunchAgents/com.applauncher.launcher.plist
+rm -r ~/app-launcher
+```
+
+### 2.3 Windows (CMD)
+
+Windows 10·11의 **명령 프롬프트(CMD)** 기준이다. 시작 메뉴에서 `cmd`를 찾아 **관리자 권한으로 실행**하고, 모든 단계를 그 창에서 한다.
+PowerShell에는 그대로 붙여 넣지 않는다(`%변수%`와 `^`의 뜻이 다르다).
+
+**1) Java 21 설치**
+
+```bat
+winget install --id EclipseAdoptium.Temurin.21.JRE -e
+```
+
+`winget`이 없으면 [Adoptium](https://adoptium.net/temurin/releases/?version=21&os=windows&arch=x64&package=jre)에서 `.msi`를 받아 설치하고,
+설치 화면에서 **JAVA_HOME 변수 설정**도 켠다. 설치가 끝나면 **관리자 CMD 창을 새로 열고** 확인한다.
+
+```bat
+java -version
+echo %JAVA_HOME%
+```
+
+버전이 21 이상이고 `JAVA_HOME`에 경로가 나와야 한다. `%JAVA_HOME%`이 그대로 나오면 설정되지 않은 것이다. 런처는 `JAVA_HOME`을 `PATH`보다
+먼저 쓰므로, 옛 Java를 가리키고 있으면 21 경로로 바꾼다.
+
+**2) 폴더를 만들고 권한 좁히기**
+
+`C:\` 아래 새 폴더는 일반 사용자도 고칠 수 있는 경우가 많다. 먼저 SYSTEM과 Administrators만 남긴다.
+
+```bat
+mkdir C:\services\app-launcher
+icacls C:\services\app-launcher /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+cd /d C:\services\app-launcher
+```
+
+**3) 내려받기와 체크섬 확인**
+
+```bat
+set VER=0.2.0
+curl.exe -fLO https://github.com/skax-sh-min/app-launcher/releases/download/v%VER%/app-launcher-%VER%-install.zip
+curl.exe -fLO https://github.com/skax-sh-min/app-launcher/releases/download/v%VER%/SHA256SUMS
+certutil -hashfile app-launcher-%VER%-install.zip SHA256
+findstr install.zip SHA256SUMS
+```
+
+마지막 두 명령이 보여 준 해시가 같아야 한다.
+
+**4) 풀고 기본 구조 만들기**
+
+```bat
+%SystemRoot%\System32\tar.exe -xf app-launcher-%VER%-install.zip
+del app-launcher-%VER%-install.zip SHA256SUMS
+.\launcher.cmd --install
+.\launcher.cmd --validate
+```
+
+`launcher.properties: ok`와 `ok      console`이 보이면 된다. `launcher.cmd`를 배치 파일 안에서 부를 때는 앞에 `call`을 붙인다.
+
+**5) WinSW로 서비스 등록**
+
+[WinSW](https://github.com/winsw/winsw/releases)는 일반 프로그램을 Windows 서비스로 돌려 주는 실행 파일이다. 런처 폴더에
+`app-launcher.exe`라는 이름으로 받는다(ARM PC는 `WinSW-arm64.exe`).
+
+```bat
+curl.exe -fL -o app-launcher.exe https://github.com/winsw/winsw/releases/download/v2.15.0/WinSW-x64.exe
+notepad app-launcher.xml
+```
+
+메모장에서 새로 만들기를 고르고 아래를 붙여 넣어 저장한다. jar 이름의 버전은 실제 파일과 같아야 한다.
+
+```xml
+<service>
+  <id>app-launcher</id>
+  <name>app-launcher</name>
+  <description>Runs registered apps, checks liveness, applies updates.</description>
+  <executable>%JAVA_HOME%\bin\java.exe</executable>
+  <arguments>-jar "%BASE%\app-launcher-0.2.0.jar" --run --home "%BASE%"</arguments>
+  <workingdirectory>%BASE%</workingdirectory>
+  <logpath>%BASE%\logs</logpath>
+  <log mode="roll-by-size"><sizeThreshold>10240</sizeThreshold><keepFiles>5</keepFiles></log>
+  <onfailure action="restart" delay="10 sec"/>
+  <stoptimeout>120 sec</stoptimeout>
+</service>
+```
+
+**WinSW는 서비스를 멈출 때 런처가 띄운 앱까지 끝낸다**(런처의 `leave-running` 설정과 관계없다). 앱이 정상 종료 절차를 밟도록 런처가 먼저
+멈추게 한다 — `notepad launcher.properties`로 열어 다음 줄을 바꾼다.
+
+```properties
+on-shutdown=stop-apps
+```
+
+등록하고 시작한다.
+
+```bat
+.\app-launcher.exe install
+.\app-launcher.exe start
+.\app-launcher.exe status
+```
+
+**6) 확인**
+
+```bat
+.\launcher.cmd --ctl status
+start http://127.0.0.1:7080/
+```
+
+`console`이 `running`이면 끝이다. 뜨는 데 몇 초 걸린다. 이어서 [4절](#4-앱-등록)대로 앱을 등록한다.
+
+- 서비스가 시작되지 않으면 `logs\app-launcher.wrapper.log`(WinSW)와 `logs\app-launcher.out.log`(런처 출력)를 본다.
+- Java를 막 설치했다면 서비스가 새 `JAVA_HOME`을 아직 모를 수 있다. PC를 다시 시작하거나 XML의 `<executable>`에 `java.exe`의 전체 경로를 적는다.
+- `--ctl`은 관리자 CMD에서 실행한다. 토큰 파일을 관리자와 SYSTEM만 읽을 수 있다.
+- 서비스는 SYSTEM 계정으로 돈다. 다른 계정으로 돌리려면 [8.2](#82-다른-계정으로-실행)를 본다.
+
+**업그레이드** — 앱도 함께 멈췄다가 다시 뜬다. `app-launcher.xml`의 jar 버전을 꼭 바꾼다.
+
+```bat
+cd /d C:\services\app-launcher
+set VER=새버전
+curl.exe -fLO https://github.com/skax-sh-min/app-launcher/releases/download/v%VER%/app-launcher-%VER%.jar
+.\app-launcher.exe stop
+notepad app-launcher.xml
+.\app-launcher.exe start
+```
+
+**제거** — 마지막 줄은 앱 설정과, 설치 폴더 안에 둔 앱·데이터까지 지우므로 필요한 것을 옮긴 뒤 실행한다.
+
+```bat
+cd /d C:\services\app-launcher
+.\app-launcher.exe stop
+.\app-launcher.exe uninstall
+cd /d C:\
+rmdir /s C:\services\app-launcher
+```
+
+### 2.4 런처 jar만 받거나 소스에서 빌드할 때
+
+- **jar만**: 릴리즈의 `app-launcher-<버전>.jar`만으로도 돈다(웹 관리 화면은 없다). 감싸기 스크립트 없이
+  `java -jar app-launcher-<버전>.jar --install --home <설치 폴더>`처럼 실행한다. 스크립트를 함께 쓰려면 버전이 붙은 파일 이름을 그대로 둔다 —
+  스크립트가 같은 폴더의 `app-launcher-<버전>.jar`에서 가장 높은 버전을 찾는다.
+- **소스에서**: Java 21만 있으면 된다. Maven은 프로젝트의 Maven Wrapper가 정해진 버전을 받아 쓴다.
+
+  ```text
+  .\mvnw.cmd package          Windows
+  sh ./mvnw package           Linux · macOS
+  ```
+
+  끝나면 `dist/target/app-launcher-<버전>-install.zip`이 생긴다. 릴리즈 ZIP 대신 이 파일로 위 절차를 그대로 따른다.
+  릴리즈를 만드는 절차는 [RELEASE.md](RELEASE.md), 앱에 넣는 연동 라이브러리는 [Java 앱 연동 가이드](JAVA-APP-INTEGRATION.md)에 있다.
+
+`--install`은 `launcher.properties`, `apps/`, `logs/`와 웹 관리 화면 설정(`console/current.txt`, `apps/console.properties`)을 만든다.
+이미 있는 파일은 덮어쓰지 않으므로 다시 실행해도 된다. `launcher.token`은 런처를 처음 실행할 때 생긴다.
+
+### 2.5 런처 home 구조
 
 최소 배치는 다음과 같다. `launcher.properties`가 없으면 런처 기본값을 사용한다.
 
@@ -88,7 +474,7 @@ Linux/macOS에서는 `sh ./mvnw package`를 쓴다. 릴리즈 파일을 만들�
 <launcher-home>/
   app-launcher-<버전>.jar
   launcher.cmd                 # Windows에서 선택
-  launcher.sh                  # Linux에서 선택
+  launcher.sh                  # Linux·macOS에서 선택
   launcher.properties          # 선택
   apps/
     <app-id>.properties
@@ -108,7 +494,7 @@ Linux/macOS에서는 `sh ./mvnw package`를 쓴다. 릴리즈 파일을 만들�
 앱 설정에는 `java.opts`, hook 명령, 파일 경로 등 권한 있는 작업이 포함될 수 있으므로
 `apps/`도 서비스 계정만 수정할 수 있게 한다.
 
-### 파일 권한
+### 2.6 파일 권한
 
 - **토큰 파일은 런처가 좁힌다.** `launcher.token`과 앱마다의 `.launcher/app.token`은 만들 때부터
   소유자만 읽고 쓸 수 있다. Linux·macOS는 `rw-------`이고, Windows는 소유자·`SYSTEM`·`Administrators`만 남긴
@@ -152,9 +538,9 @@ monitor.failure-threshold=3        # 이만큼 연속으로 답이 없으면 감
 monitor.update-check=interval:1h   # 자동 등록 앱의 업데이트 확인 주기(업데이트 설정이 있을 때)
 ```
 
-상대 경로는 런처 home 기준이다. `on-shutdown=leave-running`이면 런처 서비스가 종료되어도 앱은
-계속 실행된다. 서비스 중지와 함께 앱도 중지하려면 `stop-apps`로 설정하거나 서비스 중지 전에
-`--ctl stop --all`을 실행한다.
+상대 경로는 런처 home 기준이다. `on-shutdown=leave-running`이면 런처는 종료할 때 앱을 멈추지 않는다. 앱도 함께 중지하려면
+`stop-apps`로 설정하거나 서비스 중지 전에 `--ctl stop --all`을 실행한다. Windows의 WinSW 서비스는 이 설정과 관계없이 앱까지 끝낸다
+([8.1](#81-런처를-멈출-때-앱은-어떻게-되나)).
 
 기본 API 주소와 보안 주의:
 
@@ -232,10 +618,9 @@ java -jar C:\services\app-launcher\app-launcher-0.2.0.jar --run --home C:\servic
 java -jar C:\services\app-launcher\app-launcher-0.2.0.jar --ctl --home C:\services\app-launcher status
 ```
 
-서비스로 등록하기 전 상태와 로그를 확인하고, 이상이 없으면 `Ctrl+C`로 시험 실행을 종료한다.
-기본 `on-shutdown=leave-running`에서는 이때 앱 프로세스가 계속 살아 있을 수 있다. 다시 시험할
-때 앱도 내리려면 종료 전에 `--ctl stop --all`을 실행한다. 그렇지 않으면 다음 런처 기동 때 기존 앱에
-다시 붙는다.
+서비스로 등록하기 전 상태와 로그를 확인하고, 이상이 없으면 `Ctrl+C`로 시험 실행을 종료한다. 이때 Windows에서는 앱이 계속 돌고,
+Linux·macOS에서는 앱도 함께 끝난다([8.1](#81-런처를-멈출-때-앱은-어떻게-되나)). Windows에서 앱도 내리려면 종료 전에 다른 창에서
+`--ctl stop --all`을 실행한다. 남겨 둔 앱에는 다음 런처 기동 때 다시 붙는다. CMD가 `일괄 작업을 끝내시겠습니까 (Y/N)?`라고 물으면 `Y`를 누른다.
 
 설치 디렉터리의 wrapper를 이용할 수도 있다.
 
@@ -245,7 +630,7 @@ java -jar C:\services\app-launcher\app-launcher-0.2.0.jar --ctl --home C:\servic
 .\launcher.cmd --ctl status
 ```
 
-Linux/macOS에서는 실행 권한을 준 뒤 `./launcher.sh --validate`, `./launcher.sh --run`,
+Linux/macOS에서는 `./launcher.sh --validate`, `./launcher.sh --run`,
 `./launcher.sh --ctl status`를 사용한다.
 버전은 `launcher.cmd --version` 또는 `launcher.cmd -v`로 확인한다. Linux/macOS에서도
 `./launcher.sh --version` 또는 `./launcher.sh -v`를 사용할 수 있다.
@@ -474,23 +859,38 @@ Linux/macOS:
 
 ## 8. OS 서비스 등록
 
-서비스는 런처만 실행한다. 앱 프로세스는 런처가 별도로 관리한다. 서비스 실행 계정에 런처 home,
-앱 home, 설정 파일 및 데이터 경로의 필요한 권한만 부여한다.
+등록 절차는 OS별 설치에 있다 — [Ubuntu·라즈베리파이OS](#21-ubuntu--라즈베리파이os), [macOS](#22-macos-apple-silicon),
+[Windows](#23-windows-cmd). 이 절은 서비스를 멈출 때의 동작과, 다른 계정으로 돌리는 방법을 다룬다. 서비스는 런처만 실행하고,
+앱 프로세스는 런처가 따로 띄운다. 서비스 계정에는 런처 home, 앱 home, 데이터 경로에 필요한 권한만 준다.
 
-### 현재 사용자 계정으로 실행
+### 8.1 런처를 멈출 때 앱은 어떻게 되나
 
-전용 서비스 계정을 만들지 않으려면 아래 방법을 사용한다. 런처 home과 앱 파일은 현재 사용자가
-읽고 쓸 수 있는 경로에 둔다.
+`on-shutdown=leave-running`(기본)은 "런처가 앱에 중지를 요청하지 않는다"는 뜻이다. OS나 서비스 래퍼가 앱을 끝내는 것까지 막지는 못한다.
 
-#### Linux: systemd 사용자 서비스
+| 런처를 멈추는 방법 | `leave-running`일 때 앱 |
+|---|---|
+| Linux systemd (`KillMode=process`) | 계속 돈다. 런처가 다시 뜨면 같은 프로세스에 다시 붙는다 |
+| macOS launchd (`AbandonProcessGroup`) | 계속 돈다. 런처가 다시 뜨면 다시 붙는다 |
+| Windows WinSW | **끝난다.** WinSW가 런처를 멈춘 뒤 그 자식 프로세스도 차례로 끝낸다 |
+| 터미널의 `--run`에서 `Ctrl+C` — Linux · macOS | **끝난다.** 터미널이 앱에도 같은 신호를 보낸다 |
+| CMD의 `--run`에서 `Ctrl+C` — Windows | 계속 돈다 |
 
-`systemd --user` 서비스는 로그인한 사용자 권한으로 실행되며 시스템 유닛의 `User=` 설정은 필요 없다.
-런처를 사용자의 home 아래 `app-launcher/`에 설치한 예시는 다음과 같다.
+앱도 늘 함께 멈추려면 `on-shutdown=stop-apps`로 둔다. 런처가 다른 앱에 기대는 앱(`depends-on`)부터 차례로, `shutdown.url`이 있으면 그 주소로 정상 종료를 요청하고 기다린다. 앱이 끝나는 데
+걸리는 시간(`shutdown.timeout`, 앱마다 기본 30초)보다 서비스의 종료 대기 시간을 길게 잡는다 — WinSW `<stoptimeout>`, systemd `TimeoutStopSec`,
+launchd `ExitTimeOut`.
 
-사용자 유닛 디렉터리를 만든다.
+### 8.2 다른 계정으로 실행
+
+#### Linux: 전용 계정 없이 현재 사용자로 (systemd 사용자 서비스)
+
+2.1의 3)~5) 대신, `sudo` 없이 사용자 home에 설치한다. ZIP을 `/tmp`에 받은 다음부터다.
 
 ```sh
-mkdir -p ~/.config/systemd/user
+mkdir -p ~/app-launcher ~/.config/systemd/user
+unzip /tmp/app-launcher-0.2.0-install.zip -d ~/app-launcher
+chmod -R go-w ~/app-launcher
+chmod 700 ~/app-launcher
+~/app-launcher/launcher.sh --install
 ```
 
 `~/.config/systemd/user/app-launcher.service` 파일에 다음 내용을 저장한다.
@@ -503,13 +903,13 @@ Description=app-launcher
 WorkingDirectory=%h/app-launcher
 ExecStart=%h/app-launcher/launcher.sh --run
 Restart=on-failure
+RestartSec=10
 KillMode=process
+SuccessExitStatus=143
 
 [Install]
 WantedBy=default.target
 ```
-
-현재 사용자로 서비스를 활성화하고 시작한다.
 
 ```sh
 systemctl --user daemon-reload
@@ -518,88 +918,40 @@ systemctl --user status app-launcher
 journalctl --user -u app-launcher -f
 ```
 
-이 방식은 기본적으로 사용자 세션이 시작된 뒤 실행된다. 로그아웃 상태에서도 부팅 시 자동 시작해야
-하면 관리자 권한으로 linger를 활성화한다.
+사용자 서비스는 로그인해야 시작한다. 로그인하지 않아도 부팅할 때 시작하고 로그아웃한 뒤에도 돌게 하려면 linger를 켠다.
 
 ```sh
 sudo loginctl enable-linger "$USER"
 ```
 
-#### Windows: WinSW를 현재 사용자로 실행
+#### macOS: 로그인 없이 부팅할 때 시작 (LaunchDaemon)
 
-WinSW 서비스는 기본적으로 `LocalSystem` 계정으로 실행된다. 현재 사용자로 실행하려면 WinSW 서비스를
-설치한 뒤 `services.msc`에서 `app-launcher` 서비스의 **속성 → 로그온**을 열고 **다음 계정으로 로그온**
-을 선택한다. 로컬 계정은 `.\사용자이름`, 도메인 계정은 `도메인\사용자이름`을 입력하고 해당 계정의
-암호를 지정한 다음 서비스를 다시 시작한다. 암호를 XML 설정 파일에 저장하지 않는다.
-
-서비스 계정은 런처 home과 앱 경로에 필요한 권한이 있어야 하며, Windows에서 해당 계정에
-**서비스로 로그온** 권한이 필요할 수 있다. 서비스는 대화형 사용자 세션과 분리되어 실행되므로
-매핑된 네트워크 드라이브 대신 절대 경로를 사용한다.
-
-### Linux: systemd
-
-저장소의 [`examples/app-launcher.service`](../examples/app-launcher.service)를 참고한다.
-예제는 `/opt/app-launcher`에 `app-launcher.jar`가 있고 `applauncher` 계정이 있는 배치를 전제로
-한다. jar 이름이나 설치 경로가 다르면 유닛의 `ExecStart`와 `WorkingDirectory`를 맞춘다.
-
-전용 서비스 계정을 만들고 런처 home을 준비한다. `useradd` 옵션은 배포판 정책에 맞게 조정한다.
+서버처럼 쓰는 Mac이면 같은 plist를 시스템 영역에 등록한다. 2.2의 4)에서 만든 파일을 옮기고, 실행할 사용자를 `UserName`으로 더한다.
 
 ```sh
-sudo useradd --system --home-dir /opt/app-launcher --shell /usr/sbin/nologin applauncher
-sudo install -d -o applauncher -g applauncher /opt/app-launcher/apps
-sudo cp app-launcher-0.2.0.jar /opt/app-launcher/app-launcher.jar   # 릴리즈에서 받은 런처 jar
-sudo chown -R applauncher:applauncher /opt/app-launcher
+launchctl bootout gui/$(id -u)/com.applauncher.launcher
+sudo mv ~/Library/LaunchAgents/com.applauncher.launcher.plist /Library/LaunchDaemons/
+sudo plutil -insert UserName -string "$USER" /Library/LaunchDaemons/com.applauncher.launcher.plist
+sudo chown root:wheel /Library/LaunchDaemons/com.applauncher.launcher.plist
+sudo chmod 644 /Library/LaunchDaemons/com.applauncher.launcher.plist
+sudo launchctl bootstrap system /Library/LaunchDaemons/com.applauncher.launcher.plist
 ```
 
-예제 유닛의 주요 값:
+중지는 `sudo launchctl bootout system/com.applauncher.launcher`다. FileVault를 켠 Mac은 재부팅한 뒤 누군가 디스크 잠금을 풀어야 시작한다.
 
-```ini
-User=applauncher
-WorkingDirectory=/opt/app-launcher
-ExecStart=/usr/bin/java -jar /opt/app-launcher/app-launcher.jar --run --home /opt/app-launcher
-Restart=on-failure
-KillMode=process
+#### Windows: WinSW를 다른 계정으로
+
+WinSW 서비스는 기본적으로 `LocalSystem` 계정으로 돈다. 다른 계정으로 바꾸려면 서비스를 설치한 뒤 `services.msc`에서 `app-launcher`의
+**속성 → 로그온 → 계정 지정**을 고르고, 로컬 계정은 `.\사용자이름`, 도메인 계정은 `도메인\사용자이름`과 암호를 넣은 다음 서비스를 다시 시작한다.
+암호를 XML 파일에 적지 않는다. 그 계정에 런처 home 권한도 준다(계정 이름을 바꿔 적는다).
+
+```bat
+icacls C:\services\app-launcher /grant:r "svc-launcher:(OI)(CI)F"
 ```
 
-저장소에서 유닛 파일을 `/etc/systemd/system/app-launcher.service`에 복사하고 서비스를 활성화한다.
+계정에 **서비스로 로그온** 권한이 필요할 수 있다. 서비스는 사용자 화면과 분리되어 돌기 때문에, 연결된 네트워크 드라이브(`Z:` 등) 대신 전체 경로를 쓴다.
 
-```sh
-sudo cp examples/app-launcher.service /etc/systemd/system/app-launcher.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now app-launcher
-sudo systemctl status app-launcher
-sudo journalctl -u app-launcher -f
-```
-
-`KillMode=process`는 systemd가 런처와 함께 앱 프로세스까지 종료하지 않도록 하는 설정이다.
-런처가 앱도 종료하게 하려면 `on-shutdown=stop-apps`를 사용한다.
-
-### Windows: WinSW
-
-저장소의 [`examples/app-launcher-winsw.xml`](../examples/app-launcher-winsw.xml)을 참고한다.
-예제의 `%BASE%`는 WinSW 실행 파일이 있는 디렉터리다. 다음 파일을 같은 설치 디렉터리에 둔다.
-
-```text
-app-launcher.exe       # WinSW 실행 파일 이름
-app-launcher.xml       # 서비스 정의 파일 이름
-app-launcher.jar       # 런처 jar; XML의 이름과 일치해야 함
-launcher.properties
-apps\
-```
-
-버전이 붙은 배포 jar를 쓰려면 WinSW XML의 jar 경로도 실제 파일명으로 변경한다. 서비스 계정에서
-`java`를 찾을 수 없으면 XML의 `<executable>`에 Java 실행 파일의 전체 경로를 지정한다.
-관리자 권한 터미널에서 설치·시작한다.
-
-```powershell
-.\app-launcher.exe install
-.\app-launcher.exe start
-.\app-launcher.exe status
-```
-
-WinSW가 서비스 중지 때 자식 프로세스를 함께 종료하는지는 래퍼 설정과 환경에 따라 확인해야
-한다. `on-shutdown=leave-running`은 런처가 앱에 중지를 요청하지 않는다는 뜻이지, OS 서비스
-래퍼가 앱 프로세스에 영향을 주지 않는다는 보장은 아니다.
+2절의 systemd 유닛과 WinSW XML은 저장소의 [`examples/`](../examples/)에도 같은 내용으로 있다.
 
 ## 9. 운영 점검 및 변경
 
@@ -626,8 +978,8 @@ WinSW가 서비스 중지 때 자식 프로세스를 함께 종료하는지는 �
 저장하면, 직접 고친 내용도 그때 함께 반영된다(화면이 미리 알린다). 설정 오류(`CONFIG_ERROR`) 앱도 설정 탭에서 고치면 런처
 재시작 없이 바로 등록된다(중지 상태).
 
-런처 자체는 자동 업데이트되지 않는다. 새 런처 버전으로 교체할 때는 서비스를 중지하고 jar를
-교체한 뒤 서비스를 다시 시작한다. 이와 별개로 `--ctl update`는 등록된 **타깃 앱**을 업데이트한다.
+런처 자체는 자동 업데이트되지 않는다. 새 버전으로 바꾸는 명령은 OS별 설치 절의 **업그레이드**에 있다([2.1](#21-ubuntu--라즈베리파이os) ·
+[2.2](#22-macos-apple-silicon) · [2.3](#23-windows-cmd)). 이와 별개로 `--ctl update`는 등록된 **타깃 앱**을 업데이트한다.
 
 ## 10. 웹 관리 화면 (콘솔)
 

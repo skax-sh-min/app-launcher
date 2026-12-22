@@ -9,7 +9,7 @@
 
 | 문서 | 누구에게 · 무엇 |
 |---|---|
-| [docs/INSTALLATION.md](docs/INSTALLATION.md) | 운영자 — 설치, 런처·앱 설정, 수동 실행, OS 서비스 등록(systemd · WinSW), 업그레이드, 웹 관리 화면 |
+| [docs/INSTALLATION.md](docs/INSTALLATION.md) | 운영자 — 설치, 런처·앱 설정, 수동 실행, OS 서비스 등록(systemd · launchd · WinSW), 업그레이드, 웹 관리 화면 |
 | [docs/RELEASE.md](docs/RELEASE.md) | 관리자 — 릴리즈 만들기·게시(`scripts/release`), 릴리즈 전 로컬 실행(`scripts/run_by_jar`) |
 | [docs/TARGET-APP-API.md](docs/TARGET-APP-API.md) | 앱 개발자 — 앱이 구현할 HTTP 계약과 앱이 부르는 런처 API |
 | [docs/JAVA-APP-INTEGRATION.md](docs/JAVA-APP-INTEGRATION.md) | Java 앱 개발자 — 연동 라이브러리 추가와 앱 코드 연동 |
@@ -17,16 +17,17 @@
 
 ## 설치 (요약)
 
-자세한 절차는 [INSTALLATION.md](docs/INSTALLATION.md).
+OS별로 처음부터 서비스 등록까지 따라 하는 절차: [Ubuntu·라즈베리파이OS](docs/INSTALLATION.md#21-ubuntu--라즈베리파이os) ·
+[macOS](docs/INSTALLATION.md#22-macos-apple-silicon) · [Windows CMD](docs/INSTALLATION.md#23-windows-cmd). 아래는 공통 순서다.
 
 1. Java 21 을 준비하고, GitHub 릴리즈의 `app-launcher-<버전>-install.zip` 을 설치 폴더(예: `C:\services\app-launcher`, `/opt/app-launcher`)에 푼다.
 2. `.\launcher.cmd --install`(Linux/macOS: `./launcher.sh --install`) — `launcher.properties`, `apps/`, `logs/` 와 웹 관리 화면 설정(`apps/console.properties`, 처음엔 이 PC 에서만 열림)을 만든다. 있는 파일은 덮어쓰지 않는다.
 3. 앱마다 `apps/<id>.properties` 를 쓴다 — 직접 쓰거나 `--add-app` 으로 초안을 만든다([앱 등록](#앱-등록--최소-설정)).
 4. `--validate` 로 설정을 검사하고 `--run` 으로 포그라운드에서 띄워 본다.
-5. OS 서비스로 등록한다 — Linux 는 systemd, Windows 는 WinSW([examples/](examples/)).
+5. OS 서비스로 등록한다 — Linux 는 systemd, macOS 는 launchd, Windows 는 WinSW.
 
 런처를 새 버전으로 바꿀 때는 서비스를 멈추고 `app-launcher-<새 버전>.jar` 를 설치 폴더에 둔 뒤 다시 시작한다. 기본 설정
-(`on-shutdown=leave-running`)이면 앱은 그동안 계속 돌고 새 런처가 다시 붙는다. 감싸기 스크립트는 폴더에서 버전이 가장 높은 jar 를 고른다. 런처는 자기 자신을 업데이트하지 않는다.
+(`on-shutdown=leave-running`)이면 앱은 그동안 계속 돌고 새 런처가 다시 붙는다(Windows 의 WinSW 서비스는 앱도 함께 끝낸다 — [INSTALLATION.md §8.1](docs/INSTALLATION.md#81-런처를-멈출-때-앱은-어떻게-되나)). 감싸기 스크립트는 폴더에서 버전이 가장 높은 jar 를 고른다. 런처는 자기 자신을 업데이트하지 않는다.
 
 ## 릴리즈 (요약)
 
