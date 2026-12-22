@@ -5,9 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="_csrf" th:content="${_csrf?.token}">
     <meta name="_csrf_header" th:content="${_csrf?.headerName}">
-    <!-- allowEval=false: CSP 가 eval 을 막는다(트리거 필터 · hx-on 을 쓰지 않는다). historyCacheSize=0: 설정 값이 든 화면을 localStorage 에 두지 않는다 -->
+    <!-- CSP 가 eval 을 막는다. htmx 4 는 기본적으로 페이지를 localStorage 에 저장하지 않는다 -->
     <meta name="htmx-config"
-          content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"historyRestoreAsHxRequest":false,"selfRequestsOnly":true}'>
+          content='{"includeIndicatorCSS":false,"implicitInheritance":true,"history":"reload","mode":"same-origin","noSwap":[204,304,"4xx","5xx"],"defaultTimeout":0}'>
     <title layout:title-pattern="$CONTENT_TITLE · app-launcher">app-launcher</title>
     <link rel="stylesheet" th:href="@{/webjars/bootstrap/css/bootstrap.min.css}">
     <link rel="stylesheet" th:href="@{/webjars/bootstrap-icons/font/bootstrap-icons.min.css}">

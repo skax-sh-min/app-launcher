@@ -24,11 +24,11 @@
     <properties>
         <maven.compiler.release>21</maven.compiler.release>
         <!-- 연동 라이브러리(§9.5)와 같은 Spring Boot -->
-        <spring-boot.version>4.2.0</spring-boot.version>
+        <spring-boot.version>4.2.1</spring-boot.version>
         <!-- 화면에 넣는 것 — 버전을 고정한다 -->
         <bootstrap.version>5.3.8</bootstrap.version>
         <bootstrap-icons.version>1.13.2</bootstrap-icons.version>
-        <htmx.version>2.0.11</htmx.version>
+        <htmx.version>4.0.2</htmx.version>
     </properties>
 
     <dependencyManagement>

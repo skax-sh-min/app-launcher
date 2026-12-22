@@ -19,7 +19,7 @@
             <th:block th:unless="${#lists.isEmpty(saved.restartNeeded)}">
                 <span th:text="|${@fmt.list(saved.restartNeeded)} 는 다음 시작부터 적용됩니다.|">java.opts 는 다음 시작부터 적용됩니다.</span>
                 <button type="button" class="btn btn-sm btn-success ms-2" th:hx-post="@{/apps/{id}/restart(id=${app.id})}" hx-swap="none"
-                        hx-disabled-elt="this" th:hx-confirm="|${app.id} 를 지금 재시작할까요?|"><i class="bi bi-arrow-repeat"></i> 지금 재시작</button>
+                        hx-disable="this" th:hx-confirm="|${app.id} 를 지금 재시작할까요?|"><i class="bi bi-arrow-repeat"></i> 지금 재시작</button>
             </th:block>
         </div>
 
@@ -131,7 +131,7 @@
                 <a class="btn btn-sm btn-outline-secondary ms-auto" th:href="@{/apps/{id}/config(id=${appId ?: app.id})}"
                    th:hx-get="@{/apps/{id}/config(id=${appId ?: app.id})}" hx-target="#tab-content" hx-swap="outerHTML">되돌리기</a>
                 <button type="button" class="btn btn-sm btn-primary" th:hx-post="@{/apps/{id}/config/review(id=${appId ?: app.id})}"
-                        hx-swap="none" hx-disabled-elt="this" th:disabled="${!bar.canSave()}"
+                        hx-swap="none" hx-disable="this" th:disabled="${!bar.canSave()}"
                         th:text="${bar.configError and bar.count == 0} ? '다시 검사·저장…' : '저장…'">저장…</button>
             </div>
         </form>

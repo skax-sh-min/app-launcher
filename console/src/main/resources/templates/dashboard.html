@@ -11,7 +11,7 @@
         <h1 class="h4 mb-0">앱</h1>
         <div class="d-flex gap-2">
             <button type="button" class="btn btn-sm btn-outline-success" th:hx-post="@{/apps/start-all}" hx-swap="none"
-                    hx-disabled-elt="this" hx-confirm="설정대로 모든 앱을 시작할까요? (승인 전 · 원격 · 사용하지 않는 앱은 빼고)">
+                    hx-disable="this" hx-confirm="설정대로 모든 앱을 시작할까요? (승인 전 · 원격 · 사용하지 않는 앱은 빼고)">
                 <i class="bi bi-play-fill"></i> 모두 시작
             </button>
             <button type="button" class="btn btn-sm btn-outline-danger" th:hx-get="@{/apps/stop-all/confirm}" hx-target="#modal" hx-swap="innerHTML">

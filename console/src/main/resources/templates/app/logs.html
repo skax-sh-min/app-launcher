@@ -22,7 +22,7 @@
         <span class="text-body-secondary text-break" th:if="${logs.file != null}" th:text="${logs.file}">C:/apps/x/logs/stdout-1.log</span>
     </div>
 
-    <pre id="log-body" th:fragment="body" class="log border rounded bg-body-tertiary p-2 mb-0" data-poll
+    <pre id="log-body" th:fragment="log-lines" class="log border rounded bg-body-tertiary p-2 mb-0" data-poll
          th:hx-get="${follow} ? @{/apps/{id}/logs(id=${app.id},tail=${tail},follow=true)} : null"
          th:hx-trigger="${follow} ? 'every 3s, visible-again from:body' : null"
          th:hx-swap="${follow} ? 'outerHTML' : null"

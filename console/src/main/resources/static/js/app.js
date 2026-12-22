@@ -11,11 +11,12 @@
     'use strict';
 
     // 1. CSRF
-    document.addEventListener('htmx:configRequest', function (e) {
+    document.addEventListener('htmx:config:request', function (e) {
         var token = document.querySelector('meta[name="_csrf"]');
         var header = document.querySelector('meta[name="_csrf_header"]');
-        if (token && header && token.content && e.detail.verb !== 'get') {
-            e.detail.headers[header.content] = token.content;
+        var request = e.detail.ctx.request;
+        if (token && header && token.content && request.method !== 'GET') {
+            request.headers[header.content] = token.content;
         }
     });
 
@@ -50,8 +51,9 @@
     });
 
     // 3. 모달
-    document.addEventListener('htmx:afterSwap', function (e) {
-        var target = e.detail.target;
+    document.addEventListener('htmx:after:swap', function (e) {
+        var target = e.detail.ctx.target;
+        if (typeof target === 'string') target = document.querySelector(target);
         if (target && target.id === 'modal' && window.bootstrap) {
             var m = target.querySelector('.modal');
             if (m) {
@@ -78,8 +80,8 @@
     function busy(elt) {
         return elt.querySelector('.dropdown-menu.show') || elt.querySelector('.htmx-request');
     }
-    document.addEventListener('htmx:beforeRequest', function (e) {
-        var elt = e.detail.elt;
+    document.addEventListener('htmx:before:request', function (e) {
+        var elt = e.detail.ctx.sourceElement;
         if (!elt || !elt.hasAttribute || !elt.hasAttribute('data-poll')) return;
         if (document.hidden || document.querySelector('#modal .modal.show')) {
             e.preventDefault();
@@ -91,8 +93,9 @@
         }
     });
     // 안의 버튼 요청 때문에 건너뛴 폴링(그 버튼의 "바뀌었다" 알림 포함)은 요청이 끝나면 바로 한 번 한다
-    document.addEventListener('htmx:afterRequest', function (e) {
-        var elt = e.detail.elt;
+    document.addEventListener('htmx:finally:request', function (e) {
+        var elt = e.detail.ctx.sourceElement;
+        if (elt && elt.hasAttribute && elt.hasAttribute('data-poll')) return;
         var poll = elt && elt.closest ? elt.closest('[data-poll-missed]') : null;
         if (poll && window.htmx) {
             poll.removeAttribute('data-poll-missed');
@@ -100,11 +103,14 @@
         }
     });
     // 메뉴가 열리거나 버튼을 누르기 전에 나간 폴링의 응답이 그것을 지우지 않게
-    document.addEventListener('htmx:beforeSwap', function (e) {
-        var elt = e.detail.elt;
+    document.addEventListener('htmx:before:swap', function (e) {
+        var elt = e.detail.ctx.sourceElement;
         if (elt && elt.hasAttribute && elt.hasAttribute('data-poll') && busy(elt)) {
-            e.detail.shouldSwap = false;
+            e.preventDefault();
         }
+        e.detail.tasks.forEach(function (task) {
+            task.fragment.querySelectorAll('script').forEach(function (script) { script.remove(); });
+        });
     });
 
     // 설정의 [기본값으로] — 칸을 비운다(비우면 기본값, 파일에서 그 줄을 지운다). 바뀜을 알려 즉시 검사가 돈다

@@ -34,12 +34,12 @@
 
             <div class="ms-auto d-flex gap-2" th:unless="${app.state == 'config-error'}">
                 <button type="button" class="btn btn-sm btn-outline-success" th:hx-post="@{/apps/{id}/start(id=${app.id})}"
-                        hx-swap="none" hx-disabled-elt="this"><i class="bi bi-play-fill"></i> 시작</button>
+                        hx-swap="none" hx-disable="this"><i class="bi bi-play-fill"></i> 시작</button>
                 <button type="button" class="btn btn-sm btn-outline-primary" th:hx-post="@{/apps/{id}/restart(id=${app.id})}"
-                        hx-swap="none" hx-disabled-elt="this" th:hx-confirm="|${app.id} 를 재시작할까요?|">
+                        hx-swap="none" hx-disable="this" th:hx-confirm="|${app.id} 를 재시작할까요?|">
                     <i class="bi bi-arrow-repeat"></i> 재시작</button>
                 <button th:if="${app.id != selfId}" type="button" class="btn btn-sm btn-outline-danger"
-                        th:hx-post="@{/apps/{id}/stop(id=${app.id})}" hx-swap="none" hx-disabled-elt="this"
+                        th:hx-post="@{/apps/{id}/stop(id=${app.id})}" hx-swap="none" hx-disable="this"
                         th:hx-confirm="|${app.id} 를 중지할까요?|"><i class="bi bi-stop-fill"></i> 중지</button>
                 <button th:if="${app.id == selfId}" type="button" class="btn btn-sm btn-outline-danger"
                         th:hx-get="@{/apps/{id}/stop/confirm(id=${app.id})}" hx-target="#modal" hx-swap="innerHTML"><i class="bi bi-stop-fill"></i> 중지…</button>

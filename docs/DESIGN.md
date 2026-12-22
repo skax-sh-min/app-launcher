@@ -1237,7 +1237,7 @@ update.apply=manual
 - 프록시 헤더(`Forwarded`, `X-Forwarded-For`, `X-Real-IP`)가 있으면 `403` 이다 — 앞에 프록시를 두면 모든 요청이 프록시 주소(흔히 루프백)로 보여 범위 판정과 ③ 이 무의미해진다(§7.6 의 프록시 거절과 같은 결). Spring 의 `server.forward-headers-strategy` 는 `none`.
 ② **요청 위조 막기** — 로그인이 없으므로 "범위 안에서 온 요청"이 곧 권한이다. 그래서 범위 안 사용자의 브라우저를 빌려 오는 요청(그 사용자가 연 외부 웹 페이지가 보내는 요청)을 막는 것이 이 겹의 일이다.
 - `Host` 헤더가 IP 리터럴·`localhost`·`console.hosts` 가 아니면 `403` — DNS 리바인딩을 막는다. 리바인딩되면 외부 페이지가 콘솔과 같은 출처가 되어 화면을 읽고 아래 CSRF 토큰까지 가져갈 수 있으므로, 로그인이 없는 이 화면에서는 이 확인이 CSRF 토큰의 전제다.
-- CSRF: Spring Security 기본(동기화 토큰). 다른 사이트의 폼 POST 는 토큰을 모르므로 거절된다. 레이아웃의 `<meta name="_csrf">`·`<meta name="_csrf_header">` 를 `app.js` 가 모든 htmx 요청 헤더에 싣는다(`htmx:configRequest`).
+- CSRF: Spring Security 기본(동기화 토큰). 다른 사이트의 폼 POST 는 토큰을 모르므로 거절된다. 레이아웃의 `<meta name="_csrf">`·`<meta name="_csrf_header">` 를 `app.js` 가 쓰기 htmx 요청 헤더에 싣는다(`htmx:config:request`).
 - 쓰기 요청(POST)에 `Origin` 헤더가 있으면 콘솔 자신의 출처여야 한다 — CSRF 토큰과 겹치는 두 번째 확인.
 - 세션은 CSRF 토큰을 두는 데만 쓴다(사용자 정보는 없다). 쿠키는 `HttpOnly` · `SameSite=Strict`. 열어 둔 화면은 폴링이 세션을 살려 두므로 토큰이 끊기지 않는다. 콘솔이 재시작돼 토큰이 맞지 않으면 htmx 요청에 `HX-Refresh: true` 를 돌려 화면을 다시 읽게 한다(입력 중이던 설정 값은 잃는다 — 토스트로 알린다).
 
@@ -1320,18 +1320,18 @@ TLS 는 두지 않는다 — LAN 으로 비밀이 오가지 않는다(관리 토
 
 **HTMX 쓰는 법**
 
-- **같은 주소가 전체 페이지와 조각을 돌려준다.** 요청에 `HX-Request` 가 있으면 조각(`"app/config :: tab"`), 없으면 레이아웃을 입힌 전체 페이지. 탭은 `hx-get` + `hx-push-url` 이라 뒤로 가기·새로 고침·주소 공유가 된다. 응답에 `Vary: HX-Request`, 설정은 `historyRestoreAsHxRequest=false` — 브라우저가 조각을 전체 페이지 자리에 캐시하지 않게(htmx 문서의 권고). HTML 응답은 `Cache-Control: no-store`.
+- **같은 주소가 전체 페이지와 조각을 돌려준다.** 요청에 `HX-Request` 가 있으면 조각(`"app/config :: tab"`), 없으면 레이아웃을 입힌 전체 페이지. 탭은 `hx-get` + `hx-push-url` 이라 뒤로 가기·새로 고침·주소 공유가 된다. 응답에 `Vary: HX-Request`, 설정은 `history="reload"` — 뒤로 가기 때 전체 페이지를 다시 읽는다. HTML 응답은 `Cache-Control: no-store`.
 - **폴링** — `hx-trigger="every Ns"` 로 조각만 다시 읽는다:
   - 대시보드: 표 본문 5초. 한 번의 응답에 표 본문 + 요약 카드·설정 오류 경고·연결 상태를 `hx-swap-oob` 로 함께 실어 런처 호출 한 번으로 끝낸다.
   - 상세 상태 머리: 바뀌는 중(`starting`·`waiting`·`restarting`·`updating`)이면 2초, 아니면 10초. 서버가 상태를 보고 다시 그리는 조각의 `hx-trigger` 값을 바꾼다(`outerHTML` 교체라 다음 주기가 바뀐다).
   - 로그: [따라가기] 가 켜졌을 때만 3초.
-  - 탭이 안 보이면(`document.hidden`) 폴링 요청을 보내지 않는다 — `allowEval=false`(아래)라서 트리거 필터(`[!document.hidden]`)를 쓸 수 없으므로 `app.js` 가 `htmx:beforeRequest` 에서 `data-poll` 요소의 요청을 취소하고, 다시 보이면 바로 한 번 읽는다.
+  - 탭이 안 보이면(`document.hidden`) 폴링 요청을 보내지 않는다 — CSP 가 eval 을 막으므로 `app.js` 가 `htmx:before:request` 에서 `data-poll` 요소의 요청을 취소하고, 다시 보이면 바로 한 번 읽는다.
   - 콘솔은 `GET /apps`(2초)·`GET /launcher`(10초) 응답을 모든 세션이 함께 쓰도록 짧게 캐시한다 — 브라우저 수만큼 런처 호출이 늘지 않게.
-- **작업 버튼** — `hx-post` + `hx-disabled-elt="this"`(두 번 누르기 방지) + 가벼운 것은 `hx-confirm`(브라우저 확인 창). 무거운 것(기대는 앱까지 중지, 업데이트 적용, `force`, 승인, 콘솔 자신의 중지)은 서버가 그린 확인 모달을 `#modal` 로 받아 그 안의 폼으로 보낸다. 런처는 수명주기 조작에 `202` 를 주므로(§9.1) 콘솔은 곧바로 상태 조각을 다시 그려 돌려주고, 결과는 폴링이 따라간다.
+- **작업 버튼** — `hx-post` + `hx-disable="this"`(두 번 누르기 방지) + 가벼운 것은 `hx-confirm`(브라우저 확인 창). 무거운 것(기대는 앱까지 중지, 업데이트 적용, `force`, 승인, 콘솔 자신의 중지)은 서버가 그린 확인 모달을 `#modal` 로 받아 그 안의 폼으로 보낸다. 런처는 수명주기 조작에 `202` 를 주므로(§9.1) 콘솔은 곧바로 상태 조각을 다시 그려 돌려주고, 결과는 폴링이 따라간다.
 - **알림** — 결과는 응답 헤더 `HX-Trigger: {"toast":{"level":"success|info|warning|danger","message":"…"}}` 로 싣고 `app.js` 가 Bootstrap 토스트로 보인다. 런처의 거절(`{"code","message"}`)은 code 마다 한국어 문장으로 바꾼다(`messages_ko.properties` — 예: `not-approved` → "승인 전에는 시작할 수 없습니다. 런처 PC 에서 승인하세요", `dependency-not-running`, `remote-app`, `updating`, `already-running`). 모르는 code 는 런처의 `message` 그대로. 콘솔이 처리한 거절은 `200` + 바뀌지 않은 조각 + 토스트다 — htmx 는 4xx·5xx 를 기본으로 교체하지 않으므로 상태 코드로 화면을 바꾸지 않는다.
 - **런처에 연결할 수 없을 때** — 조각은 마지막으로 받은 내용 위에 "런처에 연결할 수 없음 — 마지막 정보 10:42:13" 띠를 `hx-swap-oob` 로 얹고 폴링은 계속한다. 작업 버튼은 막는다.
 - **CSRF 토큰이 맞지 않을 때**(콘솔 재시작으로 세션이 사라졌다) — htmx 요청에는 `HX-Refresh: true` 를 돌려 페이지를 다시 읽게 한다(htmx 는 이 헤더를 상태 코드보다 먼저 처리한다). 그렇지 않으면 403 이 조용히 무시돼 버튼이 아무 일도 하지 않는 것처럼 보인다.
-- **htmx 설정** (레이아웃의 `<meta name="htmx-config">`): `allowEval=false` · `includeIndicatorStyles=false` · `historyCacheSize=0` · `historyRestoreAsHxRequest=false` · `selfRequestsOnly=true`. 이유는 아래 "보안 정리".
+- **htmx 설정** (레이아웃의 `<meta name="htmx-config">`): `includeIndicatorCSS=false` · `implicitInheritance=true` · `history="reload"` · `mode="same-origin"` · `noSwap=[204,304,"4xx","5xx"]` · `defaultTimeout=0`. 응답 조각의 스크립트는 `app.js` 가 교체 전에 제거한다.
 - **`app.js` 가 하는 일은 넷뿐이다** (프레임워크 없음, 100줄 안쪽): CSRF 헤더 싣기 · `toast` 이벤트 → Bootstrap 토스트 · `#modal` 에 들어온 모달 열고 닫기 · 숨은 탭의 폴링 멈추기. 그 밖의 동작은 모두 서버가 그린 HTML 과 `hx-*` 속성으로 한다.
 
 **설정 화면** (`/apps/{id}/config`)
@@ -1459,8 +1459,8 @@ console/src/main/resources/
 
 - **출력은 모두 이스케이프한다.** 런처·앱·GitHub 에서 온 글자(상태 사유, `waitReason`, 릴리즈 노트, 로그, 상태 확인 오류, 설정 값)는 `th:text` 로만 넣는다. 템플릿에 `th:utext` 를 쓰지 않는다(시험이 템플릿을 훑어 확인한다). 릴리즈 노트는 마크다운을 해석하지 않고 글자 그대로(`white-space: pre-wrap`).
 - **뷰 이름에 요청 값을 섞지 않는다.** Thymeleaf 는 뷰 이름 안의 전처리 식(`__${…}__`)을 실행하므로, 요청 값(탭 이름 등)으로 뷰 이름을 만들면 서버에서 식이 실행될 수 있다. 탭은 enum, 뷰 이름은 상수.
-- **CSP**: `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`(`img-src data:` 는 Bootstrap 의 CSS 안 SVG 때문). 인라인 `<script>`·`style=`·`hx-on` 을 쓰지 않는다. 그래서 htmx 는 `allowEval=false`(트리거 필터·`hx-on`·`js:` 값을 끈다), `includeIndicatorStyles=false`(htmx 가 넣는 인라인 스타일 대신 표시기 CSS 를 `app.css` 에).
-- **브라우저에 남기지 않는다**: htmx `historyCacheSize=0`(설정 값이 든 화면을 localStorage 에 두지 않는다), HTML 은 `Cache-Control: no-store`.
+- **CSP**: `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`(`img-src data:` 는 Bootstrap 의 CSS 안 SVG 때문). 인라인 `<script>`·`style=`·`hx-on` 을 쓰지 않는다. CSP 가 eval 을 막고, htmx 의 `includeIndicatorCSS=false` 대신 표시기 CSS 를 `app.css` 에 둔다.
+- **브라우저에 남기지 않는다**: htmx 4 는 기본적으로 페이지를 localStorage 에 캐시하지 않고, HTML 은 `Cache-Control: no-store`.
 - **관리 토큰은 콘솔 서버 메모리에만** 둔다 — 템플릿·응답·로그에 싣지 않고, 브라우저는 런처를 직접 부르지 않는다(§10.1.1 의 앱 토큰 규칙과 같다).
 - 상태를 바꾸는 요청은 POST + CSRF 만. GET 은 아무것도 바꾸지 않는다.
 - `env.*` 값은 LAN 응답에 **싣지 않는다**(`●●●●` 로 바꿔 보낸다 — CSS 로 가리는 것이 아니다). 원문 보기도 같다.

@@ -1,4 +1,4 @@
-/* app-launcher-console. htmx 의 includeIndicatorStyles=false(CSP — 인라인 스타일 금지)라 표시기 규칙을 여기에 둔다 */
+/* app-launcher-console. htmx 의 includeIndicatorCSS=false 라 표시기 규칙을 여기에 둔다 */
 .htmx-indicator { opacity: 0; }
 /* 바로 안쪽만 — 폴링 영역 전체가 요청 중일 때 그 안의 버튼 표시기까지 켜지지 않게 */
 .htmx-request > .htmx-indicator, .htmx-request.htmx-indicator { opacity: 1; transition: opacity 200ms ease-in; }
