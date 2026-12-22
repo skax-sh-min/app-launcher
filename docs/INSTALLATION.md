@@ -529,6 +529,7 @@ log.dir=logs
 log.keep-days=30
 on-shutdown=leave-running
 time-zone=                 # 비면 시스템 시간대. update.check 의 cron 과 로그 시각에 쓴다(예: Asia/Seoul)
+tick=1000ms                # 감독 루프 주기(최소 10ms). 보통 바꾸지 않는다
 
 # 앱 자동 등록 (7절)
 register.enabled=true              # 앱이 스스로 하는 등록(POST /register)을 받는다
@@ -537,6 +538,8 @@ monitor.interval=10m               # 자동 등록 앱의 상태 확인 주기
 monitor.failure-threshold=3        # 이만큼 연속으로 답이 없으면 감시를 멈춘다(OFFLINE)
 monitor.update-check=interval:1h   # 자동 등록 앱의 업데이트 확인 주기(업데이트 설정이 있을 때)
 ```
+
+설명과 함께 모든 런처 설정을 담은 [예제 파일](../examples/launcher.properties)도 있다. 예제의 시간대는 `Asia/Seoul`이다.
 
 상대 경로는 런처 home 기준이다. `on-shutdown=leave-running`이면 런처는 종료할 때 앱을 멈추지 않는다. 앱도 함께 중지하려면
 `stop-apps`로 설정하거나 서비스 중지 전에 `--ctl stop --all`을 실행한다. Windows의 WinSW 서비스는 이 설정과 관계없이 앱까지 끝낸다

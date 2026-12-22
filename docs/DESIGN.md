@@ -193,7 +193,7 @@ log.dir=logs
 log.keep-days=30
 on-shutdown=leave-running    # 런처 서비스가 멈출 때: leave-running(기본) | stop-apps (§5.3)
 time-zone=                   # 비면 시스템 시간대. cron 식(update.check)과 로그 시각의 시간대. 예: Asia/Seoul
-tick=500ms                   # 감독 루프 주기(10ms 이상). 보통 바꾸지 않는다 — 시험이 줄여 쓴다
+tick=1000ms                  # 감독 루프 주기(10ms 이상). 보통 바꾸지 않는다 — 시험이 줄여 쓴다
 
 # ── 앱 자동 등록 (§9.6) ──
 register.enabled=true        # 앱의 자동 등록 요청(POST /register)을 받는다. false 면 403
