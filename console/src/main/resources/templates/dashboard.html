@@ -11,7 +11,7 @@
         <h1 class="h4 mb-0">앱</h1>
         <div class="d-flex gap-2">
             <button type="button" class="btn btn-sm btn-outline-success" th:hx-post="@{/apps/start-all}" hx-swap="none"
-                    hx-disabled-elt="this" hx-confirm="설정대로 모든 앱을 시작할까요? (승인 전 · 원격 · 사용하지 않는 앱은 빼고)">
+                    hx-disable="this" hx-confirm="설정대로 모든 앱을 시작할까요? (승인 전 · 원격 · 사용하지 않는 앱은 빼고)">
                 <i class="bi bi-play-fill"></i> 모두 시작
             </button>
             <button type="button" class="btn btn-sm btn-outline-danger" th:hx-get="@{/apps/stop-all/confirm}" hx-target="#modal" hx-swap="innerHTML">
@@ -82,6 +82,11 @@
                             <i class="bi bi-shield-exclamation"></i> 승인 대기</span>
                         <span th:if="${a.restartNeeded}" class="badge text-bg-secondary" title="실행 설정을 바꿨는데 돌고 있는 프로세스는 옛 설정입니다">
                             <i class="bi bi-arrow-clockwise"></i> 재시작 필요</span>
+                        <span th:if="${a.lifecycleOperation != null}" class="badge text-bg-warning"
+                              th:title="${a.lifecycleOperation.waitReason}">
+                            <i class="bi bi-hourglass-split"></i>
+                            <span th:text="${a.lifecycleOperation.operation == 'restart' ? '재시작 대기' : '중지 대기'}">중지 대기</span>
+                        </span>
                         <span th:if="${a.enabled == false}" class="badge text-bg-light">사용 안 함</span>
                     </td>
                     <td class="small" th:text="${@fmt.kind(a)}">업데이트</td>
@@ -112,16 +117,20 @@
                                 </li>
                                 <li>
                                     <button type="button" class="dropdown-item" th:hx-post="@{/apps/{id}/restart(id=${a.id})}" hx-swap="none"
+                                            th:disabled="${a.lifecycleOperation != null or a.updating == true}"
                                             th:hx-confirm="|${a.id} 를 재시작할까요?|">
                                         <i class="bi bi-arrow-repeat"></i> 재시작
                                     </button>
                                 </li>
                                 <li>
                                     <button th:if="${a.id != selfId}" type="button" class="dropdown-item text-danger"
-                                            th:hx-post="@{/apps/{id}/stop(id=${a.id})}" hx-swap="none" th:hx-confirm="|${a.id} 를 중지할까요?|">
+                                            th:hx-post="@{/apps/{id}/stop(id=${a.id})}" hx-swap="none"
+                                            th:disabled="${a.lifecycleOperation != null or a.updating == true}"
+                                            th:hx-confirm="|${a.id} 를 중지할까요?|">
                                         <i class="bi bi-stop-fill"></i> 중지
                                     </button>
                                     <button th:if="${a.id == selfId}" type="button" class="dropdown-item text-danger"
+                                            th:disabled="${a.lifecycleOperation != null or a.updating == true}"
                                             th:hx-get="@{/apps/{id}/stop/confirm(id=${a.id})}" hx-target="#modal" hx-swap="innerHTML">
                                         <i class="bi bi-stop-fill"></i> 중지…
                                     </button>

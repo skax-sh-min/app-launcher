@@ -28,10 +28,12 @@ public class Htmx {
         return req.getHeader("HX-Request") != null;
     }
 
-    /** 이 요청이 바꿀 자리 — {@code HX-Target}(요소 id). */
+    /** 이 요청이 바꿀 자리 — htmx 4 의 {@code 태그#id} 와 이전의 {@code id} 를 모두 받는다. */
     public static String target(HttpServletRequest req) {
         String t = req.getHeader("HX-Target");
-        return t == null ? "" : t;
+        if (t == null) return "";
+        int hash = t.indexOf('#');
+        return hash < 0 ? t : t.substring(hash + 1);
     }
 
     public static void vary(HttpServletResponse res) {

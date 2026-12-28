@@ -27,6 +27,10 @@
                 <i class="bi bi-shield-exclamation"></i> 승인 대기</span>
             <span th:if="${app.remoteHost != null}" class="badge text-bg-light"><i class="bi bi-pc-display"></i>
                 원격 <span th:text="${app.remoteHost}">192.168.0.20</span></span>
+            <span th:if="${app.lifecycleOperation != null}" class="badge text-bg-warning">
+                <i class="bi bi-hourglass-split"></i>
+                <span th:text="${app.lifecycleOperation.operation == 'restart' ? '재시작 대기' : '중지 대기'}">중지 대기</span>
+            </span>
             <span th:unless="${#lists.isEmpty(app.restartNeeded)}" class="badge text-bg-secondary"
                   th:title="|바뀐 실행 설정: ${@fmt.list(app.restartNeeded)}|">
                 <i class="bi bi-arrow-clockwise"></i> 재시작 필요</span>
@@ -34,19 +38,31 @@
 
             <div class="ms-auto d-flex gap-2" th:unless="${app.state == 'config-error'}">
                 <button type="button" class="btn btn-sm btn-outline-success" th:hx-post="@{/apps/{id}/start(id=${app.id})}"
-                        hx-swap="none" hx-disabled-elt="this"><i class="bi bi-play-fill"></i> 시작</button>
+                        hx-swap="none" hx-disable="this"><i class="bi bi-play-fill"></i> 시작</button>
                 <button type="button" class="btn btn-sm btn-outline-primary" th:hx-post="@{/apps/{id}/restart(id=${app.id})}"
-                        hx-swap="none" hx-disabled-elt="this" th:hx-confirm="|${app.id} 를 재시작할까요?|">
+                        hx-swap="none" hx-disable="this" th:disabled="${app.lifecycleOperation != null or app.updating == true}"
+                        th:hx-confirm="|${app.id} 를 재시작할까요?|">
                     <i class="bi bi-arrow-repeat"></i> 재시작</button>
                 <button th:if="${app.id != selfId}" type="button" class="btn btn-sm btn-outline-danger"
-                        th:hx-post="@{/apps/{id}/stop(id=${app.id})}" hx-swap="none" hx-disabled-elt="this"
+                        th:hx-post="@{/apps/{id}/stop(id=${app.id})}" hx-swap="none" hx-disable="this"
+                        th:disabled="${app.lifecycleOperation != null or app.updating == true}"
                         th:hx-confirm="|${app.id} 를 중지할까요?|"><i class="bi bi-stop-fill"></i> 중지</button>
                 <button th:if="${app.id == selfId}" type="button" class="btn btn-sm btn-outline-danger"
+                        th:disabled="${app.lifecycleOperation != null or app.updating == true}"
                         th:hx-get="@{/apps/{id}/stop/confirm(id=${app.id})}" hx-target="#modal" hx-swap="innerHTML"><i class="bi bi-stop-fill"></i> 중지…</button>
+                <button th:if="${app.lifecycleOperation != null and app.lifecycleOperation.stage == 'waiting-stop'}"
+                        type="button" class="btn btn-sm btn-outline-secondary"
+                        th:hx-post="@{/apps/{id}/lifecycle/cancel(id=${app.id})}" hx-swap="none">
+                    <i class="bi bi-x-circle"></i> 대기 취소
+                </button>
             </div>
         </div>
         <div class="small mt-1" th:if="${app.reason != null and !app.reason.isBlank()}">
             <span class="text-body-secondary">사유</span> <span th:text="${app.reason}">started (pid 12345)</span>
+        </div>
+        <div class="small mt-1" th:if="${app.lifecycleOperation != null and app.lifecycleOperation.waitReason != null}">
+            <span class="text-body-secondary">중지 대기 사유</span>
+            <span th:text="${app.lifecycleOperation.waitReason}">작업 중</span>
         </div>
     </div>
 

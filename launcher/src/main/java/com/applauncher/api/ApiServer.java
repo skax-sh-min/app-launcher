@@ -35,8 +35,9 @@ import java.util.function.Supplier;
  *
  * <ul>
  *   <li>관리자 토큰({@code launcher.token}) — 모든 경로.</li>
- *   <li>앱 범위 토큰({@code <앱 home>/.launcher/app.token}) — 자기 앱의 {@code /apps/{id}/update} 경로와 {@code POST /apps/{id}/restart} 만.
- *       check·apply·restart 는 앱 설정의 {@code app-api.allow-check}/{@code allow-apply}/{@code allow-restart} 가 켜져 있어야 한다.</li>
+ *   <li>앱 범위 토큰({@code <앱 home>/.launcher/app.token}) — 자기 앱의 {@code /apps/{id}/update}, {@code POST /apps/{id}/restart},
+ *       {@code POST /apps/{id}/lifecycle/cancel} 만. check·apply·restart 는 앱 설정의
+ *       {@code app-api.allow-check}/{@code allow-apply}/{@code allow-restart} 가 켜져 있어야 한다.</li>
  * </ul>
  */
 public final class ApiServer {
@@ -106,11 +107,14 @@ public final class ApiServer {
     }
 
     private void route(HttpExchange ex, String method, List<String> seg, Map<String, String> q, Caller caller) throws IOException {
-        // 앱 토큰은 /apps/{own}/update 와 POST /apps/{own}/restart 만
+        // 앱 토큰은 /apps/{own}/update, POST /apps/{own}/restart, 자기 restart 대기 취소만
         boolean updatePath = seg.size() >= 3 && seg.get(0).equals("apps") && seg.get(2).equals("update");
         boolean restartPath = seg.size() == 3 && seg.get(0).equals("apps") && seg.get(2).equals("restart") && method.equals("POST");
-        if (caller == Caller.APP && !updatePath && !restartPath) {
-            send(ex, 403, Map.of("code", "forbidden", "message", "an app token may only use /apps/{its id}/update and /apps/{its id}/restart"));
+        boolean lifecycleCancelPath = seg.size() == 4 && seg.get(0).equals("apps") && seg.get(2).equals("lifecycle")
+                && seg.get(3).equals("cancel") && method.equals("POST");
+        if (caller == Caller.APP && !updatePath && !restartPath && !lifecycleCancelPath) {
+            send(ex, 403, Map.of("code", "forbidden",
+                    "message", "an app token may only use /apps/{its id}/update, /restart, and /lifecycle/cancel"));
             return;
         }
         // 다른 PC 의 원격 앱 토큰은 조회 전용 — 내부망을 평문으로 지나는 토큰이다(DESIGN §9.6)
@@ -138,7 +142,7 @@ public final class ApiServer {
                     return;
                 }
                 if (seg.get(0).equals("apps") && method.equals("POST") && id.equals("stop-all")) {
-                    op(ex, manager::stopAllApps);
+                    op(ex, () -> manager.stopAllApps("true".equals(q.get("force"))));
                     return;
                 }
                 if (seg.get(0).equals("apps") && method.equals("GET")) {
@@ -156,10 +160,22 @@ public final class ApiServer {
                             return;
                         }
                         case "stop" -> {
-                            op(ex, () -> manager.stop(id, "true".equals(q.get("cascade"))));
+                            boolean force = "true".equals(q.get("force"));
+                            if (force && caller == Caller.APP) {
+                                send(ex, 400, Map.of("code", "force-not-allowed",
+                                        "message", "an app token cannot skip stop-check (force) - only the admin token can"));
+                                return;
+                            }
+                            op(ex, () -> manager.stop(id, "true".equals(q.get("cascade")), force));
                             return;
                         }
                         case "restart" -> {
+                            boolean force = "true".equals(q.get("force"));
+                            if (force && caller == Caller.APP) {
+                                send(ex, 400, Map.of("code", "force-not-allowed",
+                                        "message", "an app token cannot skip stop-check (force) - only the admin token can"));
+                                return;
+                            }
                             if (caller == Caller.APP) {
                                 if (!manager.config(id).map(c -> c.appApi().allowRestart()).orElse(false)) {
                                     send(ex, 403, Map.of("code", "forbidden", "message", "app-api.allow-restart is off"));
@@ -167,7 +183,7 @@ public final class ApiServer {
                                 }
                                 op(ex, () -> manager.restartByApp(id));
                             } else {
-                                op(ex, () -> manager.restart(id));
+                                op(ex, () -> manager.restart(id, force));
                             }
                             return;
                         }
@@ -209,6 +225,15 @@ public final class ApiServer {
                 }
             }
             case 4 -> {
+                if (seg.get(0).equals("apps") && seg.get(2).equals("lifecycle") && seg.get(3).equals("cancel")
+                        && method.equals("POST")) {
+                    if (caller == Caller.APP && !manager.config(id).map(c -> c.appApi().allowRestart()).orElse(false)) {
+                        send(ex, 403, Map.of("code", "forbidden", "message", "app-api.allow-restart is off"));
+                        return;
+                    }
+                    op(ex, () -> manager.cancelLifecycle(id, caller == Caller.APP));
+                    return;
+                }
                 if (seg.get(0).equals("apps") && seg.get(2).equals("update") && method.equals("POST")) {
                     Optional<AppConfig> cfg = manager.config(id);
                     if (cfg.isEmpty()) {

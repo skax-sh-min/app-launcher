@@ -146,6 +146,16 @@ class RegistrationConfigTest {
     }
 
     @Test
+    void launcherTickDefaultsToOneSecondButCanBeOverridden() throws IOException {
+        assertEquals(Duration.ofSeconds(1), LauncherSettings.load(tmp).tick());
+        Files.writeString(tmp.resolve("launcher.properties"), "tick=10ms\n");
+        assertEquals(Duration.ofMillis(10), LauncherSettings.load(tmp).tick());
+        Files.writeString(tmp.resolve("launcher.properties"), "tick=9ms\n");
+        assertTrue(assertThrows(ConfigException.class, () -> LauncherSettings.load(tmp))
+                .problems().stream().anyMatch(problem -> problem.contains("tick:")));
+    }
+
+    @Test
     void launcherSettingsHaveRegistrationDefaults() throws IOException {
         LauncherSettings s = LauncherSettings.load(tmp);
         assertTrue(s.registerEnabled());

@@ -128,6 +128,9 @@ public final class Supervisor {
     private volatile String checkError;
     private volatile Map<String, String> job;
     private volatile Map<String, String> lastResult = Map.of();
+    /** 일반 중지·재시작의 stop-check 대기 상태. 업데이트 job 과 분리해 디스크 복구 포맷을 바꾸지 않는다. */
+    private volatile Map<String, String> lifecycleOperation;
+    private volatile Map<String, String> lastLifecycleResult = Map.of();
     private volatile Instant lastManualCheck = Instant.EPOCH;
     private volatile boolean cancelRequested;
     /** 업데이트 소스가 바뀔 때마다 늘린다 — 그 전에 시작한 확인의 결과를 버린다. */
@@ -492,7 +495,7 @@ public final class Supervisor {
             Log.info(cfg.id(), "restart requested by the app skipped - the app was stopped meanwhile (" + state.lower() + ")");
             return;
         }
-        doRestart();
+        startLifecycle("restart", "restarting by request", false, "app");
     }
 
     /** 선행 앱의 상태 변화 — {@code depends-on.on-failure}. */
@@ -1150,6 +1153,20 @@ public final class Supervisor {
         return true;
     }
 
+    /** 일반 중지·재시작의 정지 확인 대기 중이면 취소를 요청한다. 앱은 자신이 요청한 재시작만 취소할 수 있다. */
+    boolean requestLifecycleCancel(boolean appCaller) {
+        Map<String, String> op = lifecycleOperation;
+        if (op == null || !"waiting-stop".equals(op.get("stage"))) return false;
+        if (appCaller && (!"app".equals(op.get("requestedBy")) || !"restart".equals(op.get("operation")))) return false;
+        cancelRequested = true;
+        return true;
+    }
+
+    boolean appLifecycleCancellable() {
+        Map<String, String> op = lifecycleOperation;
+        return op != null && "app".equals(op.get("requestedBy")) && "restart".equals(op.get("operation"));
+    }
+
     /** 작업 스레드 — 앱은 아직 그대로 돈다. */
     private void prepare(Release rel, Map<String, String> j) {
         Path jar = layout.stagingDir().resolve(rel.jarName());
@@ -1168,7 +1185,7 @@ public final class Supervisor {
             submit(() -> finishRejected(j, "download-failed: " + (e.getMessage() == null ? e : e.getMessage()), false));
             return;
         }
-        String notReady = waitUntilStoppable(j);
+        String notReady = waitUntilStoppable(j, j.get("version"), Boolean.parseBoolean(j.get("force")), true);
         if (notReady != null) {
             if (notReady.isEmpty()) {
                 busy = false;                         // 런처가 멈추는 중 — waiting-stop 으로 남아 다음 기동에 버려진다
@@ -1208,10 +1225,10 @@ public final class Supervisor {
      *
      * @return 진행해도 되면 null, 거절 사유(busy-timeout · cancelled), 런처가 멈추는 중이면 빈 문자열
      */
-    private String waitUntilStoppable(Map<String, String> j) {
+    private String waitUntilStoppable(Map<String, String> details, String version, boolean force, boolean updateJob) {
         AppConfig.StopCheck sc = cfg.stopCheck();
         boolean appRunning = proc != null && proc.alive();
-        if (sc.url() == null || !appRunning || Boolean.parseBoolean(j.get("force"))) return null;
+        if (sc.url() == null || !appRunning || force) return null;
         Instant since = Instant.now();
         Instant deadline = sc.unlimited() ? null : since.plus(sc.timeout());
         String lastReason = "";
@@ -1221,23 +1238,25 @@ public final class Supervisor {
             if (cancelRequested) return "cancelled" + (lastReason.isEmpty() ? "" : " (app said: " + lastReason + ")");
             AppProcess p = proc;
             if (p == null || !p.alive()) return null;                // 앱이 이미 멈췄다 — 물을 상대가 없다
-            StopChecker.Answer a = StopChecker.ask(sc.url(), j.get("version"), runningToken, cfg.health().timeout());
+            StopChecker.Answer a = StopChecker.ask(sc.url(), version, runningToken, cfg.health().timeout());
             if (a.ready()) {
-                if (!first) Log.info(cfg.id(), "the app is ready to stop - continuing the update");
+                if (!first) Log.info(cfg.id(), "the app is ready to stop - continuing " + (updateJob ? "the update"
+                        : details.getOrDefault("operation", "the lifecycle request")));
                 return null;
             }
             if (first || !a.reason().equals(lastReason)) {
                 Log.info(cfg.id(), "waiting until the app can stop: " + (a.reason().isEmpty() ? "(no reason given)" : a.reason()));
             }
             lastReason = a.reason();
-            j.put("waitReason", lastReason);
+            details.put("waitReason", lastReason);
             if (first) {
                 // 첫 "아직 안 됨" 에서야 대기 단계로 — 처음부터 준비됐으면 대기 단계를 보이지 않는다, 보일 때는 늘 사유가 있다
-                j.put("waitingSince", since.toString());
-                if (deadline != null) j.put("waitDeadline", deadline.toString());
-                stage(j, "waiting-stop");
+                details.put("waitingSince", since.toString());
+                if (deadline != null) details.put("waitDeadline", deadline.toString());
+                if (updateJob) stage(details, "waiting-stop");
+                else details.put("stage", "waiting-stop");
             } else {
-                writeJob();
+                if (updateJob) writeJob();
             }
             first = false;
             Instant next = Instant.now().plus(sc.interval());
@@ -1251,6 +1270,64 @@ public final class Supervisor {
                         + (lastReason.isEmpty() ? "" : " (last: " + lastReason + ")");
             }
         }
+    }
+
+    /**
+     * 일반 중지·재시작을 stop-check 와 함께 시작한다. 호출은 supervisor 루프에서 한다.
+     *
+     * @return 최종 상태를 기다릴 수 있는 future
+     */
+    CompletableFuture<String> startLifecycle(String operation, String why, boolean force, String requestedBy) {
+        if (busy) return CompletableFuture.completedFuture("busy");
+        busy = true;
+        cancelRequested = false;
+        Map<String, String> op = Collections.synchronizedMap(new LinkedHashMap<>());
+        op.put("operation", operation);
+        op.put("requestedBy", requestedBy);
+        op.put("stage", "checking-stop");
+        op.put("force", String.valueOf(force));
+        op.put("startedAt", Instant.now().toString());
+        lifecycleOperation = op;
+        CompletableFuture<String> done = new CompletableFuture<>();
+        Thread.ofVirtual().name("lifecycle-" + operation + "-" + cfg.id()).start(() -> {
+            String failure = waitUntilStoppable(op, currentVersionText(), force, false);
+            if (failure != null) {
+                submit(() -> finishLifecycle(op, failure, done));
+                return;
+            }
+            submit(() -> runLifecycle(op, why, done));
+        });
+        return done;
+    }
+
+    private void runLifecycle(Map<String, String> op, String why, CompletableFuture<String> done) {
+        if (shuttingDown) {
+            finishLifecycle(op, "cancelled: launcher is shutting down", done);
+            return;
+        }
+        busy = false;
+        op.put("stage", "stopping");
+        if ("restart".equals(op.get("operation"))) {
+            doRestart();
+        } else {
+            doStop(why);
+        }
+        finishLifecycle(op, "ok", done);
+    }
+
+    private void finishLifecycle(Map<String, String> op, String status, CompletableFuture<String> done) {
+        Map<String, String> result = new LinkedHashMap<>();
+        synchronized (op) {
+            result.putAll(op);
+        }
+        result.put("status", status);
+        result.put("finishedAt", Instant.now().toString());
+        lastLifecycleResult = result;
+        lifecycleOperation = null;
+        busy = false;
+        cancelRequested = false;
+        if (!"ok".equals(status)) Log.warn(cfg.id(), op.get("operation") + " rejected: " + status);
+        done.complete(status);
     }
 
     /** 루프 — 멈추고, 데이터를 백업하고, 설치하고, 포인터를 바꾸고, 시험한다. */
@@ -1603,7 +1680,9 @@ public final class Supervisor {
         m.put("updateAvailable", cfg.updatable() && available());
         Release lr = latest;
         m.put("latestVersion", cfg.updatable() && lr != null ? lr.version().toString() : null);
-        m.put("updating", busy);
+        m.put("updating", busy && lifecycleOperation == null);
+        Map<String, String> op = lifecycleOperation;
+        m.put("lifecycleOperation", op == null ? null : copyMap(op));
         List<String> rn = restartNeeded();
         m.put("restartNeeded", detail ? rn : (Object) !rn.isEmpty());
         if (detail) {
@@ -1613,9 +1692,16 @@ public final class Supervisor {
             m.put("logFile", logFilePath());
             m.put("lastLifecycle", lastLifecycle);
             m.put("lastAliveAt", lastAliveAt == null ? null : lastAliveAt.toString());
+            m.put("lastLifecycleResult", lastLifecycleResult.isEmpty() ? null : lastLifecycleResult);
             m.put("update", updateStatus(false, false));
         }
         return m;
+    }
+
+    private static Map<String, String> copyMap(Map<String, String> source) {
+        synchronized (source) {
+            return new LinkedHashMap<>(source);
+        }
     }
 
     /** 앱용 API 의 {@code GET /apps/{id}/update} 본문 — DESIGN §9.3. */
@@ -1655,6 +1741,9 @@ public final class Supervisor {
             m.put("job", jm);
         }
         m.put("lastResult", lastResult.isEmpty() ? null : lastResult);
+        Map<String, String> op = lifecycleOperation;
+        m.put("lifecycleOperation", op == null ? null : copyMap(op));
+        m.put("lastLifecycleResult", lastLifecycleResult.isEmpty() ? null : lastLifecycleResult);
         m.put("canCheck", canCheck);
         m.put("canApply", canApply);
         return m;

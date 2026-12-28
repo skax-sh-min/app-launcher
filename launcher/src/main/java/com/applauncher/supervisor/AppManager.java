@@ -314,7 +314,7 @@ public final class AppManager implements Peers {
 
     /** 런처 종료 — {@code stopApps} 면 기대는 앱부터 역순으로 멈춘다. */
     public void shutdown(boolean stopApps) {
-        if (stopApps) stopAllAndWait(Duration.ofMinutes(5));
+        if (stopApps) stopAllAndWait(Duration.ofMinutes(5), true);
         List<Supervisor> reverse = new ArrayList<>(sups.values());
         java.util.Collections.reverse(reverse);
         for (Supervisor s : reverse) s.shutdown(stopApps, Duration.ofSeconds(60));   // 대기열에 남은 시작이 있었으면 여기서 멈춘다
@@ -375,7 +375,7 @@ public final class AppManager implements Peers {
         return OpResult.accepted("starting " + id).with("alsoStarting", alsoStarted);
     }
 
-    public OpResult stop(String id, boolean cascade) {
+    public OpResult stop(String id, boolean cascade, boolean force) {
         OpResult bad = check(id);
         if (bad != null) return bad;
         Supervisor rs = sups.get(id);
@@ -395,28 +395,30 @@ public final class AppManager implements Peers {
                     + " - stop them first or use cascade").with("dependents", running);
         }
         for (String d : running) {
-            if (sups.get(d).busy()) return OpResult.error(409, "busy", d + " is being updated");
+            if (sups.get(d).busy() && !force) return OpResult.error(409, "busy", d + " has an operation in progress");
         }
         List<String> order = new ArrayList<>(running);
         java.util.Collections.reverse(order);                   // 기대는 앱부터
         order.add(id);
         Thread.ofVirtual().name("stop-" + id).start(() -> {
-            for (String a : order) awaitStop(a, "stopped by request");
+            for (String a : order) awaitStop(a, "stopped by request", force, null);
         });
-        return OpResult.accepted("stopping " + order).with("order", order);
+        return OpResult.accepted(force ? "stopping " + order + " without waiting for stop-check" : "stopping " + order)
+                .with("order", order);
     }
 
-    public OpResult restart(String id) {
+    public OpResult restart(String id, boolean force) {
         OpResult bad = check(id);
         if (bad != null) return bad;
         Supervisor s = sups.get(id);
         if (!s.cfg.launchable()) return notLaunchable(s);
-        s.submit(s::doRestart);
-        return OpResult.accepted("restarting " + id);
+        s.submit(() -> s.startLifecycle("restart", "restarting by request", force, "admin"));
+        return OpResult.accepted("restarting " + id + (force ? " without waiting for stop-check" : ""));
     }
 
     /**
-     * 앱이 자기 재시작을 요청한다(설정 변경 적용 등) — {@code app-api.allow-restart} 는 API 가 거른다. 관리자 재시작처럼 정지 확인은 묻지 않는다.
+     * 앱이 자기 재시작을 요청한다(설정 변경 적용 등) — {@code app-api.allow-restart} 는 API 가 거른다.
+     * 관리자 재시작과 같은 stop-check 대기 정책을 사용한다.
      * 앱이 202 를 받고 자기 요청을 마무리할 수 있도록 {@link #APP_RESTART_DELAY} 뒤에 멈춘다. 재시작 루프를 막으려고 {@link #APP_RESTART_GAP} 간격으로 제한한다.
      */
     public OpResult restartByApp(String id) {
@@ -455,13 +457,13 @@ public final class AppManager implements Peers {
         return OpResult.accepted("starting all").with("apps", started);
     }
 
-    public OpResult stopAllApps() {
-        Thread.ofVirtual().name("stop-all").start(() -> stopAllAndWait(Duration.ofMinutes(5)));
+    public OpResult stopAllApps(boolean force) {
+        Thread.ofVirtual().name("stop-all").start(() -> stopAllAndWait(Duration.ofMinutes(5), force));
         return OpResult.accepted("stopping all (dependents first)");
     }
 
     /** 기대는 앱이 모두 멈춘 앱부터 물결처럼 멈춘다 — 같은 물결 안은 동시에. */
-    void stopAllAndWait(Duration limit) {
+    void stopAllAndWait(Duration limit, boolean force) {
         Instant deadline = Instant.now().plus(limit);
         while (Instant.now().isBefore(deadline)) {
             List<String> wave = new ArrayList<>();
@@ -473,7 +475,8 @@ public final class AppManager implements Peers {
                 if (dependentsDown) wave.add(s.cfg.id());
             }
             if (wave.isEmpty()) return;
-            List<Thread> ts = wave.stream().map(a -> Thread.ofVirtual().start(() -> awaitStop(a, "stopped (stop all)"))).toList();
+            List<Thread> ts = wave.stream().map(a ->
+                    Thread.ofVirtual().start(() -> awaitStop(a, "stopped (stop all)", force, deadline))).toList();
             for (Thread t : ts) {
                 try {
                     t.join();
@@ -485,10 +488,10 @@ public final class AppManager implements Peers {
         }
     }
 
-    private void awaitStop(String id, String why) {
+    private void awaitStop(String id, String why, boolean force, Instant deadline) {
         Supervisor s = sups.get(id);
-        // 정지 확인을 기다리는 업데이트는 취소한다 — 그대로 두면 doStop 이 바쁜 앱을 건너뛰어 "모두 중지" 가 한도(5분)까지 돈다
-        if (s.busy() && s.requestCancel()) {
+        // 전체 중지는 기존 stop-check 대기를 취소한 뒤 다시 시작한다. 특히 force=true 에서 기존 재시작 대기가 영구히 막지 못하게 한다.
+        if (s.busy() && (s.requestCancel() || s.requestLifecycleCancel(false))) {
             Instant until = Instant.now().plusSeconds(10);
             while (s.busy() && Instant.now().isBefore(until)) {
                 try {
@@ -500,10 +503,13 @@ public final class AppManager implements Peers {
             }
         }
         try {
-            s.call(() -> {
-                s.doStop(why);
-                return null;
-            }).get(s.cfg.shutdown().timeout().plusSeconds(30).toMillis(), TimeUnit.MILLISECONDS);
+            CompletableFuture<String> done = s.call(() -> s.startLifecycle("stop", why, force, "admin")).get(10, TimeUnit.SECONDS);
+            long remainingMillis = deadline == null ? Long.MAX_VALUE : Math.max(1, Duration.between(Instant.now(), deadline).toMillis());
+            String result = deadline == null ? done.get() : done.get(remainingMillis, TimeUnit.MILLISECONDS);
+            if (!"ok".equals(result)) Log.warn(id, "stop was not completed: " + result);
+        } catch (java.util.concurrent.TimeoutException e) {
+            if (s.requestLifecycleCancel(false)) Log.warn(id, "stop-all deadline reached - cancelled the stop-check wait");
+            else Log.warn(id, "stop-all deadline reached while stopping");
         } catch (Exception e) {
             Log.warn(id, "stop did not finish: " + e);
         }
@@ -525,7 +531,7 @@ public final class AppManager implements Peers {
         Supervisor s = sups.get(id);
         if (s == null) return OpResult.error(404, "unknown-app", "no app named " + id);
         if (s.locked()) return OpResult.error(409, "locked", s.state().lower() + ": locked by another launcher");
-        if (s.busy()) return OpResult.error(409, "busy", id + " is being updated");
+        if (s.busy()) return OpResult.error(409, "busy", id + " has an operation in progress");
         return null;
     }
 
@@ -600,6 +606,19 @@ public final class AppManager implements Peers {
             return OpResult.error(409, "not-waiting", id + " has no update waiting for stop-check (only that stage can be cancelled)");
         }
         return OpResult.accepted("cancelling the update of " + id);
+    }
+
+    /** 일반 중지·재시작의 stop-check 대기를 취소한다. */
+    public OpResult cancelLifecycle(String id, boolean appCaller) {
+        Supervisor s = sups.get(id);
+        if (s == null) return OpResult.error(404, "unknown-app", "no app named " + id);
+        if (appCaller && !s.appLifecycleCancellable()) {
+            return OpResult.error(403, "forbidden", "an app token may only cancel its own restart request");
+        }
+        if (!s.requestLifecycleCancel(appCaller)) {
+            return OpResult.error(409, "not-waiting", id + " has no lifecycle request waiting for stop-check");
+        }
+        return OpResult.accepted("cancelling the lifecycle request for " + id);
     }
 
     // ═════════════════════════ 조회 ═════════════════════════

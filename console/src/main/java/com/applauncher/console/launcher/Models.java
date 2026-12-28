@@ -43,7 +43,7 @@ public final class Models {
     public record AppSummary(String id, String state, String reason, String since, Long pid, String version, Boolean enabled,
                              String origin, Boolean approved, String remoteHost, Health health, List<String> dependsOn,
                              List<String> waitingFor, String updateSource, Boolean updateAvailable, String latestVersion,
-                             Boolean updating, Boolean restartNeeded, List<String> requiredBy) {
+                             Boolean updating, LifecycleOperation lifecycleOperation, Boolean restartNeeded, List<String> requiredBy) {
     }
 
     /** {@code GET /apps/{id}}. */
@@ -51,7 +51,7 @@ public final class Models {
     public record AppDetail(String id, String state, String reason, String since, Long pid, String version, Boolean enabled,
                             String origin, Boolean approved, String remoteHost, Health health, List<String> dependsOn,
                             List<String> waitingFor, String updateSource, Boolean updateAvailable, String latestVersion,
-                            Boolean updating, List<String> restartNeeded, List<String> requiredBy, String home,
+                            Boolean updating, LifecycleOperation lifecycleOperation, List<String> restartNeeded, List<String> requiredBy, String home,
                             Integer crashesInWindow, String restartAt, String logFile, UpdateInfo update) {
     }
 
@@ -67,6 +67,10 @@ public final class Models {
     /** 진행 중인 업데이트(§7.9) — {@code waiting-stop} 일 때만 기다림 필드가 있다. */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record Job(String version, String stage, String waitingSince, String waitReason, String waitDeadline) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record LifecycleOperation(String operation, String stage, String waitingSince, String waitReason, String waitDeadline) {
     }
 
     /** {@code GET /apps/{id}/approve} 의 {@code app} — 무엇을 승인하는지(§9.6). */

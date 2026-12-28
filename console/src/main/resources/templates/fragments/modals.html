@@ -19,7 +19,7 @@
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">취소</button>
                 <button type="button" class="btn btn-danger" th:hx-post="@{/apps/{id}/stop(id=${appId},cascade=true)}" hx-swap="none"
-                        hx-disabled-elt="this">모두 중지</button>
+                        hx-disable="this">모두 중지</button>
             </div>
         </div>
     </div>
@@ -40,7 +40,7 @@
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">취소</button>
                 <button type="button" class="btn btn-danger" th:hx-post="@{/apps/{id}/stop(id=${appId})}" hx-swap="none"
-                        hx-disabled-elt="this">중지</button>
+                        hx-disable="this">중지</button>
             </div>
         </div>
     </div>
@@ -50,7 +50,7 @@
 <div th:fragment="apply" class="modal fade" tabindex="-1" aria-labelledby="modal-title" aria-hidden="true">
     <div class="modal-dialog modal-lg">
         <form class="modal-content" th:hx-post="@{/apps/{id}/update/apply(id=${appId})}" hx-swap="none"
-              hx-disabled-elt="find button[type=submit]">
+              hx-disable="find button[type=submit]">
             <input type="hidden" name="version" th:value="${version}">
             <div class="modal-header">
                 <h2 class="modal-title h5" id="modal-title">
@@ -91,7 +91,7 @@
 <div th:fragment="config-diff" class="modal fade" tabindex="-1" aria-labelledby="modal-title" aria-hidden="true">
     <div class="modal-dialog modal-lg">
         <form class="modal-content" th:hx-post="@{/apps/{id}/config/save(id=${appId})}" hx-swap="none"
-              hx-disabled-elt="find button[type=submit]">
+              hx-disable="find button[type=submit]">
             <input type="hidden" name="etag" th:value="${etag}">
             <input th:each="e : ${set}" type="hidden" th:name="|set.${e.key}|" th:value="${e.value}">
             <input th:each="k : ${remove}" type="hidden" name="remove" th:value="${k}">
@@ -147,7 +147,7 @@
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">취소</button>
-                <button type="button" class="btn btn-danger" th:hx-post="@{/apps/stop-all}" hx-swap="none" hx-disabled-elt="this">모두 중지</button>
+                <button type="button" class="btn btn-danger" th:hx-post="@{/apps/stop-all}" hx-swap="none" hx-disable="this">모두 중지</button>
             </div>
         </div>
     </div>

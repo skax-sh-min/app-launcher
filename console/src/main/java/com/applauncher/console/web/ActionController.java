@@ -51,6 +51,12 @@ public class ActionController {
         return lifecycle("/apps/" + id + "/restart", id + " 재시작을 요청했습니다", req, res, m);
     }
 
+    @PostMapping("/apps/{id}/lifecycle/cancel")
+    String cancelLifecycle(@PathVariable String id, HttpServletRequest req, HttpServletResponse res, Model m) {
+        AppController.checkId(id);
+        return lifecycle("/apps/" + id + "/lifecycle/cancel", id + " 작업의 대기 취소를 요청했습니다", req, res, m);
+    }
+
     @PostMapping("/apps/{id}/stop")
     String stop(@PathVariable String id, @RequestParam(name = "cascade", defaultValue = "false") boolean cascade,
                 HttpServletRequest req, HttpServletResponse res, Model m) {

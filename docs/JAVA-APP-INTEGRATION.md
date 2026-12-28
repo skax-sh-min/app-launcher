@@ -111,9 +111,9 @@ app-api.allow-restart=true
 일반적으로 앱 설정에서 `app-launcher.url`을 직접 지정할 필요가 없다.
 
 업데이트를 사용하지 않는 앱은 `update.source`를 `none`으로 두거나 생략한다. 이 경우 업데이트
-확인·적용 API와 stop-check 업데이트 절차는 사용할 수 없다. 실행 상태 확인이 필요하면 앱의
-`health.url`을 설정한다. 정상 종료를 원하면 `shutdown.url`을 설정하고 앱 연동 라이브러리를
-사용할 수 있다.
+확인·적용 API는 사용할 수 없다. 그러나 `stop-check.url`이 있으면 일반 중지·재시작에도
+정지 가능 여부 확인을 사용한다. 실행 상태 확인이 필요하면 앱의 `health.url`을 설정한다.
+정상 종료를 원하면 `shutdown.url`을 설정하고 앱 연동 라이브러리를 사용할 수 있다.
 
 ### 3.2 바쁜 작업의 정지 확인
 
@@ -322,6 +322,11 @@ final class UpdateService {
     void restartToApplySettings() {
         launcher.restart();
     }
+
+    /** 앱이 스스로 요청한 재시작의 stop-check 대기만 취소한다. */
+    void cancelRestartWait() {
+        launcher.cancelLifecycle();
+    }
 }
 ```
 
@@ -338,6 +343,8 @@ final class UpdateService {
 | `update.canCheck` | 즉시 확인 버튼을 제공할 수 있는지 |
 | `update.available`와 `update.canApply` | 둘 다 참일 때 적용 버튼을 제공할 수 있는지 |
 | `update.job.stage=waiting-stop` | 정지 가능 여부를 기다리는 중. `waitReason`과 취소 기능을 표시 |
+| `update.lifecycleOperation` | 일반 중지·재시작의 정지 확인 대기. `operation`, `stage`, `waitReason`, `waitingSince`, `waitDeadline`을 표시 |
+| `update.lastLifecycleResult` | 최근 중지·재시작 요청 결과(`status`, `operation`, `finishedAt` 등) |
 | `update.canRestart` | "재시작하여 적용" 버튼을 제공할 수 있는지 (`app-api.allow-restart`) |
 
 `status()`는 조회 결과를 30초 캐시하며 연결 불가도 상태로 돌려준다. `refresh()`는 캐시를
@@ -347,12 +354,15 @@ final class UpdateService {
 접수 후 비동기로 진행되며 새 버전 전환 때 현재 앱 프로세스가 종료되므로, 클라이언트 연결이
 끊긴 뒤 다시 열렸을 때 상태를 재조회한다.
 
-`restart()`는 이 앱의 재시작을 요청한다. 런처는 `202`를 돌려준 뒤 **5초 뒤** 이 앱만 정상 종료(`shutdown.url`)하고
-다시 띄운다 — 런처 자신은 재시작하지 않는다. 정지 확인(`StopGuard`)은 묻지 않으므로, 설정 저장처럼 마무리할 작업은 `restart()`
-호출 전에 끝낸다. 5초 안에 브라우저에 응답을 돌려주고, 화면은 연결 끊김 뒤 재연결을 처리한다. 30초 안에 다시 요청하면 `429`,
+`restart()`는 이 앱의 재시작을 요청한다. 런처는 `202`를 돌려준 뒤 **5초 뒤** `StopGuard`로 정지 가능 여부를 확인하고,
+준비되면 이 앱만 정상 종료(`shutdown.url`)한 다음 다시 띄운다 — 런처 자신은 재시작하지 않는다. 바쁘면 사유와 제한 시각이
+`update.lifecycleOperation`에 보이고, `cancelLifecycle()`로 대기만 취소할 수 있다. 5초 안에 브라우저에 응답을 돌려주고,
+화면은 연결 끊김 뒤 재연결을 처리한다. 30초 안에 다시 요청하면 `429`,
 `app-api.allow-restart=false`면 `403`이다. 그 5초 사이에 관리자가 앱을 멈췄거나 업데이트가 시작됐으면 재시작하지 않는다.
+앱 토큰으로는 자신이 요청한 `restart` 대기만 취소할 수 있다. 관리자가 요청한 중지·재시작은 앱 토큰으로 취소할 수 없으며
+`403`이 반환된다. 관리자 토큰만 `force=true`로 정지 확인을 건너뛸 수 있고, 앱 토큰은 강제 요청 시 `400`/`force-not-allowed`를 받는다.
 
-`check()`·`apply()`·`cancel()`·`restart()`가 거절되거나 런처에 연결하지 못하면 `LauncherException`이
+`check()`·`apply()`·`cancel()`·`cancelLifecycle()`·`restart()`가 거절되거나 런처에 연결하지 못하면 `LauncherException`이
 발생할 수 있다. HTTP 응답은 예외의 `status()`와 설명 메시지를 사용해 앱의 API 응답으로
 변환한다. `LauncherClient`는 런처 주소가 이 PC(루프백·이 PC 의 IP)나 같은 서브넷의 IP 주소가 아니면 토큰이 바깥으로 전송되지
 않도록 호출을 거부한다. 연동이 꺼져 있거나 설정 오류가 있거나 런처로 실행되지 않았으면 런처에 요청하지 않고,
@@ -423,6 +433,8 @@ lifecycle.install();
 - [ ] 앱 포트에 설정한 `health.url`이 런처에서 접근 가능하고 건강할 때 HTTP `200`을 반환한다.
 - [ ] 스타터 사용 시 `stop-check.url`과 `shutdown.url`이 `/internal/launcher` 기본 경로와 일치한다.
 - [ ] 긴 작업마다 `StopGuard`가 등록되어 있고, 바쁜 동안 이유와 `ready:false`가 반환된다.
+- [ ] `update.lifecycleOperation`과 `lastLifecycleResult`를 표시해 재시작 대기·결과를 확인할 수 있다.
+- [ ] `cancelLifecycle()`은 이 앱이 요청한 재시작에만 사용하며 관리자 중지 요청을 취소하려 하지 않는다.
 - [ ] `app-api.allow-check`, `app-api.allow-apply`, `app-api.allow-restart`가 제품 정책에 맞게 설정되어 있다.
 - [ ] 토큰은 서버에서만 사용하며 로그·브라우저 응답에 포함하지 않는다.
 - [ ] 앱 관리자 화면은 권한 검사·CSRF·연결 실패·업데이트 중 재연결을 처리한다.

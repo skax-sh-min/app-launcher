@@ -153,14 +153,19 @@ class LauncherClientTest {
     @Test
     void actionsPostAndReportTheLaunchersReason() {
         LauncherClient c = client(url(), TOKEN);
+        LauncherClient.Update old = new LauncherClient.Update("github", "1.0.0", "1.1.0", true, null,
+                null, null, null, null, true, true, true);
+        assertNull(old.lifecycleOperation(), "the compatibility constructor keeps new fields empty");
         assertEquals(Mode.OK, c.check().mode());
         c.apply("0.5.7");
         c.cancel();
         c.restart();
+        c.cancelLifecycle();
         assertTrue(requests.stream().anyMatch(r -> r.startsWith("POST /apps/rag-agent/restart ")));
         assertTrue(requests.stream().anyMatch(r -> r.startsWith("POST /apps/rag-agent/update/check ")));
         assertTrue(requests.stream().anyMatch(r -> r.startsWith("POST /apps/rag-agent/update/apply?version=0.5.7 ")));
         assertTrue(requests.stream().anyMatch(r -> r.startsWith("POST /apps/rag-agent/update/cancel ")));
+        assertTrue(requests.stream().anyMatch(r -> r.startsWith("POST /apps/rag-agent/lifecycle/cancel ")));
 
         postStatus.set(429);
         LauncherException e = assertThrows(LauncherException.class, c::check);

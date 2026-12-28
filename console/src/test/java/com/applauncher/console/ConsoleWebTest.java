@@ -137,7 +137,9 @@ class ConsoleWebTest {
         assertTrue(b.contains("재시작 필요"), "restart badge");
         assertTrue(b.contains("설정 오류") && b.contains("legacy"), "config errors above the table");
         assertTrue(b.contains("런처 PC"), "the request came from loopback");
-        assertTrue(b.contains("/webjars/htmx.org/2.0.11/dist/htmx.min.js"), "version-less webjar paths resolve");
+        assertTrue(b.contains("/webjars/htmx.org/4.0.2/dist/htmx.min.js"), "version-less webjar paths resolve");
+        assertTrue(b.contains("hx-disable=\"this\""), "action buttons are disabled while their requests run");
+        assertFalse(b.contains("hx-disabled-elt="), "removed htmx 2 attribute is not rendered");
         assertTrue(r.headers().firstValue("Content-Security-Policy").orElse("").contains("script-src 'self'"));
         assertEquals("DENY", r.headers().firstValue("X-Frame-Options").orElse(""));
         assertTrue(r.headers().allValues("Vary").stream().anyMatch(v -> v.contains("HX-Request")));
@@ -202,6 +204,12 @@ class ConsoleWebTest {
         String tab = get("/apps/rag-agent/logs", "HX-Request", "true", "HX-Target", "tab-content").body();
         assertTrue(tab.trim().startsWith("<div id=\"tab-content\""), tab);
         assertTrue(tab.contains("&lt;b&gt;not html&lt;/b&gt;"), "log lines are escaped");
+
+        String tabV4 = get("/apps/rag-agent/logs", "HX-Request", "true", "HX-Target", "div#tab-content").body();
+        assertTrue(tabV4.trim().startsWith("<div id=\"tab-content\""), tabV4);
+        String logV4 = get("/apps/rag-agent/logs?follow=true", "HX-Request", "true", "HX-Target", "pre#log-body").body();
+        assertTrue(logV4.trim().startsWith("<pre id=\"log-body\""), logV4);
+        assertTrue(logV4.contains("&lt;b&gt;not html&lt;/b&gt;"), "log lines remain escaped");
 
         HttpResponse<String> broken = get("/apps/legacy/overview");
         assertEquals(200, broken.statusCode(), "an app with a configuration error has a page too");

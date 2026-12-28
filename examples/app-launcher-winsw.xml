@@ -1,12 +1,15 @@
-<!-- WinSW service definition: rename next to WinSW.exe as app-launcher.xml, then "app-launcher.exe install" -->
+<!-- WinSW service definition (docs/INSTALLATION.md section 2.3): save as app-launcher.xml next to WinSW renamed to app-launcher.exe,
+     then "app-launcher.exe install". Keep the jar version below equal to the jar in the folder, also after an upgrade.
+     WinSW ends the apps too when the service stops: set on-shutdown=stop-apps in launcher.properties so they shut down cleanly. -->
 <service>
   <id>app-launcher</id>
   <name>app-launcher</name>
   <description>Runs registered apps, checks liveness, applies updates.</description>
-  <executable>java</executable>
-  <arguments>-jar "%BASE%\app-launcher.jar" --run --home "%BASE%"</arguments>
+  <executable>%JAVA_HOME%\bin\java.exe</executable>
+  <arguments>-jar "%BASE%\app-launcher-0.2.0.jar" --run --home "%BASE%"</arguments>
   <workingdirectory>%BASE%</workingdirectory>
-  <onfailure action="restart" delay="10 sec"/>
+  <logpath>%BASE%\logs</logpath>
   <log mode="roll-by-size"><sizeThreshold>10240</sizeThreshold><keepFiles>5</keepFiles></log>
-  <stoptimeout>30 sec</stoptimeout>
+  <onfailure action="restart" delay="10 sec"/>
+  <stoptimeout>120 sec</stoptimeout>
 </service>

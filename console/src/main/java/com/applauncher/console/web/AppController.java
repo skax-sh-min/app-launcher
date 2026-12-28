@@ -112,7 +112,7 @@ public class AppController {
         Htmx.vary(res);
         // 탭 영역만(탭을 누름 · 폴링) 또는 전체 페이지
         if (Htmx.request(req) && Htmx.target(req).equals("tab-content")) return t.fragment;
-        if (Htmx.request(req) && Htmx.target(req).equals("log-body")) return "app/logs :: body";
+        if (Htmx.request(req) && Htmx.target(req).equals("log-body")) return "app/logs :: log-lines";
         return "app/detail";
     }
 
@@ -201,7 +201,8 @@ public class AppController {
      * 여기서 고른다.
      */
     static String headerPoll(AppDetail app) {
-        return (Fmt.CHANGING.contains(app.state()) ? "every 2s" : "every 10s") + ", apps-changed from:body, visible-again from:body";
+        return (Fmt.CHANGING.contains(app.state()) || app.lifecycleOperation() != null ? "every 2s" : "every 10s")
+                + ", apps-changed from:body, visible-again from:body";
     }
 
     static void checkId(String id) {

@@ -119,7 +119,8 @@ Content-Type: application/json
 
 이 요청은 **읽기 전용**이어야 한다. 호출할 때 백업하거나 새 작업을 막지 말고 반복 호출을
 허용한다. `ready: true` 응답 뒤 실제 종료 전까지 새 작업이 시작될 수 있으므로 종료 시에도
-진행 중인 작업을 정리해야 한다. 관리자의 일반 중지·재시작과 강제 업데이트는 이 확인을 건너뛴다.
+진행 중인 작업을 정리해야 한다. 관리자의 일반 중지·재시작도 먼저 이 확인을 기다리며,
+관리자 토큰의 `force=true` 요청과 런처 자체 종료만 확인을 건너뛴다.
 
 ### 3.3 정상 종료
 
@@ -272,7 +273,12 @@ LLM 연결 정보처럼 기동 시에만 읽는 설정을 바꾼 뒤, 앱이 **�
 - 런처는 `202 Accepted`를 **먼저 반환**하고, **5초 뒤** 앱을 정상 종료(`shutdown.url`, 없으면 프로세스 종료)한 다음
   같은 버전으로 다시 띄운다. 그 사이 앱은 브라우저에 응답을 돌려주고 설정 저장 등을 마무리한다. 그 5초 사이에 관리자가
   앱을 멈췄거나 업데이트가 시작됐으면 재시작하지 않는다(런처 로그에만 남는다).
-- 관리자 재시작과 같이 정지 확인(`stop-check.url`)은 묻지 않는다. 재시작 전에 끝내야 할 작업은 요청 전에 끝낸다.
+- `stop-check.url`이 설정되어 있으면 5초 뒤에 먼저 정지 가능 여부를 반복 확인한다. `ready:false`, 연결 실패, 응답 오류는
+  기다림으로 처리한다. 시간 초과나 취소 때 재시작하지 않고 앱은 계속 실행한다.
+- 관리자 토큰은 `?force=true`로 정지 확인을 건너뛸 수 있다. 앱 토큰의 `force=true`는 `400`/`force-not-allowed`다.
+- 대기 중 상태는 `GET /apps/{id}/update`의 `lifecycleOperation`에, 취소는
+  `POST /apps/{id}/lifecycle/cancel`에 나타난다. 앱 토큰은 자기 토큰으로 요청한 재시작만 취소할 수 있고,
+  관리자가 요청한 중지·재시작은 관리자 토큰으로만 취소할 수 있다.
 - 재시작 루프를 막기 위해 앱 토큰 요청은 앱마다 30초 간격으로 제한된다(`429`/`too-many-restarts`).
 - 업데이트 진행 중이면 `409`/`busy`. 화면은 연결 끊김 뒤 재연결을 처리하고, 버튼 표시는 상태 조회의 `canRestart`로 판정한다.
 
@@ -294,7 +300,7 @@ shutdown.url=http://127.0.0.1:8080/internal/launcher/shutdown
 | `401` | `unauthorized` | 토큰이 없거나 유효하지 않음. 다른 앱 ID로 호출해도 발생할 수 있음 |
 | `403` | `forbidden` | 해당 경로나 확인·적용·재시작 권한이 없음 |
 | `404` | `unknown-app`, `not-found` | 앱 또는 경로가 없음 |
-| `409` | `no-update-source`, `busy`, `dependency-not-running`, `not-newer`, `not-waiting`, `locked`, `not-approved`, `remote-app` | 현재 상태에서는 요청할 수 없음(`locked`: 다른 런처가 이 앱을 관리한다, `not-approved`: 스스로 등록한 앱이 아직 승인 전, `remote-app`: 다른 PC 의 앱이라 런처가 띄우거나 업데이트하지 않는다) |
+| `409` | `no-update-source`, `busy`, `dependency-not-running`, `not-newer`, `not-waiting`, `locked`, `not-approved`, `remote-app` | 현재 상태에서는 요청할 수 없음(`busy`: 업데이트·중지·재시작 작업 중, `locked`: 다른 런처가 이 앱을 관리한다, `not-approved`: 스스로 등록한 앱이 아직 승인 전, `remote-app`: 다른 PC 의 앱이라 런처가 띄우거나 업데이트하지 않는다) |
 | `429` | `too-many-checks`, `too-many-restarts` | 확인·재시작 요청 간격 제한 |
 | `500` | `internal` | 런처 내부 오류. `message` 에는 런처 로그에서 찾을 참조 번호만 있다 |
 | `503` | `check-failed` | 적용 전 버전 확인 실패 |

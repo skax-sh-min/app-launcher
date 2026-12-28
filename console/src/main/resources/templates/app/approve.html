@@ -52,7 +52,7 @@
         </div>
 
         <form th:if="${launcherPc}" class="card border-warning" th:hx-post="@{/apps/{id}/approve(id=${app.id})}" hx-swap="none"
-              hx-disabled-elt="find button[type=submit]">
+              hx-disable="find button[type=submit]">
             <div class="card-body">
                 <label class="form-label small" for="approve-confirm">
                     승인하려면 앱 id <strong th:text="${app.id}">x</strong> 를 입력하세요.

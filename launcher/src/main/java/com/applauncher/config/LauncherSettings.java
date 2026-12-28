@@ -61,9 +61,9 @@ public record LauncherSettings(
                 errors.add("time-zone is not a zone id: " + tz);
             }
         }
-        Duration tick = Duration.ofMillis(500);
+        Duration tick = Duration.ofMillis(1000);
         try {
-            tick = Durations.parse(m.getOrDefault("tick", "500ms"));   // 감독 루프 주기 — 테스트가 줄인다
+            tick = Durations.parse(m.getOrDefault("tick", "1000ms"));   // 감독 루프 주기 — 테스트가 줄인다
             if (tick.toMillis() < 10) throw new IllegalArgumentException("at least 10ms");
         } catch (IllegalArgumentException e) {
             errors.add("tick: " + e.getMessage());

@@ -94,7 +94,7 @@
 2. pom 버전을 확인합니다. `0.2.0-SNAPSHOT` 이면 스크립트는 `-SNAPSHOT` 을 뗀 `0.2.0` 을 릴리즈하고, 끝나면 다섯 pom 을 `0.2.1-SNAPSHOT` 으로 올려 둡니다. 다른 버전으로 하려면 `scripts\release.cmd 0.3.0` 처럼 버전을 줍니다.
 
    **첫 릴리즈는 `0.2.0` 입니다**(`0.1.x` 는 내보내지 않았습니다 — 웹 관리 화면을 더하면서 `0.2.0` 으로 올렸습니다). pom 이 `0.2.0-SNAPSHOT` 이므로 버전 없이 `scripts\release.cmd` 로 실행하면 됩니다. pom 이 `-SNAPSHOT` 이 아닌 릴리즈 버전 그대로라면 그 버전을 꼭 적어야 하고(예: `scripts\release.cmd 0.3.0`), 스크립트는 릴리즈 커밋 없이 **현재 커밋**에 태그를 붙인 뒤 다음 SNAPSHOT 으로 올립니다.
-3. 문서의 버전 표기를 확인합니다. README · [JAVA-APP-INTEGRATION.md](JAVA-APP-INTEGRATION.md) · [INSTALLATION.md](INSTALLATION.md) 의 의존성 예시와 파일 이름(`0.2.0` 등)은 스크립트가 바꾸지 않습니다. 새 버전을 안내하려면 릴리즈 전에 따로 커밋해 둡니다.
+3. 문서의 버전 표기를 확인합니다. README · [JAVA-APP-INTEGRATION.md](JAVA-APP-INTEGRATION.md) · [INSTALLATION.md](INSTALLATION.md) · `examples/app-launcher-winsw.xml` 의 의존성 예시와 파일 이름(`0.2.0` 등)은 스크립트가 바꾸지 않습니다. 새 버전을 안내하려면 릴리즈 전에 따로 커밋해 둡니다.
 4. (선택) 먼저 시험 빌드를 해 봅니다. git 은 건드리지 않고 `target\release\` 에 릴리즈 파일만 만듭니다:
    ```bash
    scripts\release.cmd --build-only
@@ -207,11 +207,11 @@ Get-FileHash app-launcher-0.2.0-install.zip, app-launcher-0.2.0.jar, app-launche
 |---|---|---|
 | 운영자 — 새 설치 | `app-launcher-X.Y.Z-install.zip` | 설치 폴더에 풀고 `launcher.cmd --install` / `./launcher.sh --install` — [INSTALLATION.md §2](INSTALLATION.md) |
 | 운영자 — 콘솔 업데이트 | (자동으로 보임) | 설치된 콘솔이 이 릴리즈를 새 버전으로 봅니다. 콘솔 화면(콘솔 앱의 업데이트 탭) 또는 `--ctl update apply console` 로 적용합니다 — 보통의 앱 업데이트(trial · 롤백 포함). 0.2.0 전에 설치한 곳은 [INSTALLATION.md §10.1](INSTALLATION.md) 대로 콘솔을 더합니다 |
-| 운영자 — 업그레이드 | `app-launcher-X.Y.Z.jar` | 런처 서비스를 멈추고 → 새 jar 를 설치 폴더에 두고(옛 jar 는 지워도 되고 남겨도 됩니다 — 아래) → 서비스를 시작합니다. 기본 `on-shutdown=leave-running` 이면 앱은 그동안 계속 돌고, 새 런처가 다시 붙습니다([DESIGN §5.4](DESIGN.md)) |
+| 운영자 — 업그레이드 | `app-launcher-X.Y.Z.jar` | 런처 서비스를 멈추고 → 새 jar 를 설치 폴더에 두고(옛 jar 는 지워도 되고 남겨도 됩니다 — 아래) → 서비스를 시작합니다. 기본 `on-shutdown=leave-running` 이면 앱은 그동안 계속 돌고, 새 런처가 다시 붙습니다([DESIGN §5.4](DESIGN.md)). Windows 의 WinSW 서비스는 앱도 함께 끝냅니다([INSTALLATION.md §8.1](INSTALLATION.md)) |
 | 앱 개발자 | `app-launcher-integration-X.Y.Z.jar` + `.pom` | 앱 저장소의 `libs/maven/com/applauncher/app-launcher-integration/X.Y.Z/` 에 두 파일을 넣고 의존성 버전을 올립니다 — [JAVA-APP-INTEGRATION.md §2](JAVA-APP-INTEGRATION.md) |
 
 - `launcher.cmd`·`launcher.sh` 는 폴더의 `app-launcher-*.jar` 중 **버전이 가장 높은 것**을 실행합니다(`0.10.0` > `0.9.0`, `1.2.0` > `1.2.0-SNAPSHOT`). 옛 jar 를 남겨 두면 새 jar 를 지우는 것만으로 되돌릴 수 있지만, 무엇이 도는지 헷갈리지 않게 정리해 두는 편이 낫습니다.
-- WinSW · systemd 예제처럼 서비스가 `app-launcher.jar` 라는 고정 이름을 쓰면, 새 jar 를 그 이름으로 바꿔 덮어씁니다.
+- systemd 예제는 `launcher.sh` 를 실행하므로 고칠 것이 없습니다. WinSW 는 `app-launcher.xml` 의 jar 버전을 새 버전으로 바꿉니다. 서비스가 `app-launcher.jar` 라는 고정 이름을 쓰는 옛 배치면, 새 jar 를 그 이름으로 바꿔 덮어씁니다.
 - 런처 설정(`launcher.properties`, `apps/*.properties`)과 토큰은 업그레이드로 바뀌지 않습니다. 새 버전에서 설정 키가 바뀌었으면 릴리즈 노트에 적고, 교체 뒤 `--validate` 로 확인합니다.
 
 ## 문제가 생겼을 때
@@ -370,4 +370,4 @@ scripts\run_by_jar.cmd -cb -st
 - 처음 실행하면 home 에 `launcher.properties`, `apps\`, `logs\` 를 만듭니다(`--install`). 띄워 볼 앱의 설정을 `run\apps\<id>.properties` 에 두고 다시 실행합니다.
 - 다른 터미널에서 상태를 봅니다: `java -jar run\app-launcher.jar --ctl --home run status`.
 - 관리 API 는 기본 `127.0.0.1:7070` 입니다. 같은 PC 에 런처 서비스가 이미 돌고 있으면 `run\launcher.properties` 의 `api.port` 를 바꾸고, 그 서비스가 관리하는 앱 home 은 등록하지 마세요 — 앱 잠금 때문에 `locked-by-other-launcher` 로 보입니다([DESIGN §5.5](DESIGN.md)).
-- `Ctrl+C` 로 런처를 멈춥니다. 기본 `on-shutdown=leave-running` 이면 띄운 앱은 계속 돌고, 다음 실행이 다시 붙습니다. 앱까지 내리려면 먼저 `--ctl --home run stop --all` 을 실행합니다.
+- `Ctrl+C` 로 런처를 멈춥니다. 기본 `on-shutdown=leave-running` 이면 Windows 에서는 띄운 앱이 계속 돌고, 다음 실행이 다시 붙습니다(Linux·macOS 는 터미널이 앱에도 신호를 보내 함께 끝납니다). Windows 에서 앱까지 내리려면 먼저 `--ctl --home run stop --all` 을 실행합니다.

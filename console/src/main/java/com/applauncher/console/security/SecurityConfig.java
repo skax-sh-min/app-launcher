@@ -27,7 +27,7 @@ public class SecurityConfig {
     private static final Logger log = LoggerFactory.getLogger(SecurityConfig.class);
 
     /**
-     * 인라인 스크립트·스타일을 쓰지 않는다 — 그래서 htmx 는 {@code allowEval=false}, {@code includeIndicatorStyles=false}. {@code img-src data:} 는
+     * 인라인 스크립트·스타일을 쓰지 않는다 — htmx 는 {@code includeIndicatorCSS=false}. {@code img-src data:} 는
      * Bootstrap 의 CSS 안 SVG 때문.
      */
     static final String CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
