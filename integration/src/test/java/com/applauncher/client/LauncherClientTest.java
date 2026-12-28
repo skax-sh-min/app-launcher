@@ -157,10 +157,12 @@ class LauncherClientTest {
         c.apply("0.5.7");
         c.cancel();
         c.restart();
+        c.cancelLifecycle();
         assertTrue(requests.stream().anyMatch(r -> r.startsWith("POST /apps/rag-agent/restart ")));
         assertTrue(requests.stream().anyMatch(r -> r.startsWith("POST /apps/rag-agent/update/check ")));
         assertTrue(requests.stream().anyMatch(r -> r.startsWith("POST /apps/rag-agent/update/apply?version=0.5.7 ")));
         assertTrue(requests.stream().anyMatch(r -> r.startsWith("POST /apps/rag-agent/update/cancel ")));
+        assertTrue(requests.stream().anyMatch(r -> r.startsWith("POST /apps/rag-agent/lifecycle/cancel ")));
 
         postStatus.set(429);
         LauncherException e = assertThrows(LauncherException.class, c::check);

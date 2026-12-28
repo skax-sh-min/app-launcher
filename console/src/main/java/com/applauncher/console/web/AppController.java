@@ -201,7 +201,8 @@ public class AppController {
      * 여기서 고른다.
      */
     static String headerPoll(AppDetail app) {
-        return (Fmt.CHANGING.contains(app.state()) ? "every 2s" : "every 10s") + ", apps-changed from:body, visible-again from:body";
+        return (Fmt.CHANGING.contains(app.state()) || app.lifecycleOperation() != null ? "every 2s" : "every 10s")
+                + ", apps-changed from:body, visible-again from:body";
     }
 
     static void checkId(String id) {

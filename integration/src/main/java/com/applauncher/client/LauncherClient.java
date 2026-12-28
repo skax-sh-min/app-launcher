@@ -63,10 +63,14 @@ public class LauncherClient {
     public record Job(String version, String stage, String waitingSince, String waitReason, String waitDeadline) {
     }
 
+    /** 일반 중지·재시작의 stop-check 대기 상태. */
+    public record LifecycleOperation(String operation, String stage, String waitingSince, String waitReason, String waitDeadline) {
+    }
+
     /** 런처가 돌려준 업데이트 상태(§9.3). 모르는 필드는 버린다. {@code lastResult} 는 런처의 결과 파일 그대로(status · version · from · reason · at · backup · restore · hook.*). */
     public record Update(String source, String current, String latest, boolean available, String notes, String checkedAt,
-                         String checkError, Job job, Map<String, String> lastResult, boolean canCheck, boolean canApply,
-                         boolean canRestart) {
+                         String checkError, Job job, Map<String, String> lastResult, LifecycleOperation lifecycleOperation,
+                         Map<String, String> lastLifecycleResult, boolean canCheck, boolean canApply, boolean canRestart) {
     }
 
     /** 화면이 그리는 전부. {@code message} 는 {@code OK} 가 아닐 때의 사유(영문). */
@@ -227,8 +231,14 @@ public class LauncherClient {
         post("/apps/" + appId() + "/update/cancel", TIMEOUT);
     }
 
+    /** 정지 확인을 기다리는 이 앱의 재시작 요청을 취소한다. 대기 중이 아니면 런처가 409. */
+    public void cancelLifecycle() {
+        post("/apps/" + appId() + "/lifecycle/cancel", TIMEOUT);
+    }
+
     /**
-     * 이 앱의 재시작을 요청한다 — 설정(LLM 등)을 바꾼 뒤 적용할 때. 런처가 202 를 주면 약 5초 뒤 이 앱을 정상 종료하고 다시 띄운다(정지 확인은 묻지 않는다).
+     * 이 앱의 재시작을 요청한다 — 설정(LLM 등)을 바꾼 뒤 적용할 때. 런처가 202 를 주면 약 5초 뒤 stop-check 대기를 시작하고, 준비되면
+     * 정상 종료한 뒤 다시 띄운다.
      * 런처 설정 {@code app-api.allow-restart=true} 가 필요하고(아니면 403), 30초 안에 다시 요청하면 429. 거절은 {@link LauncherException}.
      */
     public void restart() {
@@ -278,8 +288,20 @@ public class LauncherClient {
             r.forEach((k, v) -> copy.put(String.valueOf(k), v == null ? null : String.valueOf(v)));
             last = Collections.unmodifiableMap(copy);
         }
+        LifecycleOperation lifecycle = null;
+        if (m.get("lifecycleOperation") instanceof Map<?, ?> o) {
+            lifecycle = new LifecycleOperation(str(o.get("operation")), str(o.get("stage")), str(o.get("waitingSince")),
+                    str(o.get("waitReason")), str(o.get("waitDeadline")));
+        }
+        Map<String, String> lastLifecycle = null;
+        if (m.get("lastLifecycleResult") instanceof Map<?, ?> r) {
+            Map<String, String> copy = new LinkedHashMap<>();
+            r.forEach((k, v) -> copy.put(String.valueOf(k), v == null ? null : String.valueOf(v)));
+            lastLifecycle = Collections.unmodifiableMap(copy);
+        }
         return new Update(str(m.get("source")), str(m.get("current")), str(m.get("latest")), Boolean.TRUE.equals(m.get("available")),
                 str(m.get("notes")), str(m.get("checkedAt")), str(m.get("checkError")), job, last,
+                lifecycle, lastLifecycle,
                 Boolean.TRUE.equals(m.get("canCheck")), Boolean.TRUE.equals(m.get("canApply")), Boolean.TRUE.equals(m.get("canRestart")));
     }
 

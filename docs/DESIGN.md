@@ -521,9 +521,11 @@ check ─► (새 버전 있음) ─► AVAILABLE ──apply(수동/자동)─�
 - 대기 중에는 job 단계가 `waiting-stop` 이고, 마지막 응답의 `reason` 과 대기 시작 시각이 API(§9.3 `job`)에 보인다. 앱 화면은 "인덱싱이 끝나면 업데이트합니다 — 문서 3개 남음"처럼 보일 수 있다.
 - **시간 제한의 기본값은 30분이다.** 무제한을 기본으로 하지 않는 이유: 앱의 "바쁨" 판정에 버그가 있거나 작업이 매달리면 업데이트가 조용히 영원히 멈춰 있고, 그 동안 다른 업데이트·수명주기 요청이 모두 409 다. 시간을 넘기면 `rejected: busy-timeout`(마지막 `reason` 포함)으로 끝나고 아무것도 바뀌지 않는다. `update.apply=auto` 면 다음 확인 주기에 다시 시도한다. 작업이 몇 시간씩 걸리는 앱은 값을 늘리거나 `0`(무제한)으로 둔다.
 - 대기 중 취소: `POST /apps/{id}/update/cancel` (관리자 토큰, 또는 `app-api.allow-apply` 인 앱 토큰) → `rejected: cancelled`.
-- 기다리지 않고 진행: 관리자 API 의 `apply?version=X&force=true` 만 stop-check 를 건너뛴다. 앱 토큰으로는 `force` 를 쓸 수 없다(앱 화면의 버튼이 자기 작업을 끊지 못하게).
+- 일반 `stop`/`restart`도 `stop-check.url` 이 설정되어 있으면 같은 대기 규칙을 쓴다. 타임아웃이나 취소 때 앱은 실행 상태로 남는다.
+- 기다리지 않고 진행: 관리자 API 의 `apply?version=X&force=true`, `stop?force=true`, `restart?force=true` 만 stop-check 를 건너뛴다. 앱 토큰으로는 `force` 를 쓸 수 없다(앱 화면의 버튼이 자기 작업을 끊지 못하게).
 - `ready:true` 를 받은 뒤 실제 정지까지는 pre-update hook 과 공간 확인 시간뿐이다. 그 사이에 앱이 새 작업을 시작할 수 있는 틈은 남는다 — 앱은 종료 요청(§5.3)을 받으면 진행 중인 작업을 정리하고 끝나야 한다.
-- 일반 `stop`/`restart` 요청(관리자가 직접)은 stop-check 를 하지 않는다. 사람이 멈추라고 한 것이기 때문이다.
+- `POST /apps/{id}/lifecycle/cancel` 은 `stop`/`restart` 의 대기만 취소한다. 앱 토큰은 `app-api.allow-restart=true` 인 자기 앱에서만 쓸 수 있다.
+- `stop-all` 은 제한 시간 안에서 일반 대기 규칙을 쓰며, 런처 종료는 종료 보장을 위해 stop-check 를 건너뛴다.
 
 ### 7.4 데이터 백업
 
@@ -717,7 +719,8 @@ Hook 은 업데이트 절차에 **앱별 추가 작업**을 끼우는 선택 기
 |---|---|
 | `GET /apps` | 앱 목록과 요약 상태 (상태, 버전, pid, 마지막 health, 업데이트 가능 여부, `origin`·`approved`) |
 | `GET /apps/{id}` | 상세: 요약 상태에 더해 앱 home, 크래시 창 안의 횟수(`crashesInWindow`), 다음 재시작 시각, 출력 파일(`logFile`), 업데이트 상태(§9.3 본문 — 마지막 결과 포함), `requiredBy` |
-| `POST /apps/{id}/start` · `/stop` · `/restart` | 수명주기 조작. `FAILED` 는 `start` 로 풀린다. `start` 는 멈춘 선행 앱을 함께 시작한다. `stop` 은 기대는 앱이 돌고 있으면 409, `?cascade=true` 면 그 앱들을 먼저 멈춘다(§5.6) |
+| `POST /apps/{id}/start` · `/stop` · `/restart` | 수명주기 조작. `FAILED` 는 `start` 로 풀린다. `start` 는 멈춘 선행 앱을 함께 시작한다. `stop` 은 기대는 앱이 돌고 있으면 409, `?cascade=true` 면 그 앱들을 먼저 멈춘다(§5.6). `stop`/`restart` 는 설정된 stop-check 를 먼저 기다리며 관리자 토큰의 `?force=true` 로만 건너뛴다 |
+| `POST /apps/{id}/lifecycle/cancel` | stop-check 대기 중인 일반 `stop`/`restart` 취소. 앱은 계속 실행한다. 대기 단계가 아니면 409 |
 | `POST /apps/start-all` · `/apps/stop-all` | 선후 관계 순서(중지는 역순)로 전체 시작·중지 |
 | `POST /apps/{id}/update/check` | 즉시 확인 |
 | `POST /apps/{id}/update/apply?version=X[&force=true]` | 적용 (진행 중이면 409, 버전 불일치면 400). 마지막으로 확인한 최신 버전과 다르면 소스를 다시 확인하되, 마지막 확인이 10초 안이면 그 결과로 답한다(틀린 버전을 거듭 보내 GitHub 호출 한도를 쓰지 못하게). `force=true` 는 stop-check 대기를 건너뛴다 — 관리자 토큰만(§7.3) |
@@ -779,7 +782,7 @@ java -jar app-launcher.jar --version
 | `POST /apps/{id}/update/check` | 즉시 확인 (10초 간격 제한, 넘으면 429) | `app-api.allow-check` |
 | `POST /apps/{id}/update/apply?version=X` | 적용 요청. **202 를 먼저 돌려준 뒤** 진행한다(진행 중에 런처가 이 앱을 멈추므로). 앱 토큰으로는 `force` 를 쓸 수 없다(400) | `app-api.allow-apply` |
 | `POST /apps/{id}/update/cancel` | stop-check 대기 중인 업데이트 취소 | `app-api.allow-apply` |
-| `POST /apps/{id}/restart` | 자기 앱 재시작 요청 — 설정(LLM 등) 변경 적용. **202 를 먼저 돌려주고 5초 뒤** 그 앱만 정상 종료 후 다시 띄운다(런처는 재시작하지 않는다). 그 5초 사이에 관리자가 멈췄거나 업데이트가 시작됐으면 하지 않는다. 정지 확인은 묻지 않는다. 앱 토큰은 30초 간격 제한(넘으면 429). 관리자 토큰은 즉시·제한 없음 | `app-api.allow-restart` |
+| `POST /apps/{id}/restart` | 자기 앱 재시작 요청 — 설정(LLM 등) 변경 적용. **202 를 먼저 돌려주고 5초 뒤** stop-check 를 확인해 그 앱만 정상 종료 후 다시 띄운다(런처는 재시작하지 않는다). 대기 중 취소·시간 초과 시 앱은 계속 실행한다. 그 5초 사이에 관리자가 멈췄거나 업데이트가 시작됐으면 하지 않는다. 앱 토큰은 30초 간격 제한(넘으면 429). 관리자 토큰은 즉시·제한 없음 | `app-api.allow-restart` |
 
 응답 예:
 

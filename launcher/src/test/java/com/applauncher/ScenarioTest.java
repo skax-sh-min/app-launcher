@@ -478,13 +478,84 @@ class ScenarioTest {
     }
 
     @Test
+    void stopWaitsForTheAppThenStopsWhenItIsReady() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path busy = tmp.resolve("busy-stop");
+            Files.writeString(busy, "finishing transaction");
+            folderApp(h, port, "env.STUB_BUSY_FILE", busy.toString().replace('\\', '/'),
+                    "stop-check.url", url(port, "/stop-check"), "stop-check.interval", "200ms");
+            h.start();
+            long pid = ((Number) h.awaitState("app", "running", T).get("pid")).longValue();
+
+            assertEquals(202, h.post("/apps/app/stop").status());
+            h.await("app", m -> {
+                Object op = m.get("lifecycleOperation");
+                return op instanceof Map<?, ?> o && "waiting-stop".equals(o.get("stage"));
+            }, T, "to wait for stop-check");
+            assertEquals(pid, ((Number) h.app("app").get("pid")).longValue());
+
+            Files.delete(busy);
+            h.awaitState("app", "stopped", T);
+            assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false));
+        }
+    }
+
+    @Test
+    void restartStopCheckTimeoutKeepsTheAppRunningAndForceSkipsIt() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path busy = tmp.resolve("busy-restart");
+            Files.writeString(busy, "long background job");
+            folderApp(h, port, "env.STUB_BUSY_FILE", busy.toString().replace('\\', '/'),
+                    "stop-check.url", url(port, "/stop-check"), "stop-check.interval", "200ms",
+                    "stop-check.timeout", "700ms");
+            h.start();
+            long pid = ((Number) h.awaitState("app", "running", T).get("pid")).longValue();
+
+            assertEquals(202, h.post("/apps/app/restart").status());
+            Map<String, Object> timedOut = h.await("app",
+                    m -> m.get("lastLifecycleResult") instanceof Map<?, ?> r && String.valueOf(r.get("status")).startsWith("busy-timeout"),
+                    T, "restart to time out");
+            assertEquals(pid, ((Number) timedOut.get("pid")).longValue());
+
+            assertEquals(202, h.post("/apps/app/restart?force=true").status());
+            h.await("app", m -> "running".equals(m.get("state"))
+                    && ((Number) m.get("pid")).longValue() != pid, T, "forced restart to get a new process");
+        }
+    }
+
+    @Test
+    void waitingLifecycleRequestCanBeCancelled() throws Exception {
+        try (LauncherHarness h = new LauncherHarness(tmp)) {
+            int port = LauncherHarness.freePort();
+            Path busy = tmp.resolve("busy-cancel-lifecycle");
+            Files.writeString(busy, "busy");
+            folderApp(h, port, "env.STUB_BUSY_FILE", busy.toString().replace('\\', '/'),
+                    "stop-check.url", url(port, "/stop-check"), "stop-check.interval", "200ms",
+                    "stop-check.timeout", "0");
+            h.start();
+            long pid = ((Number) h.awaitState("app", "running", T).get("pid")).longValue();
+
+            assertEquals(202, h.post("/apps/app/stop").status());
+            h.await("app", m -> m.get("lifecycleOperation") instanceof Map<?, ?> o
+                    && "waiting-stop".equals(o.get("stage")), T, "stop to wait");
+            assertEquals(202, h.post("/apps/app/lifecycle/cancel").status());
+            h.await("app", m -> m.get("lastLifecycleResult") instanceof Map<?, ?> r
+                    && String.valueOf(r.get("status")).startsWith("cancelled"), T, "stop to be cancelled");
+            assertEquals(pid, ((Number) h.app("app").get("pid")).longValue());
+        }
+    }
+
+    @Test
     void waitingUpdateCanBeCancelledAndOnlyTheAdminCanForce() throws Exception {
         try (LauncherHarness h = new LauncherHarness(tmp)) {
             int port = LauncherHarness.freePort();
             Path busy = tmp.resolve("busy");
             Files.writeString(busy, "busy");
             Path home = folderApp(h, port, "env.STUB_BUSY_FILE", busy.toString().replace('\\', '/'), "stop-check.url",
-                    url(port, "/stop-check"), "stop-check.interval", "200ms", "stop-check.timeout", "0", "app-api.allow-apply", "true");
+                    url(port, "/stop-check"), "stop-check.interval", "200ms", "stop-check.timeout", "0",
+                    "app-api.allow-apply", "true", "app-api.allow-restart", "true");
             h.start();
             long pid = ((Number) h.awaitState("app", "running", T).get("pid")).longValue();
             String appToken = Files.readString(home.resolve(".launcher/app.token")).strip();
@@ -501,6 +572,7 @@ class ScenarioTest {
             assertEquals(pid, ((Number) h.app("app").get("pid")).longValue());
 
             assertEquals(400, h.call("POST", "/apps/app/update/apply?version=1.1.0&force=true", appToken).status());
+            assertEquals(400, h.call("POST", "/apps/app/restart?force=true", appToken).status());
             assertEquals(202, h.post("/apps/app/update/apply?version=1.1.0&force=true").status());
             h.await("app", m -> "running".equals(m.get("state")) && "1.1.0".equals(m.get("version")), T, "to run 1.1.0 despite busy");
         }
