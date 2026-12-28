@@ -71,6 +71,12 @@ public class LauncherClient {
     public record Update(String source, String current, String latest, boolean available, String notes, String checkedAt,
                          String checkError, Job job, Map<String, String> lastResult, LifecycleOperation lifecycleOperation,
                          Map<String, String> lastLifecycleResult, boolean canCheck, boolean canApply, boolean canRestart) {
+        public Update(String source, String current, String latest, boolean available, String notes, String checkedAt,
+                      String checkError, Job job, Map<String, String> lastResult, boolean canCheck, boolean canApply,
+                      boolean canRestart) {
+            this(source, current, latest, available, notes, checkedAt, checkError, job, lastResult, null, null,
+                    canCheck, canApply, canRestart);
+        }
     }
 
     /** 화면이 그리는 전부. {@code message} 는 {@code OK} 가 아닐 때의 사유(영문). */

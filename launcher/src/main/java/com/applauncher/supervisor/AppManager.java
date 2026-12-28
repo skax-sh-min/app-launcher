@@ -395,7 +395,7 @@ public final class AppManager implements Peers {
                     + " - stop them first or use cascade").with("dependents", running);
         }
         for (String d : running) {
-            if (sups.get(d).busy()) return OpResult.error(409, "busy", d + " is being updated");
+            if (sups.get(d).busy() && !force) return OpResult.error(409, "busy", d + " has an operation in progress");
         }
         List<String> order = new ArrayList<>(running);
         java.util.Collections.reverse(order);                   // 기대는 앱부터
@@ -412,12 +412,13 @@ public final class AppManager implements Peers {
         if (bad != null) return bad;
         Supervisor s = sups.get(id);
         if (!s.cfg.launchable()) return notLaunchable(s);
-        s.submit(() -> s.startLifecycle("restart", "restarting by request", force));
+        s.submit(() -> s.startLifecycle("restart", "restarting by request", force, "admin"));
         return OpResult.accepted("restarting " + id + (force ? " without waiting for stop-check" : ""));
     }
 
     /**
-     * 앱이 자기 재시작을 요청한다(설정 변경 적용 등) — {@code app-api.allow-restart} 는 API 가 거른다. 관리자 재시작처럼 정지 확인은 묻지 않는다.
+     * 앱이 자기 재시작을 요청한다(설정 변경 적용 등) — {@code app-api.allow-restart} 는 API 가 거른다.
+     * 관리자 재시작과 같은 stop-check 대기 정책을 사용한다.
      * 앱이 202 를 받고 자기 요청을 마무리할 수 있도록 {@link #APP_RESTART_DELAY} 뒤에 멈춘다. 재시작 루프를 막으려고 {@link #APP_RESTART_GAP} 간격으로 제한한다.
      */
     public OpResult restartByApp(String id) {
@@ -489,8 +490,8 @@ public final class AppManager implements Peers {
 
     private void awaitStop(String id, String why, boolean force, Instant deadline) {
         Supervisor s = sups.get(id);
-        // 정지 확인을 기다리는 업데이트는 취소한다 — 그대로 두면 doStop 이 바쁜 앱을 건너뛰어 "모두 중지" 가 한도(5분)까지 돈다
-        if (s.busy() && s.requestCancel()) {
+        // 전체 중지는 기존 stop-check 대기를 취소한 뒤 다시 시작한다. 특히 force=true 에서 기존 재시작 대기가 영구히 막지 못하게 한다.
+        if (s.busy() && (s.requestCancel() || s.requestLifecycleCancel(false))) {
             Instant until = Instant.now().plusSeconds(10);
             while (s.busy() && Instant.now().isBefore(until)) {
                 try {
@@ -502,12 +503,12 @@ public final class AppManager implements Peers {
             }
         }
         try {
-            CompletableFuture<String> done = s.call(() -> s.startLifecycle("stop", why, force)).get(10, TimeUnit.SECONDS);
+            CompletableFuture<String> done = s.call(() -> s.startLifecycle("stop", why, force, "admin")).get(10, TimeUnit.SECONDS);
             long remainingMillis = deadline == null ? Long.MAX_VALUE : Math.max(1, Duration.between(Instant.now(), deadline).toMillis());
             String result = deadline == null ? done.get() : done.get(remainingMillis, TimeUnit.MILLISECONDS);
             if (!"ok".equals(result)) Log.warn(id, "stop was not completed: " + result);
         } catch (java.util.concurrent.TimeoutException e) {
-            if (s.requestLifecycleCancel()) Log.warn(id, "stop-all deadline reached - cancelled the stop-check wait");
+            if (s.requestLifecycleCancel(false)) Log.warn(id, "stop-all deadline reached - cancelled the stop-check wait");
             else Log.warn(id, "stop-all deadline reached while stopping");
         } catch (Exception e) {
             Log.warn(id, "stop did not finish: " + e);
@@ -608,10 +609,13 @@ public final class AppManager implements Peers {
     }
 
     /** 일반 중지·재시작의 stop-check 대기를 취소한다. */
-    public OpResult cancelLifecycle(String id) {
+    public OpResult cancelLifecycle(String id, boolean appCaller) {
         Supervisor s = sups.get(id);
         if (s == null) return OpResult.error(404, "unknown-app", "no app named " + id);
-        if (!s.requestLifecycleCancel()) {
+        if (appCaller && !s.appLifecycleCancellable()) {
+            return OpResult.error(403, "forbidden", "an app token may only cancel its own restart request");
+        }
+        if (!s.requestLifecycleCancel(appCaller)) {
             return OpResult.error(409, "not-waiting", id + " has no lifecycle request waiting for stop-check");
         }
         return OpResult.accepted("cancelling the lifecycle request for " + id);

@@ -524,7 +524,8 @@ check ─► (새 버전 있음) ─► AVAILABLE ──apply(수동/자동)─�
 - 일반 `stop`/`restart`도 `stop-check.url` 이 설정되어 있으면 같은 대기 규칙을 쓴다. 타임아웃이나 취소 때 앱은 실행 상태로 남는다.
 - 기다리지 않고 진행: 관리자 API 의 `apply?version=X&force=true`, `stop?force=true`, `restart?force=true` 만 stop-check 를 건너뛴다. 앱 토큰으로는 `force` 를 쓸 수 없다(앱 화면의 버튼이 자기 작업을 끊지 못하게).
 - `ready:true` 를 받은 뒤 실제 정지까지는 pre-update hook 과 공간 확인 시간뿐이다. 그 사이에 앱이 새 작업을 시작할 수 있는 틈은 남는다 — 앱은 종료 요청(§5.3)을 받으면 진행 중인 작업을 정리하고 끝나야 한다.
-- `POST /apps/{id}/lifecycle/cancel` 은 `stop`/`restart` 의 대기만 취소한다. 앱 토큰은 `app-api.allow-restart=true` 인 자기 앱에서만 쓸 수 있다.
+- `POST /apps/{id}/lifecycle/cancel` 은 `stop`/`restart` 의 대기만 취소한다. 앱 토큰은 `app-api.allow-restart=true` 인 자기 앱에서,
+  자신이 요청한 `restart`만 취소할 수 있다. 관리자 작업은 관리자 토큰으로만 취소한다.
 - `stop-all` 은 제한 시간 안에서 일반 대기 규칙을 쓰며, 런처 종료는 종료 보장을 위해 stop-check 를 건너뛴다.
 
 ### 7.4 데이터 백업

@@ -231,7 +231,7 @@ public final class ApiServer {
                         send(ex, 403, Map.of("code", "forbidden", "message", "app-api.allow-restart is off"));
                         return;
                     }
-                    op(ex, () -> manager.cancelLifecycle(id));
+                    op(ex, () -> manager.cancelLifecycle(id, caller == Caller.APP));
                     return;
                 }
                 if (seg.get(0).equals("apps") && seg.get(2).equals("update") && method.equals("POST")) {

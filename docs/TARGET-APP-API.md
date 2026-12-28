@@ -277,7 +277,8 @@ LLM 연결 정보처럼 기동 시에만 읽는 설정을 바꾼 뒤, 앱이 **�
   기다림으로 처리한다. 시간 초과나 취소 때 재시작하지 않고 앱은 계속 실행한다.
 - 관리자 토큰은 `?force=true`로 정지 확인을 건너뛸 수 있다. 앱 토큰의 `force=true`는 `400`/`force-not-allowed`다.
 - 대기 중 상태는 `GET /apps/{id}/update`의 `lifecycleOperation`에, 취소는
-  `POST /apps/{id}/lifecycle/cancel`에 나타난다.
+  `POST /apps/{id}/lifecycle/cancel`에 나타난다. 앱 토큰은 자기 토큰으로 요청한 재시작만 취소할 수 있고,
+  관리자가 요청한 중지·재시작은 관리자 토큰으로만 취소할 수 있다.
 - 재시작 루프를 막기 위해 앱 토큰 요청은 앱마다 30초 간격으로 제한된다(`429`/`too-many-restarts`).
 - 업데이트 진행 중이면 `409`/`busy`. 화면은 연결 끊김 뒤 재연결을 처리하고, 버튼 표시는 상태 조회의 `canRestart`로 판정한다.
 

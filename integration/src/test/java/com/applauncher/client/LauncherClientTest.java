@@ -153,6 +153,9 @@ class LauncherClientTest {
     @Test
     void actionsPostAndReportTheLaunchersReason() {
         LauncherClient c = client(url(), TOKEN);
+        LauncherClient.Update old = new LauncherClient.Update("github", "1.0.0", "1.1.0", true, null,
+                null, null, null, null, true, true, true);
+        assertNull(old.lifecycleOperation(), "the compatibility constructor keeps new fields empty");
         assertEquals(Mode.OK, c.check().mode());
         c.apply("0.5.7");
         c.cancel();

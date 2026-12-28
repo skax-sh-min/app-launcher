@@ -22,7 +22,8 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * 런처가 이 앱에 보내는 요청 — DESIGN §7.6.
  * <ul>
- *   <li>{@code GET {base-path}/stop-check} — 업데이트 전 "지금 멈춰도 되는가". 앱의 {@link StopGuard} 빈을 모두 묻는다. 상태를 바꾸지 않는다.</li>
+ *   <li>{@code GET {base-path}/stop-check} — 업데이트·중지·재시작 전 "지금 멈춰도 되는가". 앱의 {@link StopGuard} 빈을 모두 묻는다.
+ *       상태를 바꾸지 않는다.</li>
  *   <li>{@code POST {base-path}/shutdown} — 202 를 먼저 돌려주고 정상 종료({@link LauncherShutdown}).</li>
  *   <li>{@code GET {base-path}/health} — 자동 등록한 앱의 상태 확인(DESIGN §9.6). 토큰 없이, 런처일 수 있는 주소에서 온 요청에 200.</li>
  * </ul>

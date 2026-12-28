@@ -495,7 +495,7 @@ public final class Supervisor {
             Log.info(cfg.id(), "restart requested by the app skipped - the app was stopped meanwhile (" + state.lower() + ")");
             return;
         }
-        startLifecycle("restart", "restarting by request", false);
+        startLifecycle("restart", "restarting by request", false, "app");
     }
 
     /** 선행 앱의 상태 변화 — {@code depends-on.on-failure}. */
@@ -1153,12 +1153,18 @@ public final class Supervisor {
         return true;
     }
 
-    /** 일반 중지·재시작의 정지 확인 대기 중이면 취소를 요청한다. */
-    boolean requestLifecycleCancel() {
+    /** 일반 중지·재시작의 정지 확인 대기 중이면 취소를 요청한다. 앱은 자신이 요청한 재시작만 취소할 수 있다. */
+    boolean requestLifecycleCancel(boolean appCaller) {
         Map<String, String> op = lifecycleOperation;
         if (op == null || !"waiting-stop".equals(op.get("stage"))) return false;
+        if (appCaller && (!"app".equals(op.get("requestedBy")) || !"restart".equals(op.get("operation")))) return false;
         cancelRequested = true;
         return true;
+    }
+
+    boolean appLifecycleCancellable() {
+        Map<String, String> op = lifecycleOperation;
+        return op != null && "app".equals(op.get("requestedBy")) && "restart".equals(op.get("operation"));
     }
 
     /** 작업 스레드 — 앱은 아직 그대로 돈다. */
@@ -1271,12 +1277,13 @@ public final class Supervisor {
      *
      * @return 최종 상태를 기다릴 수 있는 future
      */
-    CompletableFuture<String> startLifecycle(String operation, String why, boolean force) {
+    CompletableFuture<String> startLifecycle(String operation, String why, boolean force, String requestedBy) {
         if (busy) return CompletableFuture.completedFuture("busy");
         busy = true;
         cancelRequested = false;
         Map<String, String> op = Collections.synchronizedMap(new LinkedHashMap<>());
         op.put("operation", operation);
+        op.put("requestedBy", requestedBy);
         op.put("stage", "checking-stop");
         op.put("force", String.valueOf(force));
         op.put("startedAt", Instant.now().toString());
